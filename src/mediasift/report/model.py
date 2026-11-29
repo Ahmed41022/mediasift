@@ -7,7 +7,6 @@ knows into these and the writers never see a database type.
 from __future__ import annotations
 
 import os
-import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -49,15 +48,27 @@ def human_size(size: int) -> str:
 
 @contextmanager
 def atomic_text(path: Path, *, encoding: str, newline: str | None = None) -> Iterator[IO[str]]:
-    """Write to a temporary file next to ``path`` and move it into place when done.
+    """Write a new report file at ``path``; an existing file there is never replaced.
 
-    A report that stops half way (full disk, Ctrl+C) must not replace a good older one.
+    A mistyped path must not cost the user a photo, so the file is created exclusively and
+    ``FileExistsError`` tells the caller to pick another name. A report that stops half way
+    (full disk, Ctrl+C) removes the partial file it created itself, and nothing else.
     """
-    handle, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding=encoding, newline=newline) as stream:
+    with path.open("x", encoding=encoding, newline=newline) as stream:
+        created = os.fstat(stream.fileno())
+        try:
             yield stream
-        Path(temp_name).replace(path)
-    except BaseException:
-        Path(temp_name).unlink(missing_ok=True)
-        raise
+        except BaseException:
+            stream.close()
+            _drop_partial(path, created)
+            raise
+
+
+def _drop_partial(path: Path, created: os.stat_result) -> None:
+    """Remove the half-written report, if it is still the file this process created."""
+    try:
+        now = os.lstat(path)
+    except OSError:
+        return
+    if (now.st_dev, now.st_ino) == (created.st_dev, created.st_ino) and created.st_ino:
+        path.unlink()

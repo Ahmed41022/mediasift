@@ -391,7 +391,10 @@ def test_report_csv_and_html(cli_run: Cli, scanned: Expected, tmp_path: Path) ->
     page = html_file.read_text(encoding="utf-8")
     assert page.startswith("<!DOCTYPE html>") and ARABIC_DIR in page
     assert 'dir="auto"' in page
-    human = cli_run.run("report", "--csv", str(csv_file))
+    refused = cli_run.run("report", "--csv", str(csv_file), code=ExitCode.REFUSED)
+    assert "already exists" in refused.stderr
+    assert csv_file.read_text(encoding="utf-8-sig") == text
+    human = cli_run.run("report", "--csv", str(tmp_path / "again.csv"))
     assert "Wrote" in human.stderr and "groups" in human.stdout
 
 

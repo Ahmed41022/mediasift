@@ -150,9 +150,16 @@ def test_csv_round_trips_and_defuses_formulas(tmp_path: Path) -> None:
     assert rows[2][7] == "'@x"
 
 
-def test_a_failed_report_keeps_the_old_file(tmp_path: Path) -> None:
+def test_an_existing_file_is_never_overwritten(tmp_path: Path) -> None:
+    target = tmp_path / "photo.jpg"
+    target.write_bytes(b"a photo")
+    with pytest.raises(FileExistsError):
+        write_csv(target, iter([awkward_group()]))
+    assert target.read_bytes() == b"a photo"
+
+
+def test_a_failed_report_leaves_nothing_behind(tmp_path: Path) -> None:
     target = tmp_path / "r.csv"
-    target.write_text("old", encoding="utf-8")
 
     def broken() -> object:
         yield awkward_group()
@@ -160,8 +167,7 @@ def test_a_failed_report_keeps_the_old_file(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError):
         write_csv(target, broken())  # type: ignore[arg-type]
-    assert target.read_text(encoding="utf-8") == "old"
-    assert [p.name for p in tmp_path.iterdir()] == ["r.csv"]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_human_size() -> None:
