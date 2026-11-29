@@ -1,0 +1,246 @@
+"""Automatic decisions for stored groups: one keeper each, the rest to remove.
+
+Choosing is left to a ``Chooser``, which is the keeper engine. It is passed in rather than
+imported because the keeper package sits above this one: ``match`` must not import ``keeper``.
+For the same reason ``Candidate``, the input of every keeper rule, is defined here.
+
+What is written, per group:
+
+- the keeper: KEEP, with the engine's reason;
+- files that cannot be removed anyway (a read-only folder, or another name of the keeper's
+  file): KEEP, saying why;
+- every other available file: REMOVE ("duplicate of <keeper>"), except in bursts, where they
+  stay UNDECIDED: a burst is a "pick the best" group and is never thinned out automatically;
+- members that are missing or in a disabled folder: UNDECIDED. They are never keepers.
+
+The user's decisions are never replaced (the repository enforces it) and steer the choice: a
+file the user keeps is the keeper, and a file the user decided anything else about is never
+picked. A group where every available file is ruled out that way gets no automatic decision.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from itertools import islice
+from typing import Protocol
+
+from mediasift.core import paths
+from mediasift.core.types import (
+    Choice,
+    DecisionSource,
+    FileRecord,
+    FileStatus,
+    MatchGroup,
+    MatchKind,
+    MediaMetadata,
+    Root,
+)
+from mediasift.db.connection import Database
+from mediasift.db.features import FeaturesRepo
+from mediasift.db.files import FilesRepo
+from mediasift.db.matches import Decision, MatchesRepo
+from mediasift.db.metadata import MetadataRepo
+from mediasift.db.roots import RootsRepo
+from mediasift.jobs.context import JobContext
+
+STAGE = "choosing keepers"
+
+# Groups handled together: one lookup of files, metadata and features, one transaction.
+_GROUPS_PER_BATCH = 200
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """A file of a group with everything a keeper rule may look at.
+
+    ``features`` holds cached feature values by name, as stored (bytes); only the ones the
+    chooser asked for are loaded.
+    """
+
+    record: FileRecord
+    metadata: MediaMetadata | None
+    root: Root
+    features: Mapping[str, bytes] = field(default_factory=dict)
+
+    @property
+    def id(self) -> int:
+        return self.record.id
+
+    @property
+    def identity(self) -> tuple[int, int]:
+        """Equal only for names of one physical file. An unknown identity is its own."""
+        sig = self.record.signature
+        return (sig.dev, sig.inode) if sig.inode else (-1, self.record.id)
+
+
+class Suggestion(Protocol):
+    """What a chooser decided about one group."""
+
+    @property
+    def keeper_id(self) -> int: ...
+
+    @property
+    def reason(self) -> str:
+        """Why the keeper was chosen, in plain words."""
+        ...
+
+
+class Chooser(Protocol):
+    """Picks the file to keep. The keeper engine is one."""
+
+    @property
+    def features(self) -> Mapping[str, int]:
+        """Cached features the rules read, by name, with their versions."""
+        ...
+
+    def choose(
+        self,
+        candidates: Sequence[Candidate],
+        *,
+        eligible: Collection[int] | None = None,
+        against: Collection[int] | None = None,
+    ) -> Suggestion:
+        """Rank ``candidates``; the keeper is the best one whose id is in ``eligible``.
+
+        The reason explains the keeper against the best of ``against`` when given: the files
+        that would go, rather than another file that is kept anyway.
+        """
+        ...
+
+
+@dataclass(slots=True)
+class SuggestSummary:
+    """Counts of a run of :func:`suggest_keepers`.
+
+    ``skipped`` groups got no automatic decision: no file was available, or the user ruled
+    out every one. ``stored`` counts rows written; the user's decisions are not among them.
+    """
+
+    groups: int = 0
+    skipped: int = 0
+    keep: int = 0
+    remove: int = 0
+    undecided: int = 0
+    stored: int = 0
+
+
+def suggest_keepers(
+    db: Database, kind: MatchKind, job: JobContext, *, engine: Chooser
+) -> SuggestSummary:
+    """Write automatic decisions for every stored group of ``kind``.
+
+    Groups stream from the library a page at a time, so memory stays flat. Running it again
+    replaces the earlier automatic decisions and nothing else.
+    """
+    summary = SuggestSummary()
+    roots = {root.id: root for root in RootsRepo(db).list()}
+    total, _ = MatchesRepo(db).count_groups(kind)
+    with job.stage(STAGE, total) as stage:
+        for batch in _batches(MatchesRepo(db).iter_groups(kind)):
+            job.raise_if_cancelled()
+            decisions = _decide_batch(db, batch, roots, engine, summary)
+            summary.stored += MatchesRepo(db).set_decisions(decisions)
+            stage.advance(len(batch))
+    return summary
+
+
+def _batches(groups: Iterator[MatchGroup]) -> Iterator[list[MatchGroup]]:
+    while batch := list(islice(groups, _GROUPS_PER_BATCH)):
+        yield batch
+
+
+def _decide_batch(
+    db: Database,
+    groups: list[MatchGroup],
+    roots: Mapping[int, Root],
+    engine: Chooser,
+    summary: SuggestSummary,
+) -> list[Decision]:
+    ids = [member.file_id for group in groups for member in group.members]
+    records = FilesRepo(db).get_many(ids)
+    metadata = MetadataRepo(db).get_many(ids)
+    features: dict[int, dict[str, bytes]] = {}
+    for name, version in engine.features.items():
+        for file_id, value in FeaturesRepo(db).get_many(ids, name, version).items():
+            features.setdefault(file_id, {})[name] = value
+    user = MatchesRepo(db).decisions_many(group.id for group in groups)
+    decisions: list[Decision] = []
+    for group in groups:
+        summary.groups += 1
+        candidates = [
+            Candidate(record, metadata.get(file_id), root, features.get(file_id, {}))
+            for file_id in (member.file_id for member in group.members)
+            if (record := records.get(file_id)) is not None
+            and (root := roots.get(record.root_id)) is not None
+        ]
+        own = {
+            file_id: d
+            for file_id, d in user.get(group.id, {}).items()
+            if d.source is DecisionSource.USER
+        }
+        found = _decide_group(group, candidates, own, engine)
+        if found is None:
+            summary.skipped += 1
+            continue
+        for decision in found:
+            if decision.file_id in own:
+                continue
+            decisions.append(decision)
+            if decision.choice is Choice.KEEP:
+                summary.keep += 1
+            elif decision.choice is Choice.REMOVE:
+                summary.remove += 1
+            else:
+                summary.undecided += 1
+    return decisions
+
+
+def _available(candidate: Candidate) -> bool:
+    return candidate.record.status is FileStatus.PRESENT and candidate.root.enabled
+
+
+def _eligible(available: list[Candidate], own: Mapping[int, Decision]) -> set[int]:
+    """Files that may be the keeper: the ones the user keeps, else the ones not decided."""
+    kept = {c.id for c in available if c.id in own and own[c.id].choice is Choice.KEEP}
+    return kept or {c.id for c in available if c.id not in own}
+
+
+def _decide_group(
+    group: MatchGroup,
+    candidates: list[Candidate],
+    own: Mapping[int, Decision],
+    engine: Chooser,
+) -> list[Decision] | None:
+    """Decisions for every member, or None when no keeper can be suggested."""
+    available = [c for c in candidates if _available(c)]
+    eligible = _eligible(available, own)
+    if not eligible:
+        return None
+    removable = {c.id for c in available if not c.root.read_only}
+    suggestion = engine.choose(available, eligible=eligible, against=removable)
+    keeper = next(c for c in available if c.id == suggestion.keeper_id)
+    keeper_name = paths.display_path(keeper.record.rel_path.name)
+    decisions = [Decision(group.id, keeper.id, Choice.KEEP, DecisionSource.AUTO, suggestion.reason)]
+    for candidate in candidates:
+        if candidate.id == keeper.id:
+            continue
+        choice, reason = _other(group.kind, candidate, keeper, keeper_name)
+        decisions.append(Decision(group.id, candidate.id, choice, DecisionSource.AUTO, reason))
+    return decisions
+
+
+def _other(
+    kind: MatchKind, candidate: Candidate, keeper: Candidate, keeper_name: str
+) -> tuple[Choice, str]:
+    """The decision about a file that is not the keeper."""
+    if not _available(candidate):
+        what = "disabled" if not candidate.root.enabled else candidate.record.status.value
+        return Choice.UNDECIDED, f"not available ({what})"
+    if candidate.root.read_only:
+        return Choice.KEEP, "in a read-only folder: it cannot be removed"
+    if candidate.identity == keeper.identity:
+        return Choice.KEEP, f"another name of {keeper_name} (hard link): removing it frees nothing"
+    if kind is MatchKind.BURST:
+        return Choice.UNDECIDED, f"burst: {keeper_name} looks best, the rest is up to you"
+    return Choice.REMOVE, f"duplicate of {keeper_name}"
