@@ -61,6 +61,8 @@ ALLOWED = Counter(
         ("db/connection.py", "__init__", "ftruncate"): 1,
         # A half-written database backup.
         ("db/migrate.py", "backup", "unlink"): 1,
+        # A half-written report that this process has just created exclusively.
+        ("report/model.py", "_drop_partial", "unlink"): 1,
     }
 )
 
