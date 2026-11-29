@@ -15,6 +15,11 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
+from mediasift.actions.executor import ExecutionReport, execute
+from mediasift.actions.plan import ActionPlan, build_plan
+from mediasift.actions.recovery import recover
+from mediasift.actions.undo import UndoReport
+from mediasift.actions.undo import undo as undo_session
 from mediasift.core import paths
 from mediasift.core.config import Settings, config_path, library_dir, load_settings
 from mediasift.core.errors import (
@@ -28,14 +33,29 @@ from mediasift.core.errors import (
     SafetyError,
 )
 from mediasift.core.log import close_logging, set_up_logging
-from mediasift.core.types import FileRecord, FileStatus, MatchGroup, MatchKind, Root
+from mediasift.core.types import (
+    Choice,
+    DecisionSource,
+    FileRecord,
+    FileStatus,
+    MatchGroup,
+    MatchKind,
+    Root,
+)
 from mediasift.db.connection import Database
 from mediasift.db.files import FilesRepo
-from mediasift.db.matches import GroupCursor, MatchesRepo
+from mediasift.db.matches import Decision, GroupCursor, MatchesRepo
+from mediasift.db.oplog import OpLogRepo, OpSession, OpState
 from mediasift.db.roots import RootsRepo
 from mediasift.db.scans import ScanRecord, ScansRepo, ScanState
 from mediasift.jobs import CancelToken, JobContext, Progress, cancel_on_sigint
+from mediasift.keeper import default_engine
+from mediasift.keeper.image_rules import ensure_quality_features
+from mediasift.match.bursts import BurstMatcher
+from mediasift.match.decisions import suggest_keepers
 from mediasift.match.exact import ExactMatcher, ExactResult
+from mediasift.match.similar import SimilarImageMatcher
+from mediasift.readers.registry import reader_for
 from mediasift.report import ReportGroup, ReportMember, human_size, write_csv, write_html
 from mediasift.scan.scanner import Scanner, ScanResult
 
@@ -158,6 +178,9 @@ class MemberInfo:
     media_type: str
     root_id: int
     hardlink_of: int | None = None
+    decision: str | None = None
+    decided_by: str | None = None
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,6 +267,132 @@ class ReportSummary:
 # --- the library ------------------------------------------------------------------------
 
 
+# --- phases 2 and 3 -----------------------------------------------------------------
+
+KINDS = (EXACT, SIMILAR, BURST) = ("exact", "similar_image", "burst")
+CHOICES = ("keep", "remove", "undecided")
+BACKENDS = ("quarantine", "trash")
+
+
+@dataclass(frozen=True, slots=True)
+class SimilarSummary:
+    """What near-duplicate matching did."""
+
+    groups: int
+    reclaimable_bytes: int
+    images: int
+    low_detail: int
+    unreadable: int
+    unavailable: int
+
+
+@dataclass(frozen=True, slots=True)
+class BurstSummary:
+    """What burst matching did. ``dated`` pictures have a time taken."""
+
+    groups: int
+    shots: int
+    dated: int
+
+
+@dataclass(frozen=True, slots=True)
+class SuggestInfo:
+    """Automatic decisions written. The user's own decisions are never changed."""
+
+    kind: str
+    groups: int
+    skipped: int
+    keep: int
+    remove: int
+    undecided: int
+
+
+@dataclass(frozen=True, slots=True)
+class PlanFile:
+    """A file the plan would remove, where it would go, and what is kept instead."""
+
+    file_id: int
+    group_id: int
+    path: Path
+    destination: Path
+    frees: int
+    keepers: tuple[Path, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PlanInfo:
+    """What applying the decisions would do. Nothing has changed on disk."""
+
+    kind: str
+    backend: str
+    groups: int
+    bytes_freed: int
+    files: tuple[PlanFile, ...]
+    warnings: tuple[str, ...]
+    refused_groups: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ActionResult:
+    """What happened to one file. ``code`` says why a skipped file was left alone."""
+
+    file_id: int | None
+    path: Path
+    state: str
+    code: str | None = None
+    message: str = ""
+    stored: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ApplyInfo:
+    """The outcome of applying a plan. Every moved file can be brought back with undo."""
+
+    session_id: int | None
+    state: str
+    bytes_freed: int
+    results: tuple[ActionResult, ...]
+    problems: tuple[str, ...]
+
+    def count(self, state: str) -> int:
+        return sum(1 for result in self.results if result.state == state)
+
+
+@dataclass(frozen=True, slots=True)
+class UndoInfo:
+    """The outcome of an undo. ``renamed`` files came back beside a file now at their place."""
+
+    session_id: int
+    undone_session: int
+    state: str
+    results: tuple[ActionResult, ...]
+    renamed: tuple[Path, ...]
+    problems: tuple[str, ...]
+
+    def count(self, state: str) -> int:
+        return sum(1 for result in self.results if result.state == state)
+
+
+@dataclass(frozen=True, slots=True)
+class SessionInfo:
+    """One removal or undo session of the operation log."""
+
+    id: int
+    kind: str
+    state: str
+    created_at: str
+    finished_at: str | None
+    summary: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryInfo:
+    """What was settled after an interrupted session. Empty after a clean exit."""
+
+    settled: int
+    needs_attention: tuple[str, ...]
+
+
 class Library:
     """An open library. Use it as a context manager; it holds the writer lock until closed."""
 
@@ -251,6 +400,7 @@ class Library:
         self._db = db
         self.settings = settings
         self._logging = db.writable
+        self.recovery = RecoveryInfo(0, ())
 
     @classmethod
     def open(
@@ -272,7 +422,10 @@ class Library:
         try:
             if write:
                 set_up_logging(folder)
-            return cls(db, chosen)
+            library = cls(db, chosen)
+            if write:
+                library.recovery = _recovery_info(recover(db))
+            return library
         except BaseException:
             db.close()
             raise
@@ -377,6 +530,148 @@ class Library:
         matcher = ExactMatcher(self._db, workers=self.settings.jobs.workers)
         return _exact_summary(matcher.run(job or JobContext()))
 
+    # --- near duplicates, bursts, keepers ---
+
+    def find_similar(
+        self, threshold: int | str | None = None, job: JobContext | None = None
+    ) -> SimilarSummary:
+        """Hash pictures where needed and store the groups of near-duplicates.
+
+        ``threshold`` is 0 to 32 or "strict", "normal", "loose"; the setting by default.
+        Raises ``JobCancelled`` when stopped; the hashes made so far are kept.
+        """
+        self._need_write()
+        chosen = self.settings.similar.threshold if threshold is None else threshold
+        matcher = SimilarImageMatcher(
+            self._db, threshold=chosen, workers=self.settings.jobs.workers, reader_for=reader_for
+        )
+        result = matcher.run(job or JobContext())
+        features = result.features
+        return SimilarSummary(
+            groups=result.groups,
+            reclaimable_bytes=result.reclaimable_bytes,
+            images=result.images,
+            low_detail=result.low_detail,
+            unreadable=features.issue_count,
+            unavailable=features.unavailable,
+        )
+
+    def find_bursts(self, job: JobContext | None = None) -> BurstSummary:
+        """Store groups of shots taken seconds apart. Nothing in them is ever removed by itself."""
+        self._need_write()
+        matcher = BurstMatcher(
+            self._db,
+            burst_seconds=self.settings.similar.burst_seconds,
+            workers=self.settings.jobs.workers,
+            reader_for=reader_for,
+        )
+        result = matcher.run(job or JobContext())
+        return BurstSummary(result.groups, result.shots, result.dated)
+
+    def suggest(self, kind: str = EXACT, job: JobContext | None = None) -> SuggestInfo:
+        """Suggest a file to keep in every group of ``kind``, with the reason.
+
+        Writes automatic decisions only: the user's own are never changed.
+        """
+        self._need_write()
+        match_kind = _kind(kind)
+        job = job or JobContext()
+        if match_kind is not MatchKind.EXACT:
+            ids = {
+                member.file_id
+                for group in MatchesRepo(self._db).iter_groups(match_kind)
+                for member in group.members
+            }
+            ensure_quality_features(
+                self._db, job, sorted(ids), reader_for, workers=self.settings.jobs.workers
+            )
+        engine = default_engine(match_kind, self.settings.keeper)
+        summary = suggest_keepers(self._db, match_kind, job, engine=engine)
+        return SuggestInfo(
+            kind,
+            summary.groups,
+            summary.skipped,
+            summary.keep,
+            summary.remove,
+            summary.undecided,
+        )
+
+    def decide(self, group_id: int, file_id: int, choice: str, reason: str = "") -> None:
+        """Record the user's decision about one file of a group. It wins over suggestions."""
+        self._need_write()
+        if choice not in CHOICES:
+            raise ConfigError(f"a decision is one of {', '.join(CHOICES)}, not {choice!r}")
+        MatchesRepo(self._db).get_group(group_id)  # an unknown group is an error
+        decision = Decision(group_id, file_id, Choice(choice), DecisionSource.USER, reason)
+        MatchesRepo(self._db).set_decisions([decision])
+
+    def forget_decisions(self, group_id: int) -> int:
+        """Forget the user's decisions about a group, so that suggestions apply again."""
+        self._need_write()
+        return MatchesRepo(self._db).clear_decisions(group_id=group_id, source=DecisionSource.USER)
+
+    # --- acting on files ---
+
+    def plan(
+        self,
+        kind: str = EXACT,
+        group_ids: Iterable[int] | None = None,
+        backend: str | None = None,
+        job: JobContext | None = None,
+    ) -> PlanInfo:
+        """What applying the decisions would do (a dry run). Nothing changes on disk."""
+        return _plan_info(self._build_plan(kind, group_ids, backend, job))
+
+    def apply(
+        self,
+        kind: str = EXACT,
+        group_ids: Iterable[int] | None = None,
+        backend: str | None = None,
+        job: JobContext | None = None,
+    ) -> tuple[PlanInfo, ApplyInfo]:
+        """Move the files decided "remove" to the quarantine or the Recycle Bin / Trash.
+
+        Every file is checked again right before it moves; a file that changed since the scan
+        is left alone. Everything is logged first and can be undone.
+        """
+        self._need_write()
+        job = job or JobContext()
+        plan = self._build_plan(kind, group_ids, backend, job)
+        report = execute(self._db, plan, job)
+        return _plan_info(plan), _apply_info(report)
+
+    def undo(self, session_id: int | None = None, job: JobContext | None = None) -> UndoInfo:
+        """Bring back the files of a removal session, the latest one by default.
+
+        Never overwrites: a file whose place is taken comes back beside it.
+        """
+        self._need_write()
+        return _undo_info(undo_session(self._db, session_id, job or JobContext()))
+
+    def history(self, limit: int = 20) -> tuple[SessionInfo, ...]:
+        """Removal and undo sessions, newest first."""
+        sessions = OpLogRepo(self._db).list_sessions(limit=limit)
+        return tuple(_session_info(session) for session in sessions)
+
+    def _build_plan(
+        self,
+        kind: str,
+        group_ids: Iterable[int] | None,
+        backend: str | None,
+        job: JobContext | None,
+    ) -> ActionPlan:
+        if backend is not None and backend not in BACKENDS:
+            raise ConfigError(f"the place for removed files is one of {', '.join(BACKENDS)}")
+        name = None if backend is None else for_backend(backend)
+        return build_plan(
+            self._db,
+            kind=_kind(kind),
+            group_ids=None if group_ids is None else list(group_ids),
+            backend_name=name,
+            settings=self.settings,
+            job=job,
+        )
+
     # --- reading ---
 
     def list_groups(
@@ -440,26 +735,33 @@ class Library:
     # --- reports ---
 
     def export_report(
-        self, *, csv: Path | str | None = None, html: Path | str | None = None
+        self,
+        *,
+        csv: Path | str | None = None,
+        html: Path | str | None = None,
+        kind: str = EXACT,
     ) -> ReportSummary:
-        """Write the stored exact groups to a CSV file, an HTML page, or both.
+        """Write the stored groups of ``kind`` to a CSV file, an HTML page, or both.
 
-        Raises ``LibraryError`` when duplicates were never searched: an empty report would
+        Raises ``LibraryError`` when that kind was never searched: an empty report would
         wrongly say that there are none.
         """
         if csv is None and html is None:
             raise ValueError("give a CSV file, an HTML file or both")
-        stats = self.stats()
-        if stats.exact_run_at is None:
-            raise LibraryError("duplicates were not searched yet; run `mediasift dupes` first")
+        if MatchesRepo(self._db).latest_run(_kind(kind)) is None:
+            command = {EXACT: "dupes", SIMILAR: "similar", BURST: "bursts"}[kind]
+            raise LibraryError(
+                f"these groups were not searched yet; run `mediasift {command}` first"
+            )
+        groups, reclaimable = MatchesRepo(self._db).count_groups(_kind(kind))
         csv_path = None if csv is None else Path(csv)
         html_path = None if html is None else Path(html)
         files = 0
         try:
             if csv_path is not None:
-                files = write_csv(csv_path, self._report_groups())
+                files = write_csv(csv_path, self._report_groups(kind))
             if html_path is not None:
-                write_html(html_path, self._report_groups())
+                write_html(html_path, self._report_groups(kind))
         except FileExistsError as exc:
             raise SafetyError(
                 f"{exc.filename} already exists; MediaSift never overwrites a file, "
@@ -468,10 +770,10 @@ class Library:
             ) from exc
         except OSError as exc:
             raise ActionError(f"cannot write the report: {exc}") from exc
-        return ReportSummary(stats.groups, files, stats.reclaimable_bytes, csv_path, html_path)
+        return ReportSummary(groups, files, reclaimable, csv_path, html_path)
 
-    def _report_groups(self) -> Iterator[ReportGroup]:
-        for number, group in enumerate(self.iter_groups(), start=1):
+    def _report_groups(self, kind: str = EXACT) -> Iterator[ReportGroup]:
+        for number, group in enumerate(self.iter_groups(kind), start=1):
             by_id = {m.file_id: m for m in group.members}
             members = tuple(
                 ReportMember(
@@ -490,7 +792,8 @@ class Library:
     def _group_infos(self, groups: list[MatchGroup]) -> list[GroupInfo]:
         ids = {member.file_id for group in groups for member in group.members}
         records = FilesRepo(self._db).get_many(ids)
-        return [_group_info(group, records) for group in groups]
+        decisions = MatchesRepo(self._db).decisions_many(group.id for group in groups)
+        return [_group_info(group, records, decisions.get(group.id, {})) for group in groups]
 
 
 def _owner_path(by_id: Mapping[int, MemberInfo], member: MemberInfo) -> str:
@@ -513,7 +816,9 @@ def _mtime(mtime_ns: int) -> datetime:
         return datetime.max.replace(tzinfo=UTC) if mtime_ns > 0 else _EPOCH
 
 
-def _member_info(file_id: int, record: FileRecord, owner: object) -> MemberInfo:
+def _member_info(
+    file_id: int, record: FileRecord, owner: object, decision: Decision | None = None
+) -> MemberInfo:
     return MemberInfo(
         file_id=file_id,
         path=record.path,
@@ -522,12 +827,22 @@ def _member_info(file_id: int, record: FileRecord, owner: object) -> MemberInfo:
         media_type=record.media_type.value,
         root_id=record.root_id,
         hardlink_of=owner if isinstance(owner, int) else None,
+        decision=None if decision is None else decision.choice.value,
+        decided_by=None if decision is None else decision.source.value,
+        reason="" if decision is None else decision.reason,
     )
 
 
-def _group_info(group: MatchGroup, records: Mapping[int, FileRecord]) -> GroupInfo:
+def _group_info(
+    group: MatchGroup,
+    records: Mapping[int, FileRecord],
+    decisions: Mapping[int, Decision] | None = None,
+) -> GroupInfo:
+    known = decisions or {}
     members = tuple(
-        _member_info(m.file_id, records[m.file_id], m.evidence.get("hardlink_of"))
+        _member_info(
+            m.file_id, records[m.file_id], m.evidence.get("hardlink_of"), known.get(m.file_id)
+        )
         for m in group.members
         if m.file_id in records
     )
@@ -573,3 +888,94 @@ def _scan_info(record: ScanRecord) -> ScanInfo:
     return ScanInfo(
         record.id, record.state.value, record.started_at, record.finished_at, dict(record.counters)
     )
+
+
+def for_backend(name: str) -> str:
+    """The backend registered for a setting value: "trash" is this system's bin."""
+    return "quarantine" if name == "quarantine" else _system_bin()
+
+
+def _system_bin() -> str:
+    import sys
+
+    return "recycle_bin" if sys.platform == "win32" else "trash"
+
+
+def _kind(kind: str) -> MatchKind:
+    if kind not in KINDS:
+        raise ConfigError(f"a kind of group is one of {', '.join(KINDS)}, not {kind!r}")
+    return MatchKind(kind)
+
+
+def _plan_info(plan: ActionPlan) -> PlanInfo:
+    files = tuple(
+        PlanFile(
+            item.file.id,
+            item.group_id,
+            item.file.path,
+            item.destination,
+            item.frees,
+            tuple(keeper.record.path for keeper in item.keepers),
+        )
+        for item in plan.items
+    )
+    return PlanInfo(
+        plan.kind.value,
+        plan.backend,
+        plan.groups,
+        plan.bytes_freed,
+        files,
+        tuple(warning.message for warning in plan.warnings),
+        plan.refused_groups,
+    )
+
+
+def _apply_info(report: ExecutionReport) -> ApplyInfo:
+    results = tuple(
+        ActionResult(r.file_id, r.path, r.state.value, r.code, r.message, r.stored)
+        for r in report.results
+    )
+    return ApplyInfo(
+        report.session_id, report.state.value, report.bytes_freed, results, report.problems
+    )
+
+
+def _undo_info(report: UndoReport) -> UndoInfo:
+    results = tuple(
+        ActionResult(r.file_id, r.original, r.state.value, r.code, r.message, r.restored)
+        for r in report.results
+    )
+    renamed = tuple(r.restored for r in report.renamed if r.restored is not None)
+    return UndoInfo(
+        report.session_id,
+        report.undone_session,
+        report.state.value,
+        results,
+        renamed,
+        report.problems,
+    )
+
+
+def _session_info(session: OpSession) -> SessionInfo:
+    return SessionInfo(
+        session.id,
+        session.kind.value,
+        session.state.value,
+        session.created_at,
+        session.finished_at,
+        dict(session.summary),
+    )
+
+
+def _recovery_info(report: object) -> RecoveryInfo:
+    settled = getattr(report, "settled", ())
+    attention = getattr(report, "needs_attention", [])
+    return RecoveryInfo(len(settled), tuple(s.reason for s in attention))
+
+
+DONE, SKIPPED, FAILED, ATTENTION = (
+    OpState.DONE.value,
+    OpState.SKIPPED.value,
+    OpState.FAILED.value,
+    OpState.NEEDS_ATTENTION.value,
+)

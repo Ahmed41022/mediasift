@@ -32,6 +32,33 @@ mediasift report --html dupes.html --csv dupes.csv
 Folders: `mediasift roots add|list|disable|enable|accept-volume`. `scan` takes folder numbers
 (from `roots list`) or paths. Nothing is changed on disk by these commands.
 
+### Cleaning up, safely
+
+```
+mediasift review --auto          # suggest a file to keep in every group, with the reason
+mediasift review --set 12 345 keep   # your own decision (group #12, file [345]) always wins
+mediasift apply                  # dry run: what would move where, and the space freed
+mediasift apply --yes            # move the files marked "remove" to the quarantine folder
+mediasift apply --yes --to trash # ...or to the Recycle Bin / Trash instead
+mediasift history                # what was done, session by session
+mediasift undo                   # bring the latest session's files back
+```
+
+Nothing is ever deleted. Each file is checked again right before it moves (still there,
+unchanged since the scan, not read-only, and a kept copy still exists); every move is logged
+first and can be undone. The quarantine folder is `.mediasift-quarantine` inside each folder.
+
+### Similar pictures and bursts
+
+```
+mediasift similar                # resized, recompressed, WhatsApp, edited, screenshot copies
+mediasift similar --threshold strict
+mediasift review --kind similar --auto
+mediasift apply --kind similar
+mediasift bursts                 # shots seconds apart; nothing in them is removed by itself
+mediasift report --kind similar --html similar.html
+```
+
 Global options go before the command: `--library PATH` (default: your data folder, or
 `MEDIASIFT_HOME`), `--json` (one JSON document on stdout, `"schema": "mediasift/1"`; messages
 and progress go to stderr), `--debug`, `-v`.

@@ -91,15 +91,25 @@ def report_json(summary: ReportSummary) -> dict[str, Any]:
 @click.command("report", cls=Leaf)
 @click.option("--csv", "csv_file", type=click.Path(dir_okay=False, path_type=Path))
 @click.option("--html", "html_file", type=click.Path(dir_okay=False, path_type=Path))
-def report(csv_file: Path | None, html_file: Path | None) -> None:
-    """Write the duplicate groups found by the last `dupes` to a CSV file or an HTML page.
+@click.option(
+    "--kind",
+    type=click.Choice(["exact", "similar", "burst"]),
+    default="exact",
+    show_default=True,
+    help="Identical files, similar pictures or bursts.",
+)
+def report(csv_file: Path | None, html_file: Path | None, kind: str) -> None:
+    """Write the groups found by the last `dupes` (or `similar`, `bursts`) to CSV or HTML.
+
+    An existing file is never overwritten.
 
     The HTML page is one self-contained file: no scripts, nothing loaded from the web.
     """
     if csv_file is None and html_file is None:
         raise click.UsageError("give --csv FILE, --html FILE or both")
     with open_library(write=False) as library:
-        summary = library.export_report(csv=csv_file, html=html_file)
+        chosen = {"exact": "exact", "similar": "similar_image", "burst": "burst"}[kind]
+        summary = library.export_report(csv=csv_file, html=html_file, kind=chosen)
     if env_of().json:
         emit_json("report", report_json(summary))
     else:
