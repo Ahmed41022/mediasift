@@ -133,7 +133,7 @@ class ImageFeatures:
         return len(self.ids)
 
     def colour_of(self, row: int) -> bytes:
-        return self.colour[row].tobytes()
+        return bytes(self.colour[row].tobytes())
 
     def hash_distances(self, a: _Rows, b: _Rows) -> NDArray[np.uint8]:
         """dHash, pHash and wHash distances of row pairs, shape (3, pairs)."""

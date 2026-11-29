@@ -4,8 +4,9 @@ Multi-index hashing: every hash is cut into four bands of 16 bits. Two hashes wi
 bits of each other differ in the four bands by at most ``r`` bits in total, so in some band
 they differ by at most ``r // 4`` bits (pigeonhole). For each band the index keeps the band
 values sorted; a lookup tries every value within ``r // 4`` bits of the query's band (1, 17,
-137 or 697 values for 0 to 3 bits) in a table of where each value starts, and every hash found that way is checked
-on all 64 bits. Nothing within the radius is missed and nothing beyond it is returned.
+137 or 697 values for 0 to 3 bits) in a table of where each value starts, and every hash found
+that way is checked on all 64 bits. Nothing within the radius is missed and nothing beyond it
+is returned.
 
 It was chosen over a BK-tree because it is a handful of vectorised NumPy calls per band and
 its cost does not depend on how the hashes are spread over the space.

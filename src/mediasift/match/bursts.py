@@ -114,9 +114,9 @@ class BurstMatcher:
             stage.advance(len(runs))
             sizes = {
                 file_id: record.signature.size
-                for file_id, record in FilesRepo(self._db).get_many(
-                    shot.file_id for run in runs for shot in run
-                ).items()
+                for file_id, record in FilesRepo(self._db)
+                .get_many(shot.file_id for run in runs for shot in run)
+                .items()
             }
             groups = [_match_group(run, features, sizes) for run in runs]
             job.raise_if_cancelled()

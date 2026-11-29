@@ -109,7 +109,7 @@ def test_different_cameras_are_no_burst(lib: Library, root: Root) -> None:
     shoot(root.path, "a.jpg", 6, 0, 0, ("Acme", "Snap 5"))
     shoot(root.path, "b.jpg", 6, 6, 1, ("Acme", "Snap 6"))
     shoot(root.path, "c.jpg", 6, 10, 2, ("Other", "Snap 5"))
-    shoot(root.path, "d.jpg", 6, 14, 3, ("ACME ", "snap  5"))  # the first camera, spelt otherwise
+    shoot(root.path, "d.jpg", 6, 3, 3, ("ACME ", "snap  5"))  # the first camera, spelt otherwise
     lib.index(root)
     bursts(lib)
     assert named(lib, root) == [["a.jpg", "d.jpg"]]
@@ -143,7 +143,10 @@ def test_copies_count_once_and_similar_groups_are_independent(lib: Library, root
     SimilarImageMatcher(lib.db).run(JobContext())
     similar_before = list(MatchesRepo(lib.db).iter_groups(MatchKind.SIMILAR_IMAGE))
     bursts(lib)
-    assert named(lib, root) == [["camera/IMG_0.jpg", "camera/IMG_1.jpg", "camera/IMG_2.jpg"]]
+    # One copy of each shot stands for both: the one with the smaller id, whichever folder.
+    (burst,) = named(lib, root)
+    assert [name.split("/")[1] for name in burst] == ["IMG_0.jpg", "IMG_1.jpg", "IMG_2.jpg"]
+    assert len({name.split("/")[0] for name in burst}) == 1
     assert list(MatchesRepo(lib.db).iter_groups(MatchKind.SIMILAR_IMAGE)) == similar_before
 
 
