@@ -1,0 +1,206 @@
+"""Write-ahead logging of actions: the database log and the manifest, kept in step.
+
+Order for every operation:
+
+1. ``log_pending``: the row is committed as ``pending`` (database first, it is the authority),
+   then the manifest line is synced. Only then may the file be touched.
+2. ``settle``: the outcome is committed, together with any index change in the same
+   transaction, then the manifest line is synced.
+
+A crash between the steps leaves ``pending`` rows, which ``recovery.recover`` settles by
+looking at the disk. A manifest that cannot be written before a move stops that move; one that
+cannot be written after it is reported, because the database already holds the truth.
+
+What an operation's ``detail`` holds (all plain JSON):
+
+* ``root_id`` and ``session`` (the session's folder name): enough to plan the same removal
+  again, which recovery needs to ask the backend where the file is;
+* ``planned`` and ``stored``: the backend's own details (guard, ``.trashinfo``);
+* ``manifest``: the manifest the operation's events go to;
+* ``group_id``, ``nlink``; ``code`` of a refusal; ``path`` of a file that needs attention;
+* ``undo_of``: for a restore, the id of the removal it undoes; ``renamed`` when the file came
+  back under another name.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+from collections.abc import Callable, Mapping
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from mediasift.actions import manifest
+from mediasift.actions.backends.base import PlannedRemoval, StoredFile
+from mediasift.actions.manifest import ManifestEntry
+from mediasift.core.errors import ActionError
+from mediasift.core.types import Root
+from mediasift.db._util import now
+from mediasift.db.connection import Database
+from mediasift.db.oplog import (
+    NewOperation,
+    OpAction,
+    Operation,
+    OpLogRepo,
+    OpSession,
+    OpState,
+    SessionKind,
+    SessionState,
+)
+
+log = logging.getLogger(__name__)
+
+ROOT_ID = "root_id"
+SESSION = "session"
+PLANNED = "planned"
+STORED = "stored"
+MANIFEST = "manifest"
+GROUP_ID = "group_id"
+CODE = "code"
+WHERE = "path"
+UNDO_OF = "undo_of"
+RENAMED = "renamed"
+FOLDER = "folder"
+
+__all__ = [
+    "NewOperation",
+    "OpAction",
+    "OpSession",
+    "OpState",
+    "Operation",
+    "OperationLog",
+    "SessionKind",
+    "SessionState",
+    "new_folder_name",
+    "planned_removal",
+    "stored_file",
+]
+
+
+def new_folder_name(session_id: int) -> str:
+    """The session's folder in each quarantine.
+
+    The time and a random part keep it unique when a library is created again and its ids
+    start over in a root that still holds an older quarantine.
+    """
+    return f"{datetime.now():%Y%m%d-%H%M%S}-{session_id}-{secrets.token_hex(3)}"
+
+
+class OperationLog:
+    """The operation log of one library, with the manifests of its sessions."""
+
+    def __init__(self, db: Database) -> None:
+        self.repo = OpLogRepo(db)
+        self._db = db
+        self.problems: list[str] = []
+
+    def log_pending(self, session_id: int, new: NewOperation, *, strict: bool = True) -> Operation:
+        """Commit the operation, then its manifest line.
+
+        ``strict``: when the manifest cannot be written, the row is settled as failed and
+        ``ActionError`` raised, so nothing moves. Restores pass False: a manifest that cannot
+        be updated must not keep a file from coming back; the database still logs it ahead.
+        """
+        op = self.repo.add_operation(session_id, new)
+        try:
+            self._append(op, strict=strict)
+        except ActionError as exc:
+            self.repo.finish_operation(op.id, OpState.FAILED, error=str(exc))
+            raise
+        return op
+
+    def log_settled(self, session_id: int, new: NewOperation, state: OpState, error: str) -> None:
+        """Record an item that was refused before anything was planned for it."""
+        self.repo.add_operation(session_id, new, state=state, error=error)
+
+    def settle(
+        self,
+        op: Operation,
+        state: OpState,
+        *,
+        dst: Path | None = None,
+        detail: Mapping[str, Any] | None = None,
+        error: str | None = None,
+        also: Callable[[], None] | None = None,
+    ) -> Operation:
+        """Commit the outcome (and ``also``, an index change, atomically), then the manifest."""
+        with self._db.transaction():
+            settled = self.repo.finish_operation(op.id, state, dst=dst, detail=detail, error=error)
+            if also is not None:
+                also()
+        self._append(settled, strict=False)
+        return settled
+
+    def note(self, op: Operation, event: OpState) -> None:
+        """Add an event of ``op`` to its manifest without changing the database."""
+        self._append(op, strict=False, event=event)
+
+    def _append(self, op: Operation, *, strict: bool, event: OpState | None = None) -> None:
+        target = op.detail.get(MANIFEST)
+        if not isinstance(target, str):
+            return
+        try:
+            manifest.append(Path(target), entry_for(op, event or op.state))
+        except ActionError as exc:
+            if strict:
+                raise
+            # The database holds the truth; a rescue without it would miss this event.
+            message = f"the manifest {target} lacks an event of operation {op.id}: {exc}"
+            log.warning("%s", message)
+            self.problems.append(message)
+
+
+def entry_for(op: Operation, event: OpState) -> ManifestEntry:
+    """The manifest line for an event of an operation."""
+    sig = op.signature
+    extra = {**_strings(op.detail.get(PLANNED)), **_strings(op.detail.get(STORED))}
+    return ManifestEntry(
+        event=event.value,
+        session=str(op.detail.get(SESSION, "")),
+        session_id=op.session_id,
+        operation_id=op.id,
+        seq=op.seq,
+        action=op.action.value,
+        backend=op.backend,
+        src=op.src,
+        dst=op.dst,
+        size=None if sig is None else sig.size,
+        mtime_ns=None if sig is None else sig.mtime_ns,
+        dev=None if sig is None else sig.dev,
+        inode=None if sig is None else sig.inode,
+        full_hash=op.full_hash,
+        keeper=op.keeper_path,
+        time=now(),
+        extra=extra,
+    )
+
+
+def planned_removal(op: Operation, root: Root) -> PlannedRemoval:
+    """The removal as it was planned, rebuilt from the log."""
+    if op.dst is None:
+        raise ActionError(f"operation {op.id} has no planned destination")
+    session = op.detail.get(SESSION)
+    if not isinstance(session, str):
+        raise ActionError(f"operation {op.id} does not name its session folder")
+    return PlannedRemoval(op.src, op.dst, root, session, _strings(op.detail.get(PLANNED)))
+
+
+def stored_file(op: Operation) -> StoredFile:
+    """Where a removal put its file, rebuilt from the log."""
+    if op.dst is None:
+        raise ActionError(f"operation {op.id} has no stored place")
+    return StoredFile(op.dst, _strings(op.detail.get(STORED)))
+
+
+def root_id_of(op: Operation) -> int | None:
+    """The root an operation acted in."""
+    value = op.detail.get(ROOT_ID)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _strings(value: object) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {str(key): os.fspath(item) for key, item in value.items() if isinstance(item, str)}

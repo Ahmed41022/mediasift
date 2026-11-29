@@ -239,7 +239,9 @@ def test_operation_log_survives_its_files(db: Database) -> None:
         " size, mtime_ns, status) VALUES (5, 1, x'62', 'b', x'62', '.jpg', 'image', 1, 1,"
         " 'present')"
     )
-    db.execute("INSERT INTO op_sessions (id, kind, state, created_at) VALUES (1, 'x', 'y', 'z')")
+    db.execute(
+        "INSERT INTO op_sessions (id, kind, state, created_at) VALUES (1, 'remove', 'done', 'z')"
+    )
     db.execute(
         "INSERT INTO operations (session_id, seq, action, backend, state, file_id, src,"
         " started_at) VALUES (1, 1, 'remove', 'quarantine', 'done', 5, x'62', 'now')"
