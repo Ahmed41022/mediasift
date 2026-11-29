@@ -460,6 +460,12 @@ class Library:
                 files = write_csv(csv_path, self._report_groups())
             if html_path is not None:
                 write_html(html_path, self._report_groups())
+        except FileExistsError as exc:
+            raise SafetyError(
+                f"{exc.filename} already exists; MediaSift never overwrites a file, "
+                "so choose another name",
+                code="target_exists",
+            ) from exc
         except OSError as exc:
             raise ActionError(f"cannot write the report: {exc}") from exc
         return ReportSummary(stats.groups, files, stats.reclaimable_bytes, csv_path, html_path)
