@@ -8,8 +8,10 @@ import click
 
 from mediasift import __version__
 from mediasift.api import ExitCode, MediaSiftError
+from mediasift.cli.actions import apply, history, undo
 from mediasift.cli.common import Env, configure_logging, emit_json, env_of, prepare_streams, say
 from mediasift.cli.dupes import dupes
+from mediasift.cli.review import bursts, review, similar
 from mediasift.cli.roots import roots
 from mediasift.cli.scan import scan
 from mediasift.cli.stats import report, stats
@@ -68,6 +70,12 @@ def cli(ctx: click.Context, library: str | None, as_json: bool, debug: bool, ver
 cli.add_command(roots)
 cli.add_command(scan)
 cli.add_command(dupes)
+cli.add_command(similar)
+cli.add_command(bursts)
+cli.add_command(review)
+cli.add_command(apply)
+cli.add_command(undo)
+cli.add_command(history)
 cli.add_command(stats)
 cli.add_command(report)
 

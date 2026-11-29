@@ -1,0 +1,8 @@
+{
+  "_comment": "Matching-quality floors on generated sets (docs/PLAN.md 4). Lowering a number needs an entry in DECISIONS.md.",
+  "similar_image": {
+    "strict": {"precision": 0.98, "recall": 0.95, "recall_screenshot": 0.80},
+    "normal": {"precision": 0.98, "recall": 0.95, "recall_screenshot": 0.80},
+    "loose": {"precision": 0.95, "recall": 0.95, "recall_screenshot": 0.80}
+  }
+}
