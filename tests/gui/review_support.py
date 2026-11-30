@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
-import io
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
@@ -20,22 +18,6 @@ from mediasift.gui.review import ReviewPage
 from mediasift.gui.worker import LibraryWorker
 from tests.gui.conftest import WAIT_MS
 from tests.media.images import build_exif, save_jpeg, scene
-
-
-def _warm_up_rawpy() -> None:
-    """Use rawpy once here, in the main thread.
-
-    The first use of rawpy from several picture threads at once (the compare view decodes every
-    picture of a group together, and the test tree has junk .nef files) can crash the
-    interpreter inside the library's lazy start-up. Once started here, they only find it.
-    """
-    with contextlib.suppress(Exception):
-        import rawpy
-
-        rawpy.imread(io.BytesIO(b"not a raw file"))
-
-
-_warm_up_rawpy()
 
 QUARANTINE = "quarantine"  # part of the name of the folder removed files go to
 
