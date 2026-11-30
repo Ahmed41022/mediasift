@@ -1,66 +1,256 @@
-"""The list of groups of one kind.
+"""The list of groups of one kind, on the left of each review page.
 
-Placeholder from 4.1 with the contract later tasks keep: ``GroupsPage(worker, kind)``,
-``refresh()``, and the ``group_selected`` signal carrying an ``api.GroupInfo`` or None.
-Task 4.2 replaces the inside with paged models and thumbnails.
+``GroupsPage(worker, kind)`` keeps the contract from 4.1: ``refresh()`` and the
+``group_selected`` signal carrying an ``api.GroupInfo`` or None. The keyboard review (4.4)
+uses ``current_group``, ``select_next``, ``select_previous``, ``select_group`` and
+``replace_group``.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtCore import QItemSelectionModel, QModelIndex, QSize, Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QLabel,
+    QListView,
+    QStackedLayout,
+    QVBoxLayout,
+    QWidget,
+)
 
-from mediasift.api import GroupInfo, GroupPage, JobContext, Library
-from mediasift.gui.common import human_size
+from mediasift.api import BURST, EXACT, SIMILAR, GroupCount, GroupInfo, JobContext, Library
+from mediasift.gui.common import describe_error, human_size
+from mediasift.gui.groups.model import (
+    PAGE_SIZE,
+    THUMBNAIL_SIDE,
+    GroupRole,
+    GroupsModel,
+    PageSource,
+    WorkerPageSource,
+)
 from mediasift.gui.i18n import tr
+from mediasift.gui.images import ImageLoader
 from mediasift.gui.worker import LibraryWorker
 
-FIRST_PAGE = 200
+__all__ = ["GroupRole", "GroupsModel", "GroupsPage", "PageSource", "WorkerPageSource"]
+
+
+def _not_searched(kind: str) -> str:
+    """Which Overview button finds this kind of group."""
+    if kind == BURST:
+        return tr(
+            'Not searched yet. Press "{button}" on the Overview page.', button=tr("Find bursts")
+        )
+    if kind == EXACT:
+        return tr(
+            'Not searched yet. Press "{button}" on the Overview page.',
+            button=tr("Find duplicates"),
+        )
+    return tr(
+        'Not searched yet. Press "{button}" on the Overview page.',
+        button=tr("Find similar pictures"),
+    )
+
+
+def _nothing_found(kind: str) -> str:
+    if kind == BURST:
+        return tr("No bursts were found.")
+    if kind == SIMILAR:
+        return tr("No similar pictures were found.")
+    return tr("No exact duplicates were found.")
 
 
 class GroupsPage(QWidget):
-    """Groups of ``kind``, the ones that free most first."""
+    """Groups of ``kind``, the ones that free most first, loaded a page at a time."""
 
     group_selected = Signal(object)  # GroupInfo or None
 
-    def __init__(self, worker: LibraryWorker, kind: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        worker: LibraryWorker,
+        kind: str,
+        parent: QWidget | None = None,
+        *,
+        source: PageSource | None = None,
+        loader: ImageLoader | None = None,
+        page_size: int = PAGE_SIZE,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName(f"groups_{kind}")
         self._worker = worker
         self.kind = kind
-        self.list = QListWidget()
+        self.loader = loader or ImageLoader(parent=self)
+        self._source = source or WorkerPageSource(worker, kind, self._read_failed)
+        self.model = GroupsModel(self._source, self.loader, page_size, parent=self)
+        self._count: GroupCount | None = None
+        self._first_page_in = False
+        self._restore: int | None = None
+        self._advance_to: int | None = None
+        self._announced: int | None = None
+
+        self.header = QLabel()
+        self.header.setObjectName("groupsHeader")
+        self.header.setWordWrap(True)
+        self.empty = QLabel()
+        self.empty.setObjectName("groupsEmpty")
+        self.empty.setWordWrap(True)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.list = QListView()
         self.list.setObjectName("groupList")
-        self.list.currentItemChanged.connect(self._selected)
+        self.list.setModel(self.model)
+        self.list.setUniformItemSizes(True)
+        self.list.setWordWrap(True)
+        self.list.setIconSize(QSize(THUMBNAIL_SIDE, THUMBNAIL_SIDE))
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.list.selectionModel().currentChanged.connect(self._current_changed)
+        self.model.page_loaded.connect(self._page_loaded)
+
+        self._stack = QStackedLayout()
+        self._stack.addWidget(self.list)
+        self._stack.addWidget(self.empty)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.list)
+        layout.addWidget(self.header)
+        layout.addLayout(self._stack)
+        self._show_header()
+
+    # --- loading ---
 
     def refresh(self) -> None:
+        """Count the groups and start again from the first page.
+
+        The group that is selected stays selected when it is still there.
+        """
+        current = self.current_group()
+        self._restore = None if current is None else current.id
+        self._advance_to = None
+        self._count = None
+        self._first_page_in = False
+        self._announced = None
         kind = self.kind
 
-        def work(library: Library, _job: JobContext) -> GroupPage:
-            return library.list_groups(kind, limit=FIRST_PAGE)
+        def work(library: Library, _job: JobContext) -> GroupCount:
+            return library.count_groups(kind)
 
-        self._worker.submit(tr("Reading groups"), work, on_done=self._show, quiet=True)
+        self._worker.submit(
+            tr("Counting groups"),
+            work,
+            on_done=self._counted,
+            on_error=self._read_failed_error,
+            quiet=True,
+        )
+        self.model.reload()
 
-    def _show(self, page: object) -> None:
-        if not isinstance(page, GroupPage):
-            return
-        self.list.clear()
-        for group in page.groups:
-            text = tr(
-                "{count} files, {size} to free",
-                count=len(group.members),
-                size=human_size(group.reclaimable_bytes),
-            )
-            item = QListWidgetItem(text)
-            item.setData(256, group)  # Qt.UserRole
-            self.list.addItem(item)
-        if self.list.count():
-            self.list.setCurrentRow(0)
+    def _counted(self, count: object) -> None:
+        if isinstance(count, GroupCount):
+            self._count = count
+            self._show_header()
+            self._show_state()
+
+    def _read_failed(self, message: str) -> None:
+        self.header.setText(tr("The groups could not be read: {error}", error=message))
+
+    def _read_failed_error(self, error: BaseException) -> None:
+        self._read_failed(describe_error(error))
+
+    def _page_loaded(self, _added: int) -> None:
+        if not self._first_page_in:
+            self._first_page_in = True
+            self._select_after_reload()
+        elif self._advance_to is not None:
+            row, self._advance_to = self._advance_to, None
+            self._select_row(row)
+        self._show_state()
+
+    def _select_after_reload(self) -> None:
+        row = None if self._restore is None else self.model.row_of(self._restore)
+        self._restore = None
+        if row is None and self.model.rowCount():
+            row = 0
+        if row is None:
+            self._announce(None)
         else:
-            self.group_selected.emit(None)
+            self._select_row(row, force=True)
 
-    def _selected(self, current: QListWidgetItem | None, _previous: object) -> None:
-        group = None if current is None else current.data(256)
-        self.group_selected.emit(group if isinstance(group, GroupInfo) else None)
+    # --- what is shown ---
+
+    def _show_header(self) -> None:
+        if self._count is None:
+            self.header.setText(tr("Reading groups"))
+            return
+        self.header.setText(
+            tr(
+                "{count} groups, {size} to free",
+                count=self._count.groups,
+                size=human_size(self._count.reclaimable_bytes),
+            )
+        )
+
+    def _show_state(self) -> None:
+        """The empty-state message when there is nothing to list, else the list."""
+        if self.model.rowCount() or not self._first_page_in or self._count is None:
+            self._stack.setCurrentWidget(self.list)
+            return
+        searched = self._count.searched_at is not None
+        self.empty.setText(_nothing_found(self.kind) if searched else _not_searched(self.kind))
+        self._stack.setCurrentWidget(self.empty)
+
+    # --- selection ---
+
+    def current_group(self) -> GroupInfo | None:
+        group = self.list.currentIndex().data(GroupRole)
+        return group if isinstance(group, GroupInfo) else None
+
+    def select_group(self, group_id: int) -> bool:
+        """Select a loaded group by id. False when it is not in the loaded rows."""
+        row = self.model.row_of(group_id)
+        if row is None:
+            return False
+        self._select_row(row)
+        return True
+
+    def select_next(self) -> bool:
+        """Move down one group, loading the next page when the end of the loaded rows is
+        reached. False when there is nothing below (or the next page is still coming)."""
+        row = self.list.currentIndex().row() + 1
+        if row < self.model.rowCount():
+            self._select_row(row)
+            return True
+        if self.model.has_more:
+            self._advance_to = row
+            self.model.fetchMore()
+            return True
+        return False
+
+    def select_previous(self) -> bool:
+        row = self.list.currentIndex().row() - 1
+        if row < 0:
+            return False
+        self._select_row(row)
+        return True
+
+    def replace_group(self, group: GroupInfo) -> None:
+        """Show a changed group (after a decision) and tell listeners if it is selected."""
+        if not self.model.replace_group(group):
+            return
+        current = self.current_group()
+        if current is not None and current.id == group.id:
+            self._announce(group)
+
+    def _select_row(self, row: int, *, force: bool = False) -> None:
+        index = self.model.index(row)
+        flags = QItemSelectionModel.SelectionFlag.ClearAndSelect
+        self.list.selectionModel().setCurrentIndex(index, flags)
+        self.list.scrollTo(index, QAbstractItemView.ScrollHint.EnsureVisible)
+        group = self.model.group_at(row)
+        if force and group is not None and self._announced != group.id:
+            self._announce(group)
+
+    def _current_changed(self, current: QModelIndex, _previous: QModelIndex) -> None:
+        group = current.data(GroupRole)
+        self._announce(group if isinstance(group, GroupInfo) else None)
+
+    def _announce(self, group: GroupInfo | None) -> None:
+        self._announced = None if group is None else group.id
+        self.group_selected.emit(group)

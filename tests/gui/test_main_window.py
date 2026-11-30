@@ -43,9 +43,9 @@ def test_every_page_opens_and_loads(qtbot: QtBot, window: MainWindow) -> None:
         assert window.current_page == key
     window.show_page(EXACT)
     groups = window.reviews[EXACT].groups
-    qtbot.waitUntil(lambda: groups.list.count() == 5, timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: groups.model.rowCount() == 5, timeout=WAIT_MS)
     compare = window.reviews[EXACT].compare
-    assert compare.group is not None and compare.group.id == groups.list.item(0).data(256).id
+    assert compare.group is not None and compare.group.id == groups.model.group_at(0).id
 
 
 def test_a_job_from_the_overview_runs_and_refreshes(qtbot: QtBot, window: MainWindow) -> None:
