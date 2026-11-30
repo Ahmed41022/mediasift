@@ -1,35 +1,880 @@
-"""One kind of group to review: the list beside the comparison.
+"""One kind of group to review: the list beside the comparison, by keyboard.
 
-From 4.1: ``ReviewPage(worker, kind)`` with ``refresh()``. Task 4.4 adds the keyboard review.
+``ReviewPage(worker, kind)`` keeps ``refresh()`` from 4.1. Keys work whichever child of the
+page has the focus, except in text fields (nothing here steals typing) and Space on a
+button (which presses it):
+
+- Left / Right: the previous / next file of the group (reversed in a right-to-left layout);
+- K: keep this file and mark the others "remove"; Shift+K: keep it and leave the others;
+- R: mark this file "remove"; U: back to undecided;
+- Down, J or Space: the next group; Up or F: the previous one. Down and Up are the list's
+  own keys too, so they are handled once, here, and still page forward;
+- Ctrl+Z undoes the last decision made on this page, Ctrl+Shift+Z or Ctrl+Y redoes it.
+
+Decisions are the user's own and always win over suggestions. They run one after the other
+on the worker, each reading the group afresh, so quick key presses can never act on a stale
+picture of it. A decision that would leave a group with nothing kept is refused at once.
+
+Applying shows a preview inside the page (a dry run), asks, runs as a job and reports what
+moved and what was left alone. Nothing is deleted: files go to the quarantine folder or the
+Recycle Bin / Trash, and every move can be undone from the History page.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from functools import partial
 
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractSpinBox,
+    QApplication,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QRadioButton,
+    QSplitter,
+    QStackedLayout,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mediasift.api import (
+    DONE,
+    ApplyInfo,
+    GroupInfo,
+    JobContext,
+    Library,
+    PlanInfo,
+    SuggestInfo,
+)
+from mediasift.gui.common import describe_error, human_size
 from mediasift.gui.compare import CompareView
 from mediasift.gui.groups import GroupsPage
+from mediasift.gui.i18n import tr
 from mediasift.gui.worker import LibraryWorker
+
+Confirmer = Callable[[QWidget, str], bool]
+
+KEEP_ONLY = "keep_only"  # keep this file, remove the others
+KEEP = "keep"  # keep this file, leave the others
+REMOVE = "remove"
+UNDECIDED = "undecided"
+
+QUARANTINE = "quarantine"
+TRASH = "trash"
+
+HISTORY_DEPTH = 200  # how many decisions Ctrl+Z can take back
+PREVIEW_FILES = 300  # files listed in the preview before "and N more"
+
+_TEXT_INPUTS = (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
+
+
+def ask_to_confirm(parent: QWidget, text: str) -> bool:
+    """The system's yes/no question. Tests replace it."""
+    answer = QMessageBox.question(
+        parent,
+        tr("Move the files"),
+        text,
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return answer == QMessageBox.StandardButton.Yes
+
+
+# --- decisions, as plain functions ------------------------------------------------------
+
+
+def choices_for(mode: str, group: GroupInfo, file_id: int) -> dict[int, str]:
+    """The decisions a key asks for, for ``file_id`` of ``group``."""
+    if mode == KEEP_ONLY:
+        return {m.file_id: (KEEP if m.file_id == file_id else REMOVE) for m in group.members}
+    return {file_id: mode}
+
+
+def leaves_nothing(group: GroupInfo, choices: Mapping[int, str]) -> bool:
+    """True when every member of ``group`` would be "remove" after ``choices``."""
+    after = [choices.get(m.file_id, m.decision or UNDECIDED) for m in group.members]
+    return bool(after) and all(choice == REMOVE for choice in after)
+
+
+def refusal_text() -> str:
+    return tr("Not done: every file of this group would be marked remove and none would be kept.")
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What a decision or a restore did: the group now, and how it was before."""
+
+    group: GroupInfo | None
+    before: GroupInfo | None
+    refused: str = ""
+
+
+def decide(library: Library, group_id: int, file_id: int, mode: str) -> Outcome:
+    """Work for the worker: read the group, check the rule, write the user's decisions."""
+    earlier = library.group(group_id)
+    if all(m.file_id != file_id for m in earlier.members):
+        return Outcome(None, None, tr("Not done: that file is no longer in the group."))
+    choices = choices_for(mode, earlier, file_id)
+    if leaves_nothing(earlier, choices):
+        return Outcome(None, None, refusal_text())
+    return Outcome(library.decide_many(group_id, choices), earlier)
+
+
+def restore(library: Library, snapshot: GroupInfo) -> Outcome:
+    """Work for the worker: put a group back as ``snapshot`` shows it, suggestions included."""
+    current = library.group(snapshot.id)
+    return Outcome(library.restore_decisions(snapshot), current)
+
+
+@dataclass(frozen=True)
+class Tally:
+    """How far the decisions of a kind go. Added and subtracted as single groups change."""
+
+    groups: int = 0
+    files: int = 0
+    size: int = 0
+
+    def __add__(self, other: Tally) -> Tally:
+        return Tally(self.groups + other.groups, self.files + other.files, self.size + other.size)
+
+    def __sub__(self, other: Tally) -> Tally:
+        return Tally(self.groups - other.groups, self.files - other.files, self.size - other.size)
+
+
+def tally_of(group: GroupInfo) -> Tally:
+    """Decided (some file kept or removed), files to remove, space they would free.
+
+    Another name of a hard link frees nothing, so it adds no space.
+    """
+    removed = [m for m in group.members if m.decision == REMOVE]
+    decided = any(m.decision in (KEEP, REMOVE) for m in group.members)
+    freed = sum(group.size for m in removed if m.hardlink_of is None)
+    return Tally(int(decided), len(removed), freed)
+
+
+def read_tally(kind: str) -> Callable[[Library, JobContext], Tally]:
+    def work(library: Library, job: JobContext) -> Tally:
+        total = Tally()
+        for group in library.iter_groups(kind):
+            job.raise_if_cancelled()
+            total = total + tally_of(group)
+        return total
+
+    return work
+
+
+# --- the texts of the apply panel -------------------------------------------------------
+
+
+def place_text(backend: str) -> str:
+    if backend == QUARANTINE:
+        return tr("the quarantine folder")
+    return tr("the Recycle Bin / Trash")  # the plan says "recycle_bin" or "trash"
+
+
+def describe_plan(plan: PlanInfo) -> str:
+    """The files, where they would go and what is left alone, for the preview."""
+    lines = []
+    for item in plan.files[:PREVIEW_FILES]:
+        if plan.backend == QUARANTINE:
+            lines.append(
+                tr("{path}\n    to {destination}", path=item.path, destination=item.destination)
+            )
+        else:  # the bin picks its own place; the plan's destination is only a stand-in
+            lines.append(tr("{path}\n    to the Recycle Bin / Trash", path=item.path))
+    if len(plan.files) > PREVIEW_FILES:
+        lines.append(tr("and {count} more files", count=len(plan.files) - PREVIEW_FILES))
+    if plan.refused_groups:
+        lines.append("")
+        lines.append(
+            tr("{count} groups are left alone (see the warnings).", count=len(plan.refused_groups))
+        )
+    if plan.warnings:
+        lines.append("")
+        lines.append(tr("Warnings:"))
+        lines.extend(f"- {warning}" for warning in plan.warnings)
+    return "\n".join(lines)
+
+
+def plan_summary(plan: PlanInfo) -> str:
+    if not plan.files:
+        return tr("Nothing would move.")
+    return tr(
+        "{count} files in {groups} groups would move to {place}, freeing {size}.",
+        count=len(plan.files),
+        groups=plan.groups,
+        place=place_text(plan.backend),
+        size=human_size(plan.bytes_freed),
+    )
+
+
+def confirmation_text(plan: PlanInfo) -> str:
+    count, size = len(plan.files), human_size(plan.bytes_freed)
+    if plan.backend != QUARANTINE:
+        return tr(
+            "Move {count} files ({size}) to the Recycle Bin / Trash? Nothing is deleted "
+            "directly, and the History page can bring the files back.",
+            count=count,
+            size=size,
+        )
+    return tr(
+        "Move {count} files ({size}) to the quarantine folder? Nothing is deleted, and the "
+        "History page can bring the files back.",
+        count=count,
+        size=size,
+    )
+
+
+def describe_apply(info: ApplyInfo) -> str:
+    """What moved, what was left alone and why, and how to bring it back."""
+    moved = info.count(DONE)
+    lines = [
+        tr("Moved {count} files, {size} freed.", count=moved, size=human_size(info.bytes_freed))
+    ]
+    others = [r for r in info.results if r.state != DONE]
+    if others:
+        lines.append(tr("{count} files were left where they are:", count=len(others)))
+        for result in others:
+            reason = result.message or result.code or result.state
+            lines.append(
+                tr(
+                    "- {path}: {state}, {reason}",
+                    path=result.path,
+                    state=result.state,
+                    reason=reason,
+                )
+            )
+    lines.extend(info.problems)
+    if info.session_id is not None and moved:
+        lines.append(
+            tr(
+                "To bring the files back, open the History page and press Undo for "
+                "session {number}.",
+                number=info.session_id,
+            )
+        )
+    return "\n".join(lines)
+
+
+def describe_suggestion(info: SuggestInfo) -> str:
+    return tr(
+        "Suggestions made for {groups} groups: keep {keep}, remove {remove}, undecided "
+        "{undecided}. Your own decisions were not changed.",
+        groups=info.groups,
+        keep=info.keep,
+        remove=info.remove,
+        undecided=info.undecided,
+    )
+
+
+# --- the page ----------------------------------------------------------------------------
 
 
 class ReviewPage(QWidget):
     """Groups of ``kind`` on one side, the selected group's files on the other."""
 
-    def __init__(self, worker: LibraryWorker, kind: str, parent: QWidget | None = None) -> None:
+    decisions_settled = Signal()  # every decision asked for was answered
+    applied = Signal(object)  # the ApplyInfo of a finished apply
+
+    def __init__(
+        self,
+        worker: LibraryWorker,
+        kind: str,
+        parent: QWidget | None = None,
+        *,
+        groups: GroupsPage | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName(f"review_{kind}")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.worker = worker
         self.kind = kind
-        self.groups = GroupsPage(worker, kind)
+        self.confirm: Confirmer = ask_to_confirm
+        self.groups = groups if groups is not None else GroupsPage(worker, kind)
         self.compare = CompareView(worker)
-        self.groups.group_selected.connect(self.compare.show_group)
+        self.tally: Tally | None = None
+        self._tally_generation = 0
+        self._ops: deque[Callable[[], None]] = deque()
+        self._running = False
+        self._undo: list[GroupInfo] = []
+        self._redo: list[GroupInfo] = []
+        self._updating = False
+        self._plan: PlanInfo | None = None
+        self._applying = False
+        self._plan_generation = 0
+        self.groups.group_selected.connect(self._group_selected)
+
+        self._build()
+        self._keys = self._key_table()
+        self._watch_keys()
+        worker.busy_changed.connect(self._update_buttons)
+        self._update_buttons()
+
+    # --- building ---
+
+    def _build(self) -> None:
+        self.hint = QLabel(
+            tr(
+                "Keys: Left/Right other file · K keep this, remove the others · Shift+K keep "
+                "this only · R remove · U undecided · Down/J/Space next group · Up/F previous "
+                "group · Ctrl+Z undo · Ctrl+Y redo"
+            )
+        )
+        self.hint.setObjectName("reviewHint")
+        self.hint.setWordWrap(True)
+        self.summary = QLabel("")
+        self.summary.setObjectName("reviewSummary")
+        self.summary.setWordWrap(True)
+        self.message = QLabel("")
+        self.message.setObjectName("reviewMessage")
+        self.message.setWordWrap(True)
+        self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        self.buttons: dict[str, QPushButton] = {}
+        bar = QHBoxLayout()
+        for name, text, tip, slot in self._action_buttons():
+            button = QPushButton(text)
+            button.setObjectName(name)
+            button.setToolTip(tip)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # keys stay with the review
+            button.clicked.connect(slot)
+            self.buttons[name] = button
+            bar.addWidget(button)
+        bar.addStretch(1)
+        self.suggest_button = QPushButton(tr("Suggest"))
+        self.suggest_button.setObjectName("reviewSuggest")
+        self.suggest_button.setToolTip(
+            tr("Suggest which file to keep in every group. Your own decisions are not changed.")
+        )
+        self.suggest_button.clicked.connect(self.suggest)
+        self.apply_button = QPushButton(tr("Apply decisions…"))
+        self.apply_button.setObjectName("reviewApply")
+        self.apply_button.setToolTip(
+            tr("Show what would move, then move the files marked remove. Nothing is deleted.")
+        )
+        self.apply_button.clicked.connect(self.open_preview)
+        bar.addWidget(self.suggest_button)
+        bar.addWidget(self.apply_button)
+
+        self.groups.list.setToolTip(tr("Down, J or Space: next group. Up or F: previous group."))
+        self.compare.setToolTip(tr("Left and Right: other file. K, R, U: decide about it."))
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.groups)
         splitter.addWidget(self.compare)
         splitter.setStretchFactor(1, 3)
+        review = QWidget()
+        review_layout = QVBoxLayout(review)
+        review_layout.setContentsMargins(0, 0, 0, 0)
+        review_layout.addWidget(splitter)
+
+        self.panel = self._build_panel()
+        self._stack = QStackedLayout()
+        self._stack.addWidget(review)
+        self._stack.addWidget(self.panel)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(splitter)
+        layout.addWidget(self.hint)
+        layout.addLayout(bar)
+        layout.addWidget(self.summary)
+        layout.addWidget(self.message)
+        layout.addLayout(self._stack, 1)
+        self._show_summary()
+
+    def _action_buttons(self) -> list[tuple[str, str, str, Callable[[], None]]]:
+        return [
+            ("reviewKeep", tr("Keep"), tr("Keep this file, remove the others (K)"), self.keep_only),
+            (
+                "reviewKeepThis",
+                tr("Keep, leave others"),
+                tr("Keep this file, leave the others as they are (Shift+K)"),
+                self.keep,
+            ),
+            ("reviewRemove", tr("Remove"), tr("Mark this file remove (R)"), self.remove),
+            ("reviewUndecided", tr("Undecided"), tr("Back to undecided (U)"), self.undecide),
+            ("reviewUndo", tr("Undo"), tr("Take back the last decision (Ctrl+Z)"), self.undo),
+            ("reviewRedo", tr("Redo"), tr("Do it again (Ctrl+Y or Ctrl+Shift+Z)"), self.redo),
+        ]
+
+    def _build_panel(self) -> QFrame:
+        panel = QFrame()
+        panel.setObjectName("applyPanel")
+        self.panel_title = QLabel(tr("Apply decisions"))
+        self.panel_title.setObjectName("applyTitle")
+        bold = self.panel_title.font()
+        bold.setBold(True)
+        self.panel_title.setFont(bold)
+        self.quarantine_radio = QRadioButton(tr("Quarantine folder (default)"))
+        self.quarantine_radio.setObjectName("applyQuarantine")
+        self.quarantine_radio.setChecked(True)
+        self.trash_radio = QRadioButton(tr("Recycle Bin / Trash"))
+        self.trash_radio.setObjectName("applyTrash")
+        self.quarantine_radio.toggled.connect(self._backend_changed)
+        self.plan_label = QLabel("")
+        self.plan_label.setObjectName("applyPlanSummary")
+        self.plan_label.setWordWrap(True)
+        self.preview = QPlainTextEdit()
+        self.preview.setObjectName("applyPreview")
+        self.preview.setReadOnly(True)
+        self.result = QPlainTextEdit()
+        self.result.setObjectName("applyResult")
+        self.result.setReadOnly(True)
+        self.confirm_button = QPushButton(tr("Move the files"))
+        self.confirm_button.setObjectName("applyConfirm")
+        self.confirm_button.clicked.connect(self.confirm_apply)
+        self.close_button = QPushButton(tr("Cancel"))
+        self.close_button.setObjectName("applyClose")
+        self.close_button.clicked.connect(self.close_panel)
+
+        where = QHBoxLayout()
+        where.addWidget(self.quarantine_radio)
+        where.addWidget(self.trash_radio)
+        where.addStretch(1)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.confirm_button)
+        buttons.addWidget(self.close_button)
+        layout = QVBoxLayout(panel)
+        layout.addWidget(self.panel_title)
+        layout.addLayout(where)
+        layout.addWidget(self.plan_label)
+        layout.addWidget(self.preview, 1)
+        layout.addWidget(self.result, 1)
+        layout.addLayout(buttons)
+        self.result.hide()
+        return panel
+
+    # --- loading ---
 
     def refresh(self) -> None:
+        """Reload the list (the selected group stays selected) and the summary."""
         self.groups.refresh()
+        self._read_summary()
+
+    def _read_summary(self) -> None:
+        self._tally_generation += 1
+        generation = self._tally_generation
+        self.tally = None
+        self._show_summary()
+        self.worker.submit(
+            tr("Reading the decisions"),
+            read_tally(self.kind),
+            on_done=partial(self._summary_read, generation),
+            on_error=self._failed_quietly,
+            quiet=True,
+        )
+
+    def _summary_read(self, generation: int, result: object) -> None:
+        if generation == self._tally_generation and isinstance(result, Tally):
+            self.tally = result
+            self._show_summary()
+            self._update_buttons()
+
+    def _show_summary(self) -> None:
+        if self.tally is None:
+            self.summary.setText(tr("Reading the decisions"))
+            return
+        self.summary.setText(
+            tr(
+                "{groups} groups decided, {files} files to remove, {size} to free",
+                groups=self.tally.groups,
+                files=self.tally.files,
+                size=human_size(self.tally.size),
+            )
+        )
+
+    def _failed_quietly(self, error: BaseException) -> None:
+        self.message.setText(describe_error(error))
+
+    # --- which key does what ---
+
+    def _key_table(self) -> dict[tuple[int, Qt.KeyboardModifier], Callable[[], None]]:
+        none, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        key = Qt.Key
+        return {
+            (key.Key_Left, none): self.file_to_the_left,
+            (key.Key_Right, none): self.file_to_the_right,
+            (key.Key_K, none): self.keep_only,
+            (key.Key_K, shift): self.keep,
+            (key.Key_R, none): self.remove,
+            (key.Key_U, none): self.undecide,
+            (key.Key_Down, none): self.next_group,
+            (key.Key_J, none): self.next_group,
+            (key.Key_Space, none): self.next_group,
+            (key.Key_Up, none): self.previous_group,
+            (key.Key_F, none): self.previous_group,
+            (key.Key_Z, ctrl): self.undo,
+            (key.Key_Z, ctrl | shift): self.redo,
+            (key.Key_Y, ctrl): self.redo,
+        }
+
+    def _watch_keys(self) -> None:
+        """Look at the keys of every child, so they work wherever the focus is."""
+        self.installEventFilter(self)
+        for child in self.findChildren(QWidget):
+            child.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() != QEvent.Type.KeyPress or not isinstance(event, QKeyEvent):
+            return False
+        if self._applying or self._stack.currentWidget() is self.panel:
+            return False  # the review is out of sight; the panel's own keys apply
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        action = self._keys.get((event.key(), modifiers))
+        if action is None or not self._wants(event.key()):
+            return False
+        action()
+        return True
+
+    @staticmethod
+    def _wants(key: int) -> bool:
+        """False where the key belongs to the widget in focus: typing, or Space on a button."""
+        focus = QApplication.focusWidget()
+        if isinstance(focus, _TEXT_INPUTS):
+            return False
+        if isinstance(focus, QComboBox) and focus.isEditable():
+            return False
+        return not (key == Qt.Key.Key_Space and isinstance(focus, QAbstractButton))
+
+    # --- moving ---
+
+    def _rtl(self) -> bool:
+        return self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+
+    def file_to_the_right(self) -> None:
+        """The file on the right of the screen (the previous one in a right-to-left layout)."""
+        self._move_file(-1 if self._rtl() else 1)
+
+    def file_to_the_left(self) -> None:
+        self._move_file(1 if self._rtl() else -1)
+
+    def _move_file(self, step: int) -> None:
+        index = self.compare.current_index
+        if index >= 0:
+            self.compare.set_current(index + step)
+
+    def next_group(self) -> None:
+        if not self.groups.select_next():
+            self.message.setText(tr("This is the last group."))
+
+    def previous_group(self) -> None:
+        if not self.groups.select_previous():
+            self.message.setText(tr("This is the first group."))
+
+    def _group_selected(self, group: object) -> None:
+        if self._updating:
+            return  # the badges are updated in place, the pictures stay
+        self.compare.show_group(group if isinstance(group, GroupInfo) else None)
+
+    # --- deciding ---
+
+    def keep_only(self) -> None:
+        self._decide(KEEP_ONLY)
+
+    def keep(self) -> None:
+        self._decide(KEEP)
+
+    def remove(self) -> None:
+        self._decide(REMOVE)
+
+    def undecide(self) -> None:
+        self._decide(UNDECIDED)
+
+    def _decide(self, mode: str) -> None:
+        group, index = self.compare.group, self.compare.current_index
+        if group is None or not 0 <= index < len(group.members):
+            return
+        file_id = group.members[index].file_id
+        if leaves_nothing(group, choices_for(mode, group, file_id)):
+            self.message.setText(refusal_text())
+            return
+        self.message.setText("")
+        self._enqueue(partial(self._start_decide, group.id, file_id, mode))
+
+    def undo(self) -> None:
+        self._enqueue(partial(self._start_restore, self._undo, self._redo))
+
+    def redo(self) -> None:
+        self._enqueue(partial(self._start_restore, self._redo, self._undo))
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    @property
+    def idle(self) -> bool:
+        """True when every decision asked for has been answered."""
+        return not self._running and not self._ops
+
+    def _enqueue(self, start: Callable[[], None]) -> None:
+        self._ops.append(start)
+        self._next_op()
+
+    def _next_op(self) -> None:
+        if not self._running and self._ops:
+            self._running = True
+            self._ops.popleft()()
+
+    def _op_finished(self) -> None:
+        self._running = False
+        self._update_buttons()
+        if self._ops:
+            self._next_op()
+        else:
+            self.decisions_settled.emit()
+
+    def _start_decide(self, group_id: int, file_id: int, mode: str) -> None:
+        def work(library: Library, _job: JobContext) -> Outcome:
+            return decide(library, group_id, file_id, mode)
+
+        self.worker.submit(
+            tr("Saving your decision"),
+            work,
+            on_done=self._decided,
+            on_error=self._op_failed,
+            quiet=True,
+        )
+
+    def _decided(self, outcome: object) -> None:
+        if isinstance(outcome, Outcome):
+            if outcome.refused:
+                self.message.setText(outcome.refused)
+            elif outcome.group is not None and outcome.before is not None:
+                self._remember(self._undo, outcome.before)
+                self._redo.clear()
+                self._show(outcome.group, outcome.before)
+        self._op_finished()
+
+    def _start_restore(self, source: list[GroupInfo], target: list[GroupInfo]) -> None:
+        if not source:
+            self.message.setText(tr("Nothing to take back or do again."))
+            self._op_finished()
+            return
+        snapshot = source.pop()
+
+        def work(library: Library, _job: JobContext) -> Outcome:
+            return restore(library, snapshot)
+
+        def failed(error: BaseException) -> None:
+            source.append(snapshot)  # still the state to go back to
+            self._op_failed(error)
+
+        self.worker.submit(
+            tr("Restoring your decisions"),
+            work,
+            on_done=partial(self._restored, target),
+            on_error=failed,
+            quiet=True,
+        )
+
+    def _restored(self, target: list[GroupInfo], outcome: object) -> None:
+        if isinstance(outcome, Outcome) and outcome.group is not None and outcome.before:
+            self._remember(target, outcome.before)
+            self._show(outcome.group, outcome.before, jump=True)
+            self.message.setText(tr("The decisions of that group are back as they were."))
+        self._op_finished()
+
+    def _op_failed(self, error: BaseException) -> None:
+        self.message.setText(describe_error(error))
+        self._op_finished()
+
+    @staticmethod
+    def _remember(stack: list[GroupInfo], group: GroupInfo) -> None:
+        stack.append(group)
+        del stack[:-HISTORY_DEPTH]
+
+    def _show(self, group: GroupInfo, before: GroupInfo, *, jump: bool = False) -> None:
+        """The row, the badges and the summary from the group the library returned."""
+        self._updating = True
+        try:
+            self.groups.replace_group(group)
+            self.compare.update_decisions(group)
+        finally:
+            self._updating = False
+        if jump:
+            current = self.groups.current_group()
+            if (current is None or current.id != group.id) and self.groups.select_group(group.id):
+                self.compare.set_current(0)
+        if self.tally is not None:
+            self.tally = self.tally + tally_of(group) - tally_of(before)
+            self._show_summary()
+        self._update_buttons()
+
+    # --- suggesting ---
+
+    def suggest(self) -> None:
+        """Write automatic suggestions for this kind, as a job. Nothing of yours changes."""
+        if self.worker.busy:
+            return
+        kind = self.kind
+
+        def work(library: Library, job: JobContext) -> SuggestInfo:
+            return library.suggest(kind, job)
+
+        self.worker.submit(
+            tr("Suggesting files to keep"),
+            work,
+            on_done=self._suggested,
+            on_error=self._failed_quietly,
+            quiet=False,
+        )
+
+    def _suggested(self, info: object) -> None:
+        if isinstance(info, SuggestInfo):
+            self.message.setText(describe_suggestion(info))
+        self._undo.clear()  # the earlier states no longer describe the groups
+        self._redo.clear()
+        self.refresh()
+
+    # --- applying ---
+
+    @property
+    def backend(self) -> str:
+        return QUARANTINE if self.quarantine_radio.isChecked() else TRASH
+
+    def can_apply(self) -> bool:
+        """Not while a job runs, and not when nothing is marked remove."""
+        return (
+            not self.worker.busy
+            and not self._applying
+            and self.tally is not None
+            and self.tally.files > 0
+        )
+
+    def open_preview(self) -> None:
+        """Open the panel and fill it from a dry run. Nothing changes on disk."""
+        if not self.can_apply():
+            return
+        self.result.hide()
+        self.preview.show()
+        self.close_button.setText(tr("Cancel"))
+        self.confirm_button.show()
+        self.panel_title.setText(tr("Apply decisions"))
+        self._stack.setCurrentWidget(self.panel)
+        self._plan_preview()
+
+    def _plan_preview(self) -> None:
+        self._plan = None
+        self._plan_generation += 1
+        generation = self._plan_generation
+        self.confirm_button.setEnabled(False)
+        self.plan_label.setText(tr("Reading what would move…"))
+        self.preview.setPlainText("")
+        kind, backend = self.kind, self.backend
+
+        def work(library: Library, job: JobContext) -> PlanInfo:
+            return library.plan(kind, None, backend, job)
+
+        self.worker.submit(
+            tr("Planning what would move"),
+            work,
+            on_done=partial(self._planned, generation),
+            on_error=partial(self._plan_failed, generation),
+            quiet=False,
+        )
+        self._update_buttons()
+
+    def _planned(self, generation: int, plan: object) -> None:
+        if generation != self._plan_generation or not isinstance(plan, PlanInfo):
+            return
+        self._plan = plan
+        self.plan_label.setText(plan_summary(plan))
+        self.preview.setPlainText(describe_plan(plan))
+        self.confirm_button.setEnabled(bool(plan.files))
+        self._update_buttons()
+
+    def _plan_failed(self, generation: int, error: BaseException) -> None:
+        if generation == self._plan_generation:
+            self.plan_label.setText(describe_error(error))
+
+    def _backend_changed(self) -> None:
+        """Another place means other destinations: plan again so the preview is true."""
+        in_preview = self._stack.currentWidget() is self.panel and not self._applying
+        if in_preview and self.preview.isVisibleTo(self.panel):
+            self._plan_preview()
+
+    def confirm_apply(self) -> None:
+        """Ask, then move the files as a job. Answering no changes nothing."""
+        plan = self._plan
+        if plan is None or not plan.files or self._applying or self.worker.busy:
+            return
+        if not self.confirm(self, confirmation_text(plan)):
+            return
+        self._applying = True
+        self.confirm_button.setEnabled(False)
+        self.plan_label.setText(tr("Moving the files…"))
+        kind, backend = self.kind, plan.backend
+
+        def work(library: Library, job: JobContext) -> tuple[PlanInfo, ApplyInfo]:
+            return library.apply(kind, None, backend, job)
+
+        self.worker.submit(
+            tr("Moving the files marked remove"),
+            work,
+            on_done=self._apply_done,
+            on_error=self._apply_failed,
+            quiet=False,
+        )
+        self._update_buttons()
+
+    def _apply_done(self, answer: object) -> None:
+        self._applying = False
+        if isinstance(answer, tuple) and len(answer) == 2 and isinstance(answer[1], ApplyInfo):
+            info = answer[1]
+            self._show_result(describe_apply(info))
+            self.applied.emit(info)
+        self._undo.clear()  # the files moved: old decisions can no longer be put back
+        self._redo.clear()
+        self.refresh()
+        self._update_buttons()
+
+    def _apply_failed(self, error: BaseException) -> None:
+        self._applying = False
+        self._show_result(tr("Nothing was moved: {error}", error=describe_error(error)))
+        self._update_buttons()
+
+    def _show_result(self, text: str) -> None:
+        self.panel_title.setText(tr("Result"))
+        self.plan_label.setText("")
+        self.preview.hide()
+        self.result.setPlainText(text)
+        self.result.show()
+        self.confirm_button.hide()
+        self.close_button.setText(tr("Close"))
+
+    def close_panel(self) -> None:
+        """Back to the review. While files are moving the panel stays."""
+        if self._applying:
+            return
+        self._plan_generation += 1  # a plan still on its way is not wanted
+        self._plan = None
+        self._stack.setCurrentIndex(0)
+        self.setFocus()
+
+    # --- buttons ---
+
+    def _update_buttons(self, _busy: bool | None = None) -> None:
+        busy = self.worker.busy
+        self.suggest_button.setEnabled(not busy)
+        self.apply_button.setEnabled(self.can_apply())
+        self.buttons["reviewUndo"].setEnabled(bool(self._undo))
+        self.buttons["reviewRedo"].setEnabled(bool(self._redo))
+        self.confirm_button.setEnabled(
+            self._plan is not None and bool(self._plan.files) and not busy and not self._applying
+        )
