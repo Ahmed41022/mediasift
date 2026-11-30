@@ -679,6 +679,49 @@ class Library:
         decision = Decision(group_id, file_id, Choice(choice), DecisionSource.USER, reason)
         MatchesRepo(self._db).set_decisions([decision])
 
+    def decide_many(self, group_id: int, choices: Mapping[int, str], reason: str = "") -> GroupInfo:
+        """Record the user's decisions about several files of a group at once.
+
+        All or nothing: an unknown choice or a file outside the group changes nothing.
+        Returns the group as it is now.
+        """
+        self._need_write()
+        for choice in choices.values():
+            if choice not in CHOICES:
+                raise ConfigError(f"a decision is one of {', '.join(CHOICES)}, not {choice!r}")
+        repo = MatchesRepo(self._db)
+        repo.get_group(group_id)
+        repo.set_decisions(
+            Decision(group_id, file_id, Choice(choice), DecisionSource.USER, reason)
+            for file_id, choice in choices.items()
+        )
+        return self.group(group_id)
+
+    def restore_decisions(self, earlier: GroupInfo) -> GroupInfo:
+        """Put a group's decisions back exactly as ``earlier`` shows them, suggestions too.
+
+        This is how the window undoes a decision. Members without a decision in ``earlier``
+        end up without one. Returns the group as it is now.
+        """
+        self._need_write()
+        repo = MatchesRepo(self._db)
+        repo.get_group(earlier.id)
+        restored = [
+            Decision(
+                earlier.id,
+                member.file_id,
+                Choice(member.decision),
+                DecisionSource(member.decided_by or DecisionSource.USER.value),
+                member.reason,
+            )
+            for member in earlier.members
+            if member.decision is not None
+        ]
+        with self._db.transaction():
+            repo.clear_decisions(group_id=earlier.id)
+            repo.set_decisions(restored)
+        return self.group(earlier.id)
+
     def forget_decisions(self, group_id: int) -> int:
         """Forget the user's decisions about a group, so that suggestions apply again."""
         self._need_write()
