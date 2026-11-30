@@ -314,6 +314,9 @@ class ReviewPage(QWidget):
         self._plan: PlanInfo | None = None
         self._applying = False
         self._plan_generation = 0
+        # The choice the preview was made with, as the library takes it ("quarantine" or
+        # "trash"); the plan itself names this system's bin, such as "recycle_bin".
+        self.planned_backend: str | None = None
         self.groups.group_selected.connect(self._group_selected)
 
         self._build()
@@ -777,6 +780,7 @@ class ReviewPage(QWidget):
         self.plan_label.setText(tr("Reading what would move…"))
         self.preview.setPlainText("")
         kind, backend = self.kind, self.backend
+        self.planned_backend = backend
 
         def work(library: Library, job: JobContext) -> PlanInfo:
             return library.plan(kind, None, backend, job)
@@ -811,15 +815,15 @@ class ReviewPage(QWidget):
 
     def confirm_apply(self) -> None:
         """Ask, then move the files as a job. Answering no changes nothing."""
-        plan = self._plan
-        if plan is None or not plan.files or self._applying or self.worker.busy:
+        plan, backend = self._plan, self.planned_backend
+        if plan is None or backend is None or not plan.files or self._applying or self.worker.busy:
             return
         if not self.confirm(self, confirmation_text(plan)):
             return
         self._applying = True
         self.confirm_button.setEnabled(False)
         self.plan_label.setText(tr("Moving the files…"))
-        kind, backend = self.kind, plan.backend
+        kind = self.kind
 
         def work(library: Library, job: JobContext) -> tuple[PlanInfo, ApplyInfo]:
             return library.apply(kind, None, backend, job)

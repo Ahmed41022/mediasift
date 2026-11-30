@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget
 from pytestqt.qtbot import QtBot
 
-from mediasift.api import BURST, EXACT, ApplyInfo, JobContext
+from mediasift.api import BACKENDS, BURST, EXACT, ApplyInfo, JobContext
 from mediasift.gui.common import human_size
 from mediasift.gui.review import ReviewPage
 from mediasift.gui.worker import LibraryWorker
@@ -217,6 +217,9 @@ def test_another_place_plans_again(qtbot: QtBot, suggested: ReviewPage) -> None:
     )
     assert "quarantine folder" not in suggested.plan_label.text()
     assert suggested._plan is not None and suggested._plan.backend != "quarantine"
+    # Applying passes the choice the library takes, not the plan's name for the bin
+    # ("recycle_bin" on Windows), which the library would refuse.
+    assert suggested.planned_backend == "trash" and suggested.planned_backend in BACKENDS
 
 
 def test_apply_is_off_while_nothing_is_marked(qtbot: QtBot, worker: LibraryWorker) -> None:
