@@ -1,0 +1,385 @@
+"""The Arabic catalogue: every English text of the window and its Modern Standard Arabic.
+
+Glossary: one word for each idea, used everywhere.
+
+    group            مجموعة (مجموعات)
+    keep             إبقاء (أبقِ، يُبقى عليه)
+    remove           إزالة (أزِل، مُعلَّم للإزالة)
+    undecided        غير محسوم
+    decision         قرار (قرارات)
+    suggest          اقتراح
+    apply decisions  تنفيذ القرارات
+    quarantine       العزل (مجلد العزل)
+    Recycle Bin      سلة المحذوفات
+    Trash            سلة المهملات
+    undo             تراجع (التراجع عن)
+    redo             إعادة
+    bring back       إرجاع
+    session          جلسة
+    library          المكتبة
+    scan             فحص
+    exact duplicates النسخ المطابقة
+    similar pictures الصور المتشابهة
+    bursts           اللقطات المتتابعة
+    history          السجل
+    overview         نظرة عامة
+    job              مهمة
+
+Choices that hold for the whole catalogue:
+
+- Counts are written as "label: {count}" or "{count} من الملفات" rather than "{count} ملفات",
+  because Arabic changes the noun with the number (1, 2, 3 to 10, 11 and more) and one
+  sentence cannot be right for every count.
+- Digits stay Western (0-9): sizes and counts are read next to paths and file names.
+- Key names stay Latin, as printed on the keys (K, R, U, Shift+K, Ctrl+Z), and are isolated
+  with ``key`` so the bidi algorithm cannot move them. Arrow keys are written as arrows and the
+  space bar as المسافة, since neither carries a Latin name on the keyboard.
+- Placeholders such as ``{path}`` are isolated by ``tr`` itself in a right-to-left language.
+"""
+
+from __future__ import annotations
+
+from mediasift.gui.i18n.bidi import isolate, isolate_left_to_right
+
+
+def key(name: str) -> str:
+    """A key name kept whole inside an Arabic sentence."""
+    return isolate(name)
+
+
+_BRING_BACK_TAIL = (
+    " تعود الملفات إلى المجلدات التي أُزيلت منها، والملف الذي صار مكانه مشغولًا يعود بجانبه "
+    "باسم جديد؛ ولا يُكتب فوق أي ملف."
+)
+
+CATALOG: dict[str, str] = {
+    # --- the window, the overview and the jobs ---
+    "MediaSift — {folder}": "MediaSift — {folder}",
+    "Overview": "نظرة عامة",
+    "History": "السجل",
+    "Language": "اللغة",
+    "Close": "إغلاق",
+    "Cancel": "إلغاء",
+    "Ready": "جاهز",
+    "Working": "جارٍ العمل",
+    "Finished.": "انتهى.",
+    "Stopping…": "جارٍ الإيقاف…",
+    "Stopped.": "تم الإيقاف.",
+    "{done} of {total}": "{done} من {total}",
+    "{done} done": "المنجز: {done}",
+    "{subject}: {detail}": "{subject}: {detail}",
+    "Switching the language": "تبديل اللغة",
+    "The library cannot be opened: {reason}": "تعذّر فتح المكتبة: {reason}",
+    "Unexpected error: {error}": "خطأ غير متوقع: {error}",
+    "Exact duplicates": "النسخ المطابقة",
+    "Similar pictures": "الصور المتشابهة",
+    "Bursts": "اللقطات المتتابعة",
+    "Library": "المكتبة",
+    "Groups found": "المجموعات التي عُثر عليها",
+    "Loading…": "جارٍ التحميل…",
+    "Reading the library": "جارٍ قراءة المكتبة",
+    "Library folder: {path}": "مجلد المكتبة: {path}",
+    "{count} files, {size}": "عدد الملفات: {count}، الحجم: {size}",
+    "Last scan: {time}": "آخر فحص: {time}",
+    "Folders:": "المجلدات:",
+    "No folders yet. Add one to start.": "لا توجد مجلدات بعد. أضف مجلدًا للبدء.",
+    "not searched yet": "لم يُبحث بعد",
+    "{groups} groups, {size} to free": "عدد المجموعات: {groups}، المساحة الممكن تحريرها: {size}",
+    "Add a folder": "إضافة مجلد",
+    "Add a folder…": "إضافة مجلد…",
+    "Scan": "فحص",
+    "Find duplicates": "البحث عن النسخ المطابقة",
+    "Find similar pictures": "البحث عن الصور المتشابهة",
+    "Find bursts": "البحث عن اللقطات المتتابعة",
+    "Suggest what to keep": "اقتراح ما يُبقى عليه",
+    "Adding {folder}": "جارٍ إضافة {folder}",
+    "Scanning": "جارٍ الفحص",
+    "Finding duplicates": "جارٍ البحث عن النسخ المطابقة",
+    "Finding similar pictures": "جارٍ البحث عن الصور المتشابهة",
+    "Finding bursts": "جارٍ البحث عن اللقطات المتتابعة",
+    "Suggesting what to keep": "جارٍ اقتراح ما يُبقى عليه",
+    # --- stages of a job, as the job panel names them ---
+    "Looking through the folders": "استعراض المجلدات",
+    "Reading the start of each file": "قراءة بداية كل ملف",
+    "Reading whole files": "قراءة الملفات كاملة",
+    "Checking that the files did not change": "التحقق من أن الملفات لم تتغير",
+    "Making groups": "تكوين المجموعات",
+    "Reading picture features": "قراءة خصائص الصور",
+    "Loading picture features": "تحميل خصائص الصور",
+    "Comparing pictures": "مقارنة الصور",
+    "Measuring picture quality": "قياس جودة الصور",
+    "Choosing the files to keep": "اختيار الملفات التي يُبقى عليها",
+    "Moving the files": "نقل الملفات",
+    "Bringing the files back": "إرجاع الملفات",
+    # --- the group list ---
+    "Counting groups": "جارٍ عدّ المجموعات",
+    "Reading groups": "جارٍ قراءة المجموعات",
+    "The groups could not be read: {error}": "تعذّرت قراءة المجموعات: {error}",
+    "{count} groups, {size} to free": "عدد المجموعات: {count}، المساحة الممكن تحريرها: {size}",
+    "{count} files, {size} to free": "عدد الملفات: {count}، المساحة الممكن تحريرها: {size}",
+    "{kept} kept, {removed} to remove": "للإبقاء: {kept}، للإزالة: {removed}",
+    "{kept} chosen, {other} not chosen": "المختارة: {kept}، غير المختارة: {other}",
+    "Nothing decided yet": "لم يُحسم شيء بعد",
+    "No moment chosen yet": "لم تُختر لقطة بعد",
+    "and {count} more": "وغيرها: {count}",
+    'Not searched yet. Press "{button}" on the Overview page.': (
+        "لم يُبحث بعد. اضغط «{button}» في صفحة «نظرة عامة»."
+    ),
+    "No exact duplicates were found.": "لم يُعثر على نسخ مطابقة.",
+    "No similar pictures were found.": "لم يُعثر على صور متشابهة.",
+    "No bursts were found.": "لم يُعثر على لقطات متتابعة.",
+    # --- the compare view ---
+    "Choose a group to compare its files.": "اختر مجموعة لمقارنة ملفاتها.",
+    "{count} files, {size} each": "عدد الملفات: {count}، حجم كل منها: {size}",
+    "This picture cannot be shown: {reason}": "لا يمكن عرض هذه الصورة: {reason}",
+    "Read the details of the files": "قراءة تفاصيل الملفات",
+    "The details cannot be read: {reason}": "تعذّرت قراءة التفاصيل: {reason}",
+    "−": "−",
+    "+": "+",
+    "100%": "100%",
+    "Zoom out (-)": "تصغير (" + key("-") + ")",
+    "Zoom in (+)": "تكبير (" + key("+") + ")",
+    "Fit": "ملاءمة",
+    "Show the whole pictures": "عرض الصور كاملة",
+    "One pixel of the file per screen pixel": "بكسل واحد من الملف لكل بكسل على الشاشة",
+    "✓ Keep (suggested)": "✓ إبقاء (مقترح)",
+    "✓ Keep (your choice)": "✓ إبقاء (اختيارك)",
+    "✗ Remove (suggested)": "✗ إزالة (مقترحة)",
+    "✗ Remove (your choice)": "✗ إزالة (اختيارك)",
+    "? Undecided": "؟ غير محسوم",
+    "Videos are not shown here yet; compare the details below.": (
+        "لا تُعرض مقاطع الفيديو هنا بعد؛ قارن التفاصيل في الأسفل."
+    ),
+    "Sound files have no picture; compare the details below.": (
+        "الملفات الصوتية ليس لها صورة؛ قارن التفاصيل في الأسفل."
+    ),
+    "This file cannot be shown here.": "لا يمكن عرض هذا الملف هنا.",
+    "Name": "الاسم",
+    "Folder": "المجلد",
+    "Size": "الحجم",
+    "Modified": "آخر تعديل",
+    "Dimensions": "الأبعاد",
+    "Taken": "تاريخ الالتقاط",
+    "Camera": "الكاميرا",
+    "GPS": "الموقع الجغرافي",
+    "Codec": "الترميز",
+    "Type": "النوع",
+    "Picture": "صورة",
+    "Video": "فيديو",
+    "Sound": "صوت",
+    "{count} bytes": "{count} بايت",
+    # Width before height, read left to right as on every screen and camera.
+    "{width} × {height}": isolate_left_to_right("{width} × {height}"),
+    "Differs from the other files.": "يختلف عن الملفات الأخرى.",
+    # --- reviewing by keyboard ---
+    "Keys: Left/Right other file · K keep this, remove the others · Shift+K keep this only · "
+    "R remove · U undecided · Down/J/Space next group · Up/F previous group · Ctrl+Z undo · "
+    "Ctrl+Y redo": (
+        "المفاتيح: "
+        + key("←/→")
+        + " ملف آخر · "
+        + key("K")
+        + " إبقاء هذا وإزالة الباقي · "
+        + key("Shift+K")
+        + " إبقاء هذا فقط · "
+        + key("R")
+        + " إزالة · "
+        + key("U")
+        + " غير محسوم · "
+        + key("↓")
+        + " أو "
+        + key("J")
+        + " أو المسافة: المجموعة التالية · "
+        + key("↑")
+        + " أو "
+        + key("F")
+        + ": المجموعة السابقة · "
+        + key("Ctrl+Z")
+        + " تراجع · "
+        + key("Ctrl+Y")
+        + " إعادة"
+    ),
+    "Down, J or Space: next group. Up or F: previous group.": (
+        key("↓")
+        + " أو "
+        + key("J")
+        + " أو المسافة: المجموعة التالية. "
+        + key("↑")
+        + " أو "
+        + key("F")
+        + ": المجموعة السابقة."
+    ),
+    "Left and Right: other file. K, R, U: decide about it.": (
+        key("←")
+        + " و"
+        + key("→")
+        + ": ملف آخر. "
+        + key("K")
+        + " و"
+        + key("R")
+        + " و"
+        + key("U")
+        + ": القرار بشأنه."
+    ),
+    "Keep": "إبقاء",
+    "Keep this file, remove the others (K)": "إبقاء هذا الملف وإزالة الباقي (" + key("K") + ")",
+    "Keep, leave others": "إبقاء وترك الباقي",
+    "Keep this file, leave the others as they are (Shift+K)": (
+        "إبقاء هذا الملف وترك الباقي كما هو (" + key("Shift+K") + ")"
+    ),
+    "Remove": "إزالة",
+    "Mark this file remove (R)": "تعليم هذا الملف للإزالة (" + key("R") + ")",
+    "Undecided": "غير محسوم",
+    "Back to undecided (U)": "العودة إلى غير محسوم (" + key("U") + ")",
+    "Undo": "تراجع",
+    "Take back the last decision (Ctrl+Z)": "التراجع عن آخر قرار (" + key("Ctrl+Z") + ")",
+    "Redo": "إعادة",
+    "Do it again (Ctrl+Y or Ctrl+Shift+Z)": (
+        "إعادة تنفيذه (" + key("Ctrl+Y") + " أو " + key("Ctrl+Shift+Z") + ")"
+    ),
+    "Suggest": "اقتراح",
+    "Suggest which file to keep in every group. Your own decisions are not changed.": (
+        "اقتراح الملف الذي يُبقى عليه في كل مجموعة. لا تتغير قراراتك أنت."
+    ),
+    "Apply decisions…": "تنفيذ القرارات…",
+    "Show what would move, then move the files marked remove. Nothing is deleted.": (
+        "عرض ما سيُنقل، ثم نقل الملفات المعلَّمة للإزالة. لا يُحذف شيء."
+    ),
+    "This is the last group.": "هذه آخر مجموعة.",
+    "This is the first group.": "هذه أول مجموعة.",
+    "Not done: every file of this group would be marked remove and none would be kept.": (
+        "لم يُنفَّذ: ستُعلَّم كل ملفات هذه المجموعة للإزالة ولن يبقى أي ملف."
+    ),
+    "Not done: that file is no longer in the group.": "لم يُنفَّذ: لم يعد ذلك الملف في المجموعة.",
+    "Nothing to take back or do again.": "لا يوجد ما يُتراجع عنه أو يُعاد.",
+    "The decisions of that group are back as they were.": "عادت قرارات تلك المجموعة كما كانت.",
+    "Reading the decisions": "جارٍ قراءة القرارات",
+    "{groups} groups decided, {files} files to remove, {size} to free": (
+        "مجموعات محسومة: {groups}، ملفات للإزالة: {files}، المساحة الممكن تحريرها: {size}"
+    ),
+    "Saving your decision": "جارٍ حفظ قرارك",
+    "Restoring your decisions": "جارٍ استعادة قراراتك",
+    "Suggesting files to keep": "جارٍ اقتراح الملفات التي يُبقى عليها",
+    "Suggestions made for {groups} groups: keep {keep}, remove {remove}, undecided "
+    "{undecided}. Your own decisions were not changed.": (
+        "عدد المجموعات التي قُدّمت لها اقتراحات: {groups}؛ إبقاء: {keep}، إزالة: {remove}، "
+        "غير محسوم: {undecided}. لم تتغير قراراتك أنت."
+    ),
+    # --- applying ---
+    "Apply decisions": "تنفيذ القرارات",
+    "Quarantine folder (default)": "مجلد العزل (الافتراضي)",
+    "Recycle Bin / Trash": "سلة المحذوفات / سلة المهملات",
+    "the quarantine folder": "مجلد العزل",
+    "the Recycle Bin / Trash": "سلة المحذوفات / سلة المهملات",
+    "Move the files": "نقل الملفات",
+    "Reading what would move…": "جارٍ قراءة ما سيُنقل…",
+    "Planning what would move": "جارٍ تحديد ما سيُنقل",
+    "Nothing would move.": "لن يُنقل أي ملف.",
+    "{count} files in {groups} groups would move to {place}, freeing {size}.": (
+        "سيُنقل {count} من الملفات في {groups} من المجموعات إلى {place}، وتُحرَّر مساحة {size}."
+    ),
+    "{path}\n    to {destination}": "{path}\n    إلى {destination}",
+    "{path}\n    to the Recycle Bin / Trash": "{path}\n    إلى سلة المحذوفات / سلة المهملات",
+    "and {count} more files": "وملفات أخرى عددها {count}",
+    "{count} groups are left alone (see the warnings).": (
+        "مجموعات تُركت دون تغيير: {count} (انظر التحذيرات)."
+    ),
+    "Warnings:": "التحذيرات:",
+    "Move {count} files ({size}) to the quarantine folder? Nothing is deleted, and the "
+    "History page can bring the files back.": (
+        "نقل {count} من الملفات ({size}) إلى مجلد العزل؟ لا يُحذف شيء، ويمكن إرجاع الملفات "
+        "من صفحة «السجل»."
+    ),
+    "Move {count} files ({size}) to the Recycle Bin / Trash? Nothing is deleted directly, "
+    "and the History page can bring the files back.": (
+        "نقل {count} من الملفات ({size}) إلى سلة المحذوفات / سلة المهملات؟ لا يُحذف شيء "
+        "مباشرة، ويمكن إرجاع الملفات من صفحة «السجل»."
+    ),
+    "Moving the files…": "جارٍ نقل الملفات…",
+    "Moving the files marked remove": "جارٍ نقل الملفات المعلَّمة للإزالة",
+    "Result": "النتيجة",
+    "Moved {count} files, {size} freed.": "الملفات المنقولة: {count}، المساحة المحررة: {size}.",
+    "{count} files were left where they are:": "بقيت {count} من الملفات في مكانها:",
+    "- {path}: {state}, {reason}": "- {path}: {state}، {reason}",
+    "moved": "نُقل",
+    "left alone": "تُرك دون تغيير",
+    "failed": "فشل",
+    "needs your attention": "يحتاج إلى انتباهك",
+    "To bring the files back, open the History page and press Undo for session {number}.": (
+        "لإرجاع الملفات، افتح صفحة «السجل» واضغط «تراجع» للجلسة {number}."
+    ),
+    "Nothing was moved: {error}": "لم يُنقل أي ملف: {error}",
+    # --- history ---
+    "Nothing has been removed yet.": "لم تُزل أي ملفات بعد.",
+    "Session": "الجلسة",
+    "What": "العملية",
+    "State": "الحالة",
+    "When": "الوقت",
+    "Files": "الملفات",
+    "Space freed": "المساحة المحررة",
+    "Problems": "المشكلات",
+    "Details": "التفاصيل",
+    "Reading the history": "جارٍ قراءة السجل",
+    "Select a session first.": "اختر جلسة أولًا.",
+    "Bring the files of this session back.": "إرجاع ملفات هذه الجلسة.",
+    "Bring the files back": "إرجاع الملفات",
+    "Bringing back the files of session {number}": "جارٍ إرجاع ملفات الجلسة {number}",
+    "Nothing was brought back: {error}": "لم يُرجَع أي ملف: {error}",
+    "the Recycle Bin": "سلة المحذوفات",
+    "the Trash": "سلة المهملات",
+    # Said of removed files, after "from" or "still in": their place for now.
+    "where they were put": "مكانها المؤقت",
+    "Undo of session {number}": "تراجع عن الجلسة {number}",
+    "Removal": "إزالة",
+    "Removal to the quarantine folder": "إزالة إلى مجلد العزل",
+    "Removal to the Recycle Bin": "إزالة إلى سلة المحذوفات",
+    "Removal to the Trash": "إزالة إلى سلة المهملات",
+    "Planned": "مخطط لها",
+    "Running": "قيد التنفيذ",
+    "Done": "تمّت",
+    "Partly done": "تمّت جزئيًا",
+    "Cancelled": "أُلغيت",
+    "Failed": "فشلت",
+    "Undone": "تم التراجع عنها",
+    "Partly undone": "تم التراجع عنها جزئيًا",
+    "An undo cannot be undone. Remove the files again instead.": (
+        "لا يمكن التراجع عن عملية تراجع. أزِل الملفات مرة أخرى بدلًا من ذلك."
+    ),
+    "This session was undone already.": "تم التراجع عن هذه الجلسة من قبل.",
+    "This session has not finished.": "لم تنتهِ هذه الجلسة بعد.",
+    "Nothing was moved in this session, so there is nothing to bring back.": (
+        "لم يُنقل أي ملف في هذه الجلسة، فلا يوجد ما يُرجَع."
+    ),
+    "Wait for the running job to finish.": "انتظر حتى تنتهي المهمة الجارية.",
+    "Bring back {count} file(s) of session {number} from {place}? They go back to the "
+    "folders they were removed from. A file whose place is taken now comes back beside it "
+    "with a new name; nothing is overwritten.": (
+        "إرجاع ملفات الجلسة {number} (عددها {count}) من {place}؟" + _BRING_BACK_TAIL
+    ),
+    "Bring back the files of session {number} that are still in {place}? They go back to "
+    "the folders they were removed from. A file whose place is taken now comes back beside "
+    "it with a new name; nothing is overwritten.": (
+        "إرجاع ملفات الجلسة {number} التي ما زالت في {place}؟" + _BRING_BACK_TAIL
+    ),
+    "Session {number}: {what}": "الجلسة {number}: {what}",
+    "State: {state}": "الحالة: {state}",
+    "Started: {time}": "البداية: {time}",
+    "Finished: {time}": "النهاية: {time}",
+    "Files moved: {count}": "الملفات المنقولة: {count}",
+    "Space freed: {size}": "المساحة المحررة: {size}",
+    "Files restored: {count}": "الملفات المستعادة: {count}",
+    "Left alone: {count}": "المتروكة دون تغيير: {count}",
+    "Failed: {count}": "التي فشلت: {count}",
+    "Need your attention: {count}": "التي تحتاج إلى انتباهك: {count}",
+    "No problems.": "لا توجد مشكلات.",
+    "Restored {done} of {total} files of session {number}.": (
+        "الملفات المستعادة من الجلسة {number}: {done} من {total}."
+    ),
+    "Came back beside the file now at its place, as {path}": (
+        "عاد بجانب الملف الموجود الآن في مكانه، باسم {path}"
+    ),
+    "{count} file(s) need your attention; nothing was changed for them.": (
+        "ملفات تحتاج إلى انتباهك: {count}؛ لم يُغيَّر فيها شيء."
+    ),
+    "Problems:": "المشكلات:",
+}

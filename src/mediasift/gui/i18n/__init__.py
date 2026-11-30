@@ -3,14 +3,52 @@
 The English text is the key: ``tr("Scan")``. A translation that is missing falls back to the
 English text, so the window never shows a blank. Placeholders use ``{name}`` and are filled
 from keyword arguments: ``tr("{count} groups", count=3)``.
+
+In a right-to-left language every value put into a sentence is isolated (see ``bidi``): a
+path, a size or an English error message inside Arabic text stays in one piece and in its
+own order. A path or a size shown on its own, outside a sentence, goes through
+``isolate_in_rtl`` for the same reason. Nothing changes in English.
+
+This package does not import Qt: the layout direction is set by the window
+(``main_window.use_language``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
+from mediasift.gui.i18n import ar
+from mediasift.gui.i18n.bidi import (
+    isolate,
+    isolate_left_to_right,
+    isolate_right_to_left_line,
+    strip_isolates,
+)
+
+__all__ = [
+    "ARABIC",
+    "ENGLISH",
+    "RIGHT_TO_LEFT",
+    "is_right_to_left",
+    "isolate",
+    "isolate_in_rtl",
+    "isolate_left_to_right",
+    "language",
+    "language_name",
+    "languages",
+    "match_language",
+    "register",
+    "set_language",
+    "strip_isolates",
+    "tr",
+]
+
 ENGLISH = "en"
+ARABIC = "ar"
 RIGHT_TO_LEFT = frozenset({"ar", "fa", "he", "ur"})
+
+# Each language is offered under its own name, so people find theirs whatever is shown now.
+_NAMES = {ENGLISH: "English", ARABIC: "العربية"}
 
 _catalogs: dict[str, Mapping[str, str]] = {ENGLISH: {}}
 _current = ENGLISH
@@ -24,6 +62,17 @@ def register(language: str, catalog: Mapping[str, str]) -> None:
 def languages() -> tuple[str, ...]:
     """The languages that can be chosen, English first."""
     return (ENGLISH, *sorted(code for code in _catalogs if code != ENGLISH))
+
+
+def language_name(code: str) -> str:
+    """The name of a language in that language, as the language menu shows it."""
+    return _NAMES.get(code, code)
+
+
+def match_language(locale_name: str) -> str:
+    """The language for a locale such as ``ar_EG`` or ``en-GB``: its own when translated."""
+    code = locale_name.replace("-", "_").split("_")[0].strip().lower()
+    return code if code in _catalogs else ENGLISH
 
 
 def set_language(language: str) -> None:
@@ -44,7 +93,24 @@ def is_right_to_left(code: str | None = None) -> bool:
     return (code or _current) in RIGHT_TO_LEFT
 
 
+def isolate_in_rtl(value: object) -> str:
+    """``value`` as text, isolated on a right-to-left line when the language is right to left.
+
+    For a path, a file name, a size or a time shown on its own (a table cell, a label, a
+    line of a list): in a right-to-left layout its slashes, digits and units would otherwise
+    be reordered, and a label holding only Latin text would align to the left.
+    """
+    return isolate_right_to_left_line(value) if is_right_to_left() else str(value)
+
+
 def tr(text: str, /, **values: object) -> str:
     """``text`` in the current language, with ``values`` filled in."""
     template = _catalogs.get(_current, {}).get(text) or text
-    return template.format(**values) if values else template
+    if not values:
+        return template
+    if is_right_to_left():
+        values = {name: isolate(value) for name, value in values.items()}
+    return template.format(**values)
+
+
+register(ARABIC, ar.CATALOG)

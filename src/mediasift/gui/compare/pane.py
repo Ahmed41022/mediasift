@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from mediasift.api import MemberInfo
 from mediasift.gui.compare.picture import PictureView
-from mediasift.gui.i18n import tr
+from mediasift.gui.i18n import isolate_in_rtl, tr
 
 PANE_MIN_WIDTH = 320
 
@@ -68,15 +68,16 @@ class MemberPane(QFrame):
         self.setStyleSheet(_STYLE)
         self.member = member
 
-        self.name = QLabel(member.path.name)
+        # Names and paths are isolated right to left, so their dots and slashes stay put.
+        self.name = QLabel(isolate_in_rtl(member.path.name))
         self.name.setObjectName("paneName")
-        self.name.setToolTip(member.path.name)
+        self.name.setToolTip(isolate_in_rtl(member.path.name))
         bold = self.name.font()
         bold.setBold(True)
         self.name.setFont(bold)
-        self.folder = QLabel(str(member.path.parent))
+        self.folder = QLabel(isolate_in_rtl(member.path.parent))
         self.folder.setObjectName("paneFolder")
-        self.folder.setToolTip(str(member.path))
+        self.folder.setToolTip(isolate_in_rtl(member.path))
         for label in (self.name, self.folder):
             # Long names are cut rather than widening the pane; the tooltip and the table
             # below have them whole.
