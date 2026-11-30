@@ -329,3 +329,52 @@ def test_threads(tmp_path: Path) -> None:
     serial = [work(p) for p in paths]
     with ThreadPoolExecutor(max_workers=6) as pool:
         assert list(pool.map(work, paths * 4)) == serial * 4
+
+
+_FIRST_USE_FROM_THREADS = """
+import sys, threading
+from pathlib import Path
+from mediasift.core.errors import ReaderError
+from mediasift.readers.raw import RawReader
+
+folder = Path(sys.argv[1])
+paths = [folder / f"{i}.nef" for i in range(8)]
+for path in paths:
+    path.write_bytes(bytes([73, 73, 42, 0]) + bytes(range(256)) * 8)
+errors = []
+start = threading.Barrier(len(paths))
+
+def read(path):
+    start.wait()
+    try:
+        RawReader().load_image(path, 64)
+    except ReaderError:
+        errors.append(path)
+
+threads = [threading.Thread(target=read, args=(p,)) for p in paths]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print(len(errors))
+"""
+
+
+def test_first_use_from_many_threads_does_not_crash(tmp_path: Path) -> None:
+    """The first rawpy use from several threads at once once crashed the interpreter."""
+    pytest.importorskip("rawpy")
+    import subprocess
+    import sys
+
+    for attempt in range(3):
+        folder = tmp_path / str(attempt)
+        folder.mkdir()
+        done = subprocess.run(
+            [sys.executable, "-c", _FIRST_USE_FROM_THREADS, str(folder)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == "8"

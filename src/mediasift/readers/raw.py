@@ -13,10 +13,12 @@ header) give the size only unless the preview carries EXIF.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import importlib
 import io
 import struct
+import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -55,12 +57,30 @@ _IFD_EXIF = 0x8769
 _IFD_GPS = 0x8825
 
 
+_START = threading.Lock()
+_started = False
+
+
 def _import_rawpy() -> ModuleType | None:
-    """Import rawpy, or None. Never raises."""
-    try:
-        return importlib.import_module("rawpy")
-    except Exception:  # noqa: BLE001 - a broken native library must read as "missing"
-        return None
+    """Import rawpy and start LibRaw once, or None. Never raises.
+
+    The first use of rawpy from several threads at once can crash the interpreter inside
+    its lazy start-up (seen when the window decodes every picture of a group together).
+    So the import and one throwaway read happen once, under a lock; later callers only
+    find the started library.
+    """
+    global _started
+    with _START:
+        try:
+            lib = importlib.import_module("rawpy")
+        except Exception:  # noqa: BLE001 - a broken native library must read as "missing"
+            return None
+        if not _started:
+            # The read is expected to fail; it only makes LibRaw start up here.
+            with contextlib.suppress(Exception):
+                lib.imread(io.BytesIO(b"not a raw file")).close()
+            _started = True
+        return lib
 
 
 # --------------------------------------------------------------------------- TIFF EXIF
