@@ -1,43 +1,400 @@
-"""Past removal and undo sessions.
+"""Past removal and undo sessions, with the undo button.
 
-Placeholder from 4.1 with the contract later tasks keep: ``HistoryPage(worker)`` and
-``refresh()``. Task 4.5 adds the details and undo.
+Nothing is deleted directly: removed files go to the quarantine folder or the Recycle Bin /
+Trash, every action is logged, and every removal can be undone. This page lists that log,
+newest first, shows the details of one session and brings a removal back. The wording
+follows the command line (``mediasift history`` and ``mediasift undo``).
 """
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QListWidget, QVBoxLayout, QWidget
+from collections.abc import Callable, Mapping
 
-from mediasift.api import JobContext, Library, SessionInfo
-from mediasift.gui.common import when
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mediasift.api import (
+    ATTENTION,
+    DONE,
+    FAILED,
+    SKIPPED,
+    JobContext,
+    Library,
+    SessionInfo,
+    UndoInfo,
+)
+from mediasift.gui.common import describe_error, human_size, when
 from mediasift.gui.i18n import tr
 from mediasift.gui.worker import LibraryWorker
 
+Confirmer = Callable[[QWidget, str], bool]
+
+HISTORY_LIMIT = 200
+COLUMNS = 7
+_UNDONE_STATES = ("undone",)
+_NOT_FINISHED = ("planned", "running")
+_PROBLEM_COUNTS = (SKIPPED, FAILED, ATTENTION)
+
+
+def ask_to_confirm(parent: QWidget, text: str) -> bool:
+    """The system's yes/no question. Tests replace it."""
+    answer = QMessageBox.question(
+        parent,
+        tr("Bring the files back"),
+        text,
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return answer == QMessageBox.StandardButton.Yes
+
+
+def _counts(session: SessionInfo) -> Mapping[str, object]:
+    counts = session.summary.get("counts", {})
+    return counts if isinstance(counts, Mapping) else {}
+
+
+def _number(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def files_done(session: SessionInfo) -> int:
+    """How many files the session moved or restored."""
+    return _number(_counts(session).get(DONE))
+
+
+def problem_count(session: SessionInfo) -> int:
+    """Files the session skipped, failed on or left for a person to look at."""
+    counts = _counts(session)
+    return sum(_number(counts.get(key)) for key in _PROBLEM_COUNTS)
+
+
+def bytes_freed(session: SessionInfo) -> int:
+    return _number(session.summary.get("bytes_freed"))
+
+
+def _place(session: SessionInfo) -> str:
+    backend = session.summary.get("backend")
+    if backend == "quarantine":
+        return tr("the quarantine folder")
+    if backend == "recycle_bin":
+        return tr("the Recycle Bin")
+    if backend == "trash":
+        return tr("the Trash")
+    return tr("where they were put")
+
+
+def what_it_was(session: SessionInfo) -> str:
+    """What the session did, in words."""
+    if session.kind == "undo":
+        return tr("Undo of session {number}", number=session.summary.get("undo_of", "?"))
+    backend = session.summary.get("backend")
+    if backend == "quarantine":
+        return tr("Removal to the quarantine folder")
+    if backend == "recycle_bin":
+        return tr("Removal to the Recycle Bin")
+    if backend == "trash":
+        return tr("Removal to the Trash")
+    return tr("Removal")
+
+
+def state_title(state: str) -> str:
+    """A session state in words."""
+    titles = {
+        "planned": tr("Planned"),
+        "running": tr("Running"),
+        "done": tr("Done"),
+        "partial": tr("Partly done"),
+        "cancelled": tr("Cancelled"),
+        "failed": tr("Failed"),
+        "undone": tr("Undone"),
+        "partially_undone": tr("Partly undone"),
+    }
+    return titles.get(state, state)
+
+
+def why_not_undoable(session: SessionInfo, busy: bool) -> str | None:
+    """The reason the session cannot be undone now, or None when it can."""
+    if session.kind == "undo":
+        return tr("An undo cannot be undone. Remove the files again instead.")
+    if session.state in _UNDONE_STATES:
+        return tr("This session was undone already.")
+    if session.state in _NOT_FINISHED:
+        return tr("This session has not finished.")
+    if session.state == "failed" or (
+        session.state != "partially_undone" and files_done(session) == 0
+    ):
+        return tr("Nothing was moved in this session, so there is nothing to bring back.")
+    if busy:
+        return tr("Wait for the running job to finish.")
+    return None
+
+
+def confirmation_text(session: SessionInfo) -> str:
+    """The question before an undo: how many files come back, and where to."""
+    place = _place(session)
+    if session.state == "partially_undone":
+        return tr(
+            "Bring back the files of session {number} that are still in {place}? "
+            "They go back to the folders they were removed from. A file whose place is "
+            "taken now comes back beside it with a new name; nothing is overwritten.",
+            number=session.id,
+            place=place,
+        )
+    return tr(
+        "Bring back {count} file(s) of session {number} from {place}? "
+        "They go back to the folders they were removed from. A file whose place is "
+        "taken now comes back beside it with a new name; nothing is overwritten.",
+        count=files_done(session),
+        number=session.id,
+        place=place,
+    )
+
+
+def describe_session(session: SessionInfo) -> str:
+    """The summary and problems of a session as lines of text."""
+    lines = [
+        tr("Session {number}: {what}", number=session.id, what=what_it_was(session)),
+        tr("State: {state}", state=state_title(session.state)),
+        tr("Started: {time}", time=when(session.created_at)),
+        tr("Finished: {time}", time=when(session.finished_at)),
+    ]
+    if session.kind == "remove":
+        lines.append(tr("Files moved: {count}", count=files_done(session)))
+        lines.append(tr("Space freed: {size}", size=human_size(bytes_freed(session))))
+    else:
+        lines.append(tr("Files restored: {count}", count=files_done(session)))
+    counts = _counts(session)
+    for key, text in (
+        (SKIPPED, tr("Left alone: {count}")),
+        (FAILED, tr("Failed: {count}")),
+        (ATTENTION, tr("Need your attention: {count}")),
+    ):
+        if _number(counts.get(key)):
+            lines.append(text.format(count=_number(counts[key])))
+    if not problem_count(session):
+        lines.append(tr("No problems."))
+    return "\n".join(lines)
+
+
+def describe_undo(info: UndoInfo) -> str:
+    """The outcome of an undo, worded like ``mediasift undo``."""
+    lines = [
+        tr(
+            "Restored {done} of {total} files of session {number}.",
+            done=info.count(DONE),
+            total=len(info.results),
+            number=info.undone_session,
+        )
+    ]
+    for path in info.renamed:
+        lines.append(
+            tr("Came back beside the file now at its place, as {path}", path=path),
+        )
+    attention = info.count(ATTENTION)
+    if attention:
+        lines.append(
+            tr(
+                "{count} file(s) need your attention; nothing was changed for them.",
+                count=attention,
+            )
+        )
+    problems = [r for r in info.results if r.state != DONE and r.message]
+    if problems or info.problems:
+        lines.append(tr("Problems:"))
+        lines.extend(f"  {r.path}: {r.message}" for r in problems)
+        lines.extend(f"  {problem}" for problem in info.problems if problem)
+    else:
+        lines.append(tr("No problems."))
+    return "\n".join(lines)
+
 
 class HistoryPage(QWidget):
-    """The operation log, newest first."""
+    """The operation log, newest first, with the details of one session and Undo."""
+
+    refreshed = Signal()  # the list shows what the library holds now
 
     def __init__(self, worker: LibraryWorker, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("historyPage")
-        self._worker = worker
-        self.list = QListWidget()
-        self.list.setObjectName("sessionList")
+        self.worker = worker
+        self.confirm: Confirmer = ask_to_confirm
+        self.sessions: tuple[SessionInfo, ...] = ()
+        self._outcomes: dict[int, str] = {}
+        self._wanted: int | None = None
+
+        self.empty_label = QLabel(tr("Nothing has been removed yet."))
+        self.empty_label.setObjectName("historyEmpty")
+        self.empty_label.setWordWrap(True)
+
+        self.table = QTableWidget(0, COLUMNS)
+        self.table.setObjectName("sessionTable")
+        self.table.setHorizontalHeaderLabels(
+            [
+                tr("Session"),
+                tr("What"),
+                tr("State"),
+                tr("When"),
+                tr("Files"),
+                tr("Space freed"),
+                tr("Problems"),
+            ]
+        )
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.itemSelectionChanged.connect(self._selected)
+
+        self.details = QPlainTextEdit()
+        self.details.setObjectName("sessionDetails")
+        self.details.setReadOnly(True)
+        self.undo_button = QPushButton(tr("Undo"))
+        self.undo_button.setObjectName("undoButton")
+        self.undo_button.setEnabled(False)
+        self.undo_button.clicked.connect(self.undo)
+
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.undo_button)
+        buttons.addStretch(1)
+        lower = QWidget()
+        lower_layout = QVBoxLayout(lower)
+        lower_layout.setContentsMargins(0, 0, 0, 0)
+        lower_layout.addWidget(QLabel(tr("Details")))
+        lower_layout.addWidget(self.details)
+        lower_layout.addLayout(buttons)
+        self._splitter = QSplitter(Qt.Orientation.Vertical)
+        self._splitter.addWidget(self.table)
+        self._splitter.addWidget(lower)
+
         layout = QVBoxLayout(self)
-        layout.addWidget(self.list)
+        layout.addWidget(self.empty_label)
+        layout.addWidget(self._splitter)
+        self._show_content(False)
+        worker.busy_changed.connect(self._update_button)
+
+    # --- reading ---
 
     def refresh(self) -> None:
         def work(library: Library, _job: JobContext) -> tuple[SessionInfo, ...]:
-            return library.history()
+            return library.history(HISTORY_LIMIT)
 
-        self._worker.submit(tr("Reading the history"), work, on_done=self._show, quiet=True)
+        self.worker.submit(tr("Reading the history"), work, on_done=self._show, quiet=True)
+
+    def selected_session(self) -> SessionInfo | None:
+        """The session whose row is selected."""
+        row = self.table.currentRow()
+        if 0 <= row < len(self.sessions) and self.table.item(row, 0) is not None:
+            return self.sessions[row]
+        return None
 
     def _show(self, sessions: object) -> None:
-        self.list.clear()
         if not isinstance(sessions, tuple):
             return
-        for session in sessions:
-            if isinstance(session, SessionInfo):
-                self.list.addItem(
-                    f"#{session.id}  {session.kind}  {session.state}  {when(session.created_at)}"
-                )
+        previous = self._wanted
+        current = self.selected_session()
+        if previous is None and current is not None:
+            previous = current.id
+        self._wanted = None
+        self.sessions = tuple(s for s in sessions if isinstance(s, SessionInfo))
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(self.sessions))
+        for row, session in enumerate(self.sessions):
+            self._fill_row(row, session)
+        self.table.blockSignals(False)
+        self._show_content(bool(self.sessions))
+        ids = [s.id for s in self.sessions]
+        if ids:
+            self.table.setCurrentCell(ids.index(previous) if previous in ids else 0, 0)
+        self._selected()
+        self.refreshed.emit()
+
+    def _fill_row(self, row: int, session: SessionInfo) -> None:
+        freed = "—" if session.kind == "undo" else human_size(bytes_freed(session))
+        values = (
+            str(session.id),
+            what_it_was(session),
+            state_title(session.state),
+            when(session.created_at),
+            str(files_done(session)),
+            freed,
+            str(problem_count(session)),
+        )
+        for column, value in enumerate(values):
+            self.table.setItem(row, column, QTableWidgetItem(value))
+
+    def _show_content(self, has_sessions: bool) -> None:
+        self.empty_label.setVisible(not has_sessions)
+        self._splitter.setVisible(has_sessions)
+
+    # --- details and the button ---
+
+    def _selected(self) -> None:
+        session = self.selected_session()
+        if session is None:
+            self.details.setPlainText("")
+        else:
+            text = describe_session(session)
+            outcome = self._outcomes.get(session.id)
+            self.details.setPlainText(text if outcome is None else f"{text}\n\n{outcome}")
+        self._update_button()
+
+    def _update_button(self, _busy: bool | None = None) -> None:
+        session = self.selected_session()
+        reason = (
+            tr("Select a session first.")
+            if session is None
+            else why_not_undoable(session, self.worker.busy)
+        )
+        self.undo_button.setEnabled(reason is None)
+        self.undo_button.setToolTip(reason or tr("Bring the files of this session back."))
+
+    # --- undo ---
+
+    def undo(self) -> None:
+        """Ask, then bring the selected removal back as a job."""
+        session = self.selected_session()
+        if session is None or why_not_undoable(session, self.worker.busy) is not None:
+            return
+        if not self.confirm(self, confirmation_text(session)):
+            return
+        number = session.id
+
+        def work(library: Library, job: JobContext) -> UndoInfo:
+            return library.undo(number, job)
+
+        self.worker.submit(
+            tr("Bringing back the files of session {number}", number=number),
+            work,
+            on_done=self._undone,
+            on_error=lambda error: self._undo_failed(number, error),
+            quiet=False,
+        )
+
+    def _undone(self, info: object) -> None:
+        if isinstance(info, UndoInfo):
+            text = describe_undo(info)
+            self._outcomes[info.session_id] = text
+            self._outcomes[info.undone_session] = text
+            self._wanted = info.session_id
+        self.refresh()
+
+    def _undo_failed(self, number: int, error: BaseException) -> None:
+        self._outcomes[number] = tr(
+            "Nothing was brought back: {error}", error=describe_error(error)
+        )
+        self._wanted = number
+        self.refresh()
