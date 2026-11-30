@@ -141,3 +141,50 @@ def test_load_image_from_other_threads(tmp_path: Path) -> None:
 def test_the_window_types_are_exported() -> None:
     for name in ("FileDetails", "GroupCount", "ImageData", "ReaderError", "load_image"):
         assert name in api.__all__ and hasattr(api, name)
+
+
+@pytest.fixture
+def suggested(library: Library, tmp_path: Path) -> api.GroupInfo:
+    tree: Expected = build_tree(tmp_path / "media")
+    library.add_root(tree.root)
+    library.scan()
+    library.find_exact()
+    library.suggest(api.EXACT)
+    return library.list_groups(limit=1).groups[0]
+
+
+def test_decide_many_is_all_or_nothing(library: Library, suggested: api.GroupInfo) -> None:
+    first, *others = suggested.members
+    choices = {first.file_id: "keep", **{m.file_id: "remove" for m in others}}
+    after = library.decide_many(suggested.id, choices, reason="mine")
+    assert {m.file_id: (m.decision, m.decided_by, m.reason) for m in after.members} == {
+        fid: (choice, "user", "mine") for fid, choice in choices.items()
+    }
+    with pytest.raises(ConfigError):
+        library.decide_many(suggested.id, {first.file_id: "maybe"})
+    with pytest.raises(LibraryError):
+        library.decide_many(suggested.id, {first.file_id: "remove", 10**9: "keep"})
+    assert library.group(suggested.id) == after  # nothing changed by the failed calls
+
+
+def test_restore_decisions_brings_suggestions_back(
+    library: Library, suggested: api.GroupInfo
+) -> None:
+    before = library.group(suggested.id)
+    assert all(m.decided_by == "auto" for m in before.members if m.decision)
+    library.decide_many(suggested.id, {m.file_id: "undecided" for m in before.members})
+    restored = library.restore_decisions(before)
+    assert restored == before
+    bare = api.GroupInfo(
+        before.id,
+        before.kind,
+        before.size,
+        before.reclaimable_bytes,
+        tuple(
+            dataclasses.replace(m, decision=None, decided_by=None, reason="")
+            for m in before.members
+        ),
+    )
+    assert all(m.decision is None for m in library.restore_decisions(bare).members)
+    with pytest.raises(LibraryError):
+        library.restore_decisions(dataclasses.replace(before, id=10**9))
