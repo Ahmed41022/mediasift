@@ -17,7 +17,8 @@ pip install -e .
 mediasift --help
 ```
 
-Python 3.11 or newer. Optional: `pip install -e ".[heic,raw]"` for HEIC and RAW photos.
+Python 3.11 or newer. Optional: `pip install -e ".[heic,raw]"` for HEIC and RAW photos, and
+`pip install -e ".[gui]"` for the window.
 
 ## Usage
 
@@ -58,6 +59,17 @@ mediasift apply --kind similar
 mediasift bursts                 # shots seconds apart; nothing in them is removed by itself
 mediasift report --kind similar --html similar.html
 ```
+
+### The window
+
+```
+mediasift gui                    # or: python -m mediasift.gui
+```
+
+The Overview page adds folders and runs the same jobs as the commands above; each kind of group
+has a page with the list beside the files side by side, with synchronised zoom and the
+differences in their details. Decisions are made with the keyboard; the History page shows what
+was done and undoes it. Every job can be cancelled.
 
 Global options go before the command: `--library PATH` (default: your data folder, or
 `MEDIASIFT_HOME`), `--json` (one JSON document on stdout, `"schema": "mediasift/1"`; messages
