@@ -19,7 +19,7 @@ from mediasift.gui.common import human_size
 from mediasift.gui.history import HistoryPage
 from mediasift.gui.worker import LibraryWorker
 from tests.gui.conftest import WAIT_MS
-from tests.media.tree import Expected
+from tests.media.tree import Expected, build_tree
 
 Snapshot = dict[str, tuple[str, int]]
 
@@ -79,6 +79,40 @@ def page(qtbot: QtBot, removed: Removed, worker: LibraryWorker) -> Iterator[Hist
     yield made
 
 
+@pytest.fixture(scope="module")
+def shared(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Expected, Removed]:
+    """One removal for the tests that only look or say no, built once for the module."""
+    base = tmp_path_factory.mktemp("history")
+    tree = build_tree(base / "media")
+    folder = base / "lib"
+    before = snapshot(tree.root)
+    with Library.open(folder) as library:
+        library.add_root(tree.root)
+        library.scan()
+        library.find_exact()
+        library.suggest(EXACT)
+        library.apply(EXACT, backend="quarantine")
+    return folder, tree, Removed(before, snapshot(tree.root))
+
+
+@pytest.fixture
+def looking(
+    qtbot: QtBot, shared: tuple[Path, Expected, Removed]
+) -> Iterator[tuple[HistoryPage, Removed, Expected]]:
+    """The history page on the shared removal. Tests using it must change nothing."""
+    folder, tree, removed = shared
+    worker = LibraryWorker.for_path(folder)
+    with qtbot.waitSignal(worker.opened, timeout=WAIT_MS):
+        worker.start()
+    made = HistoryPage(worker)
+    qtbot.addWidget(made)
+    made.show()
+    made.refresh()
+    qtbot.waitUntil(lambda: len(made.sessions) == 1, timeout=WAIT_MS)
+    yield made, removed, tree
+    assert worker.close()
+
+
 def run_undo(qtbot: QtBot, page: HistoryPage, sessions: int = 2) -> None:
     """Click Undo and wait until the list shows the undo session."""
     with qtbot.waitSignal(page.worker.job_finished, timeout=WAIT_MS):
@@ -86,7 +120,10 @@ def run_undo(qtbot: QtBot, page: HistoryPage, sessions: int = 2) -> None:
     qtbot.waitUntil(lambda: len(page.sessions) == sessions, timeout=WAIT_MS)
 
 
-def test_the_removal_is_listed_with_readable_values(page: HistoryPage, tree: Expected) -> None:
+def test_the_removal_is_listed_with_readable_values(
+    looking: tuple[HistoryPage, Removed, Expected],
+) -> None:
+    page, _removed, tree = looking
     assert page.table.rowCount() == 1
     cells = [page.table.item(0, column).text() for column in range(page.table.columnCount())]  # type: ignore[union-attr]
     assert cells[0] == "1"
@@ -98,7 +135,8 @@ def test_the_removal_is_listed_with_readable_values(page: HistoryPage, tree: Exp
     assert not page.empty_label.isVisibleTo(page)
 
 
-def test_the_details_show_the_summary(page: HistoryPage, removed: Removed, tree: Expected) -> None:
+def test_the_details_show_the_summary(looking: tuple[HistoryPage, Removed, Expected]) -> None:
+    page, removed, tree = looking
     text = page.details.toPlainText()
     assert "Session 1: Removal to the quarantine folder" in text
     assert "State: Done" in text
@@ -140,8 +178,9 @@ def test_undo_restores_the_tree_exactly(
 
 
 def test_declining_changes_nothing(
-    qtbot: QtBot, page: HistoryPage, removed: Removed, tree: Expected
+    qtbot: QtBot, looking: tuple[HistoryPage, Removed, Expected]
 ) -> None:
+    page, removed, tree = looking
     root = tree.root
     everything = snapshot(root, skip_quarantine=False)
     asked: list[str] = []
@@ -217,7 +256,10 @@ def test_a_read_only_target_reports_the_problem_and_loses_nothing(
             folder.chmod(0o700)
 
 
-def test_the_button_waits_for_running_jobs(qtbot: QtBot, page: HistoryPage) -> None:
+def test_the_button_waits_for_running_jobs(
+    qtbot: QtBot, looking: tuple[HistoryPage, Removed, Expected]
+) -> None:
+    page, _removed, _tree = looking
     assert page.undo_button.isEnabled()
     gate = _Gate()
     page.worker.submit("hold", lambda _library, _job: gate.wait(), quiet=False)
@@ -243,8 +285,9 @@ class _Gate:
 
 
 def test_browsing_and_refreshing_never_change_files(
-    qtbot: QtBot, page: HistoryPage, removed: Removed, tree: Expected
+    qtbot: QtBot, looking: tuple[HistoryPage, Removed, Expected]
 ) -> None:
+    page, _removed, tree = looking
     root = tree.root
     everything = snapshot(root, skip_quarantine=False)
     for _ in range(3):
