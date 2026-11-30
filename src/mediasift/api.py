@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import TracebackType
@@ -30,6 +30,7 @@ from mediasift.core.errors import (
     LibraryBusy,
     LibraryError,
     MediaSiftError,
+    ReaderError,
     SafetyError,
 )
 from mediasift.core.log import close_logging, set_up_logging
@@ -45,6 +46,7 @@ from mediasift.core.types import (
 from mediasift.db.connection import Database
 from mediasift.db.files import FilesRepo
 from mediasift.db.matches import Decision, GroupCursor, MatchesRepo
+from mediasift.db.metadata import MetadataRepo
 from mediasift.db.oplog import OpLogRepo, OpSession, OpState
 from mediasift.db.roots import RootsRepo
 from mediasift.db.scans import ScanRecord, ScansRepo, ScanState
@@ -65,8 +67,11 @@ __all__ = [
     "ConfigError",
     "ExactSummary",
     "ExitCode",
+    "FileDetails",
+    "GroupCount",
     "GroupInfo",
     "GroupPage",
+    "ImageData",
     "IssueInfo",
     "JobCancelled",
     "JobContext",
@@ -78,6 +83,7 @@ __all__ = [
     "MemberInfo",
     "PageCursor",
     "Progress",
+    "ReaderError",
     "ReportSummary",
     "RootInfo",
     "SafetyError",
@@ -86,6 +92,7 @@ __all__ = [
     "TypeStat",
     "cancel_on_sigint",
     "human_size",
+    "load_image",
 ]
 
 log = logging.getLogger(__name__)
@@ -393,6 +400,73 @@ class RecoveryInfo:
     needs_attention: tuple[str, ...]
 
 
+# --- phase 4: what the window needs ---------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class GroupCount:
+    """How many groups of a kind are stored, and when that kind was last searched."""
+
+    kind: str
+    groups: int
+    reclaimable_bytes: int
+    searched_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class FileDetails:
+    """A file and what its reader found. Unknown values are None."""
+
+    file_id: int
+    path: Path
+    size: int
+    mtime: datetime
+    media_type: str
+    status: str
+    root_id: int
+    width: int | None = None
+    height: int | None = None
+    orientation: int | None = None
+    taken_at: datetime | None = None
+    taken_source: str | None = None
+    camera_make: str | None = None
+    camera_model: str | None = None
+    gps_lat: float | None = None
+    gps_lon: float | None = None
+    codec: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImageData:
+    """Upright RGB pixels: 3 bytes a pixel, rows from the top, no padding."""
+
+    width: int
+    height: int
+    rgb: bytes
+
+
+def load_image(path: str | Path, max_side: int = 512) -> ImageData:
+    """Decode a picture for showing it, reduced so its longer side is at most ``max_side``.
+
+    Needs no library, so any thread may call it. Raises ``ReaderError`` when the file is
+    not a picture, its optional library is missing, or it cannot be decoded.
+    """
+    if max_side < 1:
+        raise ValueError("max_side must be at least 1")
+    file = Path(path)
+    reader = reader_for(file)
+    if reader is None or not hasattr(reader, "load_image"):
+        raise ReaderError(f"{file.name} is not a picture MediaSift can show", kind="unsupported")
+    if not reader.available():
+        raise ReaderError(
+            f"{file.name} needs an optional library that is not installed", kind="unavailable"
+        )
+    image = reader.load_image(file, max_side)
+    if image.mode != "RGB":
+        image = image.convert("RGB")
+    return ImageData(image.width, image.height, image.tobytes())
+
+
 class Library:
     """An open library. Use it as a context manager; it holds the writer lock until closed."""
 
@@ -698,6 +772,46 @@ class Library:
             if page.next is None:
                 return
             after = page.next
+
+    def group(self, group_id: int) -> GroupInfo:
+        """One stored group with its members and decisions. Raises ``LibraryError``."""
+        return self._group_infos([MatchesRepo(self._db).get_group(group_id)])[0]
+
+    def count_groups(self, kind: str = EXACT) -> GroupCount:
+        """The number of stored groups of ``kind`` and the space they could free."""
+        matches = MatchesRepo(self._db)
+        groups, reclaimable = matches.count_groups(_kind(kind))
+        run = matches.latest_run(_kind(kind))
+        return GroupCount(kind, groups, reclaimable, None if run is None else run.created_at)
+
+    def file_details(self, file_id: int) -> FileDetails:
+        """A file and its stored metadata. Raises ``LibraryError`` for an unknown id."""
+        record = FilesRepo(self._db).get(file_id)
+        meta = MetadataRepo(self._db).get(file_id)
+        base = FileDetails(
+            file_id=file_id,
+            path=record.path,
+            size=record.signature.size,
+            mtime=_mtime(record.signature.mtime_ns),
+            media_type=record.media_type.value,
+            status=record.status.value,
+            root_id=record.root_id,
+        )
+        if meta is None:
+            return base
+        return replace(
+            base,
+            width=meta.width,
+            height=meta.height,
+            orientation=meta.orientation,
+            taken_at=meta.taken_at,
+            taken_source=meta.taken_source,
+            camera_make=meta.camera_make,
+            camera_model=meta.camera_model,
+            gps_lat=meta.gps_lat,
+            gps_lon=meta.gps_lon,
+            codec=meta.codec,
+        )
 
     def stats(self) -> LibraryStats:
         """Counts for the enabled roots, the last scan and the stored groups."""
