@@ -1,0 +1,180 @@
+"""The first page: what is in the library, and the jobs that fill it."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mediasift.api import KINDS, GroupCount, JobContext, Library, LibraryStats
+from mediasift.gui.common import human_size, kind_title, when
+from mediasift.gui.i18n import tr
+from mediasift.gui.worker import LibraryWorker
+
+FolderChooser = Callable[[QWidget], str | None]
+
+
+def ask_for_folder(parent: QWidget) -> str | None:
+    """The system's folder dialog. Tests replace it."""
+    chosen = QFileDialog.getExistingDirectory(parent, tr("Add a folder"))
+    return chosen or None
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    """What the overview shows, read in one go on the worker thread."""
+
+    stats: LibraryStats
+    counts: tuple[GroupCount, ...]
+
+
+def read_snapshot(library: Library, _job: JobContext) -> Snapshot:
+    return Snapshot(library.stats(), tuple(library.count_groups(kind) for kind in KINDS))
+
+
+class OverviewPage(QWidget):
+    """Counts, folders and the buttons that start the jobs."""
+
+    def __init__(self, worker: LibraryWorker, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("overviewPage")
+        self._worker = worker
+        self.choose_folder: FolderChooser = ask_for_folder
+        self.snapshot: Snapshot | None = None
+
+        self.library_label = QLabel("")
+        self.library_label.setObjectName("libraryFolder")
+        self.files_label = QLabel(tr("Loading…"))
+        self.files_label.setObjectName("filesSummary")
+        self.scan_label = QLabel("")
+        self.scan_label.setObjectName("lastScan")
+        self.roots_label = QLabel("")
+        self.roots_label.setObjectName("rootsList")
+        self.roots_label.setWordWrap(True)
+        self.kind_labels: dict[str, QLabel] = {}
+
+        library_box = QGroupBox(tr("Library"))
+        library_layout = QVBoxLayout(library_box)
+        for label in (self.library_label, self.files_label, self.scan_label, self.roots_label):
+            library_layout.addWidget(label)
+
+        groups_box = QGroupBox(tr("Groups found"))
+        grid = QGridLayout(groups_box)
+        for row, kind in enumerate(KINDS):
+            value = QLabel("—")
+            value.setObjectName(f"count_{kind}")
+            self.kind_labels[kind] = value
+            grid.addWidget(QLabel(kind_title(kind)), row, 0)
+            grid.addWidget(value, row, 1)
+
+        self.buttons: dict[str, QPushButton] = {}
+        actions = QHBoxLayout()
+        for key, text, handler in (
+            ("add", tr("Add a folder…"), self.add_folder),
+            ("scan", tr("Scan"), self.scan),
+            ("exact", tr("Find duplicates"), self.find_exact),
+            ("similar", tr("Find similar pictures"), self.find_similar),
+            ("bursts", tr("Find bursts"), self.find_bursts),
+            ("suggest", tr("Suggest what to keep"), self.suggest),
+        ):
+            button = QPushButton(text)
+            button.setObjectName(f"action_{key}")
+            button.clicked.connect(handler)
+            self.buttons[key] = button
+            actions.addWidget(button)
+        actions.addStretch(1)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(actions)
+        layout.addWidget(library_box)
+        layout.addWidget(groups_box)
+        layout.addStretch(1)
+
+    # --- reading ---
+
+    def refresh(self) -> None:
+        self._worker.submit(
+            tr("Reading the library"), read_snapshot, on_done=self.show_snapshot, quiet=True
+        )
+
+    def show_snapshot(self, snapshot: object) -> None:
+        if not isinstance(snapshot, Snapshot):
+            return
+        self.snapshot = snapshot
+        stats = snapshot.stats
+        self.library_label.setText(tr("Library folder: {path}", path=stats.directory))
+        self.files_label.setText(
+            tr(
+                "{count} files, {size}",
+                count=stats.present_files,
+                size=human_size(stats.present_bytes),
+            )
+        )
+        last = stats.last_scan
+        self.scan_label.setText(
+            tr("Last scan: {time}", time=when(None if last is None else last.started_at))
+        )
+        if stats.roots:
+            lines = [str(root.path) for root in stats.roots]
+            self.roots_label.setText(tr("Folders:") + "\n" + "\n".join(lines))
+        else:
+            self.roots_label.setText(tr("No folders yet. Add one to start."))
+        for count in snapshot.counts:
+            label = self.kind_labels.get(count.kind)
+            if label is None:
+                continue
+            if count.searched_at is None:
+                label.setText(tr("not searched yet"))
+            else:
+                label.setText(
+                    tr(
+                        "{groups} groups, {size} to free",
+                        groups=count.groups,
+                        size=human_size(count.reclaimable_bytes),
+                    )
+                )
+
+    # --- jobs ---
+
+    def add_folder(self) -> None:
+        chosen = self.choose_folder(self)
+        if not chosen:
+            return
+        folder = Path(chosen)
+        self._worker.submit(
+            tr("Adding {folder}", folder=folder.name or folder),
+            lambda library, _job: library.add_root(folder),
+        )
+
+    def scan(self) -> None:
+        self._worker.submit(tr("Scanning"), lambda library, job: library.scan(job=job))
+
+    def find_exact(self) -> None:
+        self._worker.submit(tr("Finding duplicates"), lambda library, job: library.find_exact(job))
+
+    def find_similar(self) -> None:
+        self._worker.submit(
+            tr("Finding similar pictures"), lambda library, job: library.find_similar(job=job)
+        )
+
+    def find_bursts(self) -> None:
+        self._worker.submit(tr("Finding bursts"), lambda library, job: library.find_bursts(job))
+
+    def suggest(self) -> None:
+        def work(library: Library, job: JobContext) -> None:
+            for count in read_snapshot(library, job).counts:
+                if count.searched_at is not None:
+                    library.suggest(count.kind, job)
+
+        self._worker.submit(tr("Suggesting what to keep"), work)

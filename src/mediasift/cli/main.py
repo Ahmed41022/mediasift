@@ -11,6 +11,7 @@ from mediasift.api import ExitCode, MediaSiftError
 from mediasift.cli.actions import apply, history, undo
 from mediasift.cli.common import Env, configure_logging, emit_json, env_of, prepare_streams, say
 from mediasift.cli.dupes import dupes
+from mediasift.cli.gui import gui
 from mediasift.cli.review import bursts, review, similar
 from mediasift.cli.roots import roots
 from mediasift.cli.scan import scan
@@ -78,6 +79,7 @@ cli.add_command(undo)
 cli.add_command(history)
 cli.add_command(stats)
 cli.add_command(report)
+cli.add_command(gui)
 
 
 def main() -> None:
