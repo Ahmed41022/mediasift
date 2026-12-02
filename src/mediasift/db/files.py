@@ -282,6 +282,38 @@ class FilesRepo:
             for move in moves:
                 self._place_moved(move, scan_id, sensitive)
 
+    def add_new(self, file: FoundFile) -> int:
+        """Index a file that MediaSift itself has just put in a free place, such as an import.
+
+        The place was free on disk, so a row still recorded there is stale and is forgotten,
+        as ``move_many`` forgets a missing file at a target place. The new row has a new id
+        and no scan; the next scan finds it unchanged. Returns the id.
+        """
+        sensitive = {root.id: root.case_sensitive for root in self._roots.list()}
+        if file.root_id not in sensitive:
+            raise LibraryError(f"there is no folder with number {file.root_id} in the library")
+        raw, display, key, ext = _place(file.rel_path, sensitive[file.root_id])
+        with self._db.transaction():
+            self._db.execute(
+                "DELETE FROM files WHERE root_id = ? AND rel_path = ?", (file.root_id, raw)
+            )
+            cursor = self._db.execute(
+                "INSERT INTO files (root_id, rel_path, rel_display, rel_key, ext, media_type,"
+                " size, mtime_ns, dev, inode, nlink, status) VALUES"
+                " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    file.root_id,
+                    raw,
+                    display,
+                    key,
+                    ext,
+                    file.media_type.value,
+                    *_signature_row(file.signature),
+                    file.status.value,
+                ),
+            )
+            return cursor.lastrowid or 0
+
     def _place_moved(self, move: FileMove, scan_id: int | None, sensitive: dict[int, bool]) -> None:
         if move.root_id not in sensitive:
             raise LibraryError(f"there is no folder with number {move.root_id} in the library")

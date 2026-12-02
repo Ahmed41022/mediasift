@@ -1,4 +1,4 @@
-"""Undo a removal or organize session: newest first, never overwriting, never deleting.
+"""Undo a removal, organize or import session: newest first, never overwriting or deleting.
 
 Undo is a session of its own, logged ahead like every other move and linked to what it undoes
 by ``detail.undo_of``. An undone operation becomes ``undone``; what could not be undone stays
@@ -11,6 +11,9 @@ by ``detail.undo_of``. An undone operation becomes ``undone``; what could not be
   removal is newer, so it is undone first), the copy goes to the quarantine of its own root,
   with a ``remove`` whose kept file is the original, hashed again. While the original is not
   back, the copy stays.
+* An imported file (``import``): it goes to the quarantine of its root, with a ``remove``,
+  once it is checked to hold what was copied (a changed one needs attention). The source it
+  came from is neither needed nor touched; its index row becomes missing.
 
 Whatever comes back:
 
@@ -35,12 +38,15 @@ from pathlib import Path
 from mediasift.actions import fsops, manifest
 from mediasift.actions.backends import BACKENDS, RemovalBackend
 from mediasift.actions.backends.base import (
+    PlannedRemoval,
     RemovalRequest,
     RestoredFile,
     RestoreRequest,
     StoredFile,
 )
+from mediasift.actions.backends.quarantine import make_quarantine_folder
 from mediasift.actions.checks import VerifiedFile
+from mediasift.actions.importing import forget_imported
 from mediasift.actions.move import place_index_row, return_moved
 from mediasift.actions.oplog import (
     CODE,
@@ -152,7 +158,7 @@ def undo(
     *,
     backends: BackendFactory = BACKENDS.get,
 ) -> UndoReport:
-    """Undo a removal or organize session; the latest one with anything left by default.
+    """Undo a removal, organize or import session; the latest one with anything left by default.
 
     Raises ``SafetyError`` with code ``nothing_to_undo``, ``undo_of_undo`` or ``pending`` (a
     crash was not recovered yet), and ``LibraryError`` for a library opened for reading.
@@ -262,6 +268,8 @@ class _Undo:
             self._move_back(op)
         elif op.action is OpAction.COPY:
             self._take_back_copy(op)
+        elif op.action is OpAction.IMPORT:
+            self._take_back_import(op)
         else:
             self._restore_removal(op)
 
@@ -439,6 +447,110 @@ class _Undo:
             OpState.DONE,
             restored=stored.dst,
             message=f"the copy went to {display_path(stored.dst)}",
+            original=op.src,
+        )
+
+    # --- imported files ---
+
+    def _take_back_import(self, imported: Operation) -> None:
+        """Send an imported file to the quarantine of its root. The source is not looked at."""
+        new = NewOperation(
+            action=OpAction.REMOVE,
+            backend=QUARANTINE,
+            src=imported.dst or imported.src,
+            signature=imported.signature,
+            full_hash=imported.full_hash,
+            detail={UNDO_OF: imported.id, ROOT_ID: number_in(imported, TARGET_ROOT_ID)},
+        )
+        try:
+            planned, current, manifest_path = self._import_removal(imported)
+        except SafetyError as exc:
+            state = OpState.NEEDS_ATTENTION if exc.code in _ATTENTION_CODES else OpState.SKIPPED
+            message = f"{exc}; the imported file stays where it is"
+            new = replace(new, detail={**new.detail, CODE: exc.code})
+            self._log.log_settled(self._session_id, new, state, message)
+            self._add(imported, None, state, code=exc.code, message=message, original=new.src)
+            return
+        except ActionError as exc:
+            self._log.log_settled(self._session_id, new, OpState.FAILED, str(exc))
+            self._add(imported, None, OpState.FAILED, message=str(exc), original=new.src)
+            return
+        pending = replace(
+            new,
+            dst=planned.dst,
+            signature=current,
+            detail={
+                **new.detail,
+                SESSION: planned.session,
+                PLANNED: dict(planned.detail),
+                MANIFEST: str(manifest_path),
+            },
+        )
+        try:
+            # Strict like any removal: without its manifest line, the file does not move.
+            op = self._log.log_pending(self._session_id, pending)
+        except ActionError as exc:
+            self._add(imported, None, OpState.FAILED, message=str(exc), original=new.src)
+            return
+        self._remove_imported(imported, op, planned, current)
+
+    def _import_removal(self, imported: Operation) -> tuple[PlannedRemoval, FileSignature, Path]:
+        """Check the imported file right before it goes. Changes nothing."""
+        target = self._roots.get(number_in(imported, TARGET_ROOT_ID) or 0)
+        session = imported.detail.get(SESSION)
+        if target is None or imported.dst is None or imported.full_hash is None:
+            shown = display_path(imported.dst or imported.src)
+            raise SafetyError(
+                f"the folder of {shown} is no longer in the library", code="outside_root"
+            )
+        if not isinstance(session, str):
+            raise ActionError(f"operation {imported.id} does not name its session folder")
+        current = _verify_copy(imported.dst, imported, self._is_cancelled)
+        backend = self._backends(QUARANTINE)
+        backend.check(imported.dst, target)
+        manifest_path = manifest.prepare(target, session)
+        return backend.plan_destination(imported.dst, target, session), current, manifest_path
+
+    def _remove_imported(
+        self, imported: Operation, op: Operation, planned: PlannedRemoval, current: FileSignature
+    ) -> None:
+        """Move the imported file into the quarantine.
+
+        No file is kept instead of it, so there is no keeper to confirm: the file was new to
+        the library, and the quarantine keeps it.
+        """
+        try:
+            make_quarantine_folder(planned)
+            fsops.move_no_replace(planned.src, planned.dst, current)
+        except fsops.MisplacedFile as exc:
+            self._log.settle(
+                op, OpState.NEEDS_ATTENTION, detail={WHERE: str(exc.path)}, error=str(exc)
+            )
+            self._add(imported, op.id, OpState.NEEDS_ATTENTION, message=str(exc), original=op.src)
+            return
+        except SafetyError as exc:
+            self._log.settle(op, OpState.SKIPPED, detail={CODE: exc.code}, error=str(exc))
+            self._add(
+                imported, op.id, OpState.SKIPPED, code=exc.code, message=str(exc), original=op.src
+            )
+            return
+        except ActionError as exc:
+            self._log.settle(op, OpState.FAILED, error=str(exc))
+            self._add(imported, op.id, OpState.FAILED, message=str(exc), original=op.src)
+            return
+
+        def mark() -> None:
+            self._log.repo.finish_operation(imported.id, OpState.UNDONE)
+            forget_imported(self._db, imported)
+
+        self._log.settle(op, OpState.DONE, dst=planned.dst, also=mark)
+        self._log.note(self._log.repo.get_operation(imported.id), OpState.UNDONE)
+        self._add(
+            imported,
+            op.id,
+            OpState.DONE,
+            restored=planned.dst,
+            message=f"the imported file went to {display_path(planned.dst)}",
             original=op.src,
         )
 
@@ -643,7 +755,7 @@ def restore_index_row(db: Database, removal: Operation, restored: Path, root: Ro
 
 
 def refresh_removal_session(repo: OpLogRepo, session_id: int) -> None:
-    """Mark a removal or organize session ``undone`` or ``partially_undone``."""
+    """Mark a removal, organize or import session ``undone`` or ``partially_undone``."""
     undoable = [op for op in repo.operations(session_id) if op.action in UNDOABLE_ACTIONS]
     undone = any(op.state is OpState.UNDONE for op in undoable)
     left = any(op.state is OpState.DONE for op in undoable)

@@ -24,6 +24,10 @@ What an operation's ``detail`` holds (all plain JSON):
 * organizing: ``target_root_id``, the root the file goes to (``root_id`` is the one it comes
   from); ``planned.temp``, the temporary name of a copy; ``copy_op``, on the removal of an
   original that was copied, the id of the copy.
+* import: ``target_root_id`` and ``planned.temp`` as for a copy (there is no ``root_id``: the
+  source is outside the library); ``imported_id``, once done, the index row of the new file.
+  Undo sends the imported file to the quarantine with a ``remove`` whose ``undo_of`` is the
+  import and whose ``root_id`` is the target root.
 """
 
 from __future__ import annotations
@@ -70,6 +74,7 @@ FOLDER = "folder"
 TARGET_ROOT_ID = "target_root_id"
 TEMP = "temp"
 COPY_OP = "copy_op"
+IMPORTED_ID = "imported_id"
 
 __all__ = [
     "NewOperation",
@@ -130,13 +135,17 @@ class OperationLog:
         dst: Path | None = None,
         detail: Mapping[str, Any] | None = None,
         error: str | None = None,
-        also: Callable[[], None] | None = None,
+        also: Callable[[], Mapping[str, Any] | None] | None = None,
     ) -> Operation:
-        """Commit the outcome (and ``also``, an index change, atomically), then the manifest."""
+        """Commit the outcome (and ``also``, an index change, atomically), then the manifest.
+
+        What ``also`` returns, such as the id of a new index row, is added to the detail. It
+        runs first, inside the same transaction, so either both are committed or neither.
+        """
         with self._db.transaction():
-            settled = self.repo.finish_operation(op.id, state, dst=dst, detail=detail, error=error)
-            if also is not None:
-                also()
+            extra = also() if also is not None else None
+            merged = {**(detail or {}), **(extra or {})}
+            settled = self.repo.finish_operation(op.id, state, dst=dst, detail=merged, error=error)
         self._append(settled, strict=False)
         return settled
 

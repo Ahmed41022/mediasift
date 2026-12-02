@@ -52,6 +52,12 @@ _MAX_NUMBER = 10_000
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 _NO_SUCH_RENAME = {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
+# No space, or the user's quota is used up. Windows' ERROR_DISK_FULL arrives as ENOSPC.
+_FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+
+
+class DiskFull(ActionError):
+    """The disk of a copy has no room left. Every later copy to it would fail the same way."""
 
 
 class MisplacedFile(ActionError):
@@ -548,9 +554,9 @@ def copy_verified(
 
     Raises ``SafetyError`` when the source is not ``expected`` with ``full_hash``
     (``changed``, ``content_changed``), when ``temp`` exists (``target_exists``) and when the
-    copy reads back different (``copy_mismatch``); ``ActionError`` when the system refuses, a
-    full disk included; ``JobCancelled`` on cancel. Whatever fails, the source is untouched and
-    the temporary copy is removed (``drop_own_temp``).
+    copy reads back different (``copy_mismatch``); ``ActionError`` when the system refuses,
+    ``DiskFull`` (one of them) when the disk is full; ``JobCancelled`` on cancel. Whatever
+    fails, the source is untouched and the temporary copy is removed (``drop_own_temp``).
     """
     _expect_absolute(src)
     _expect_absolute(temp)
@@ -619,7 +625,8 @@ def _fill(
                 write_all(handle, chunk)
         os.fsync(handle)
     except OSError as exc:
-        raise ActionError(
+        kind = DiskFull if exc.errno in _FULL else ActionError
+        raise kind(
             f"cannot copy {display_path(src)} to {display_path(temp)}: {exc.strerror or exc}"
         ) from exc
     finally:
