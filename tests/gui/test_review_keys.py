@@ -359,3 +359,30 @@ def test_bursts_take_your_decisions_and_nothing_is_marked_by_itself(
         assert all(m.decision != "remove" for m in now.members if m.path.name != names[1])
     finally:
         assert worker.close()
+
+
+def test_the_tally_counts_each_removed_file_at_its_own_size() -> None:
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from mediasift.api import SIMILAR, GroupInfo, MemberInfo
+    from mediasift.gui.review import Tally, tally_of
+
+    def member(file_id: int, size: int, decision: str, owner: int | None = None) -> MemberInfo:
+        when = datetime.now(UTC)
+        path = Path(f"{file_id}.jpg")
+        return MemberInfo(file_id, path, size, when, "image", 1, owner, decision, "user")
+
+    group = GroupInfo(
+        7,
+        SIMILAR,
+        5000,
+        0,
+        (
+            member(1, 5000, "keep"),
+            member(2, 1000, "remove"),
+            member(3, 300, "remove"),
+            member(4, 300, "remove", owner=3),  # another name of 3 frees nothing
+        ),
+    )
+    assert tally_of(group) == Tally(groups=1, files=3, size=1300)
