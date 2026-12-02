@@ -4,10 +4,13 @@ Rules every function here keeps:
 
 * Nothing is overwritten. A target that exists, under whatever spelling the file system
   treats as the same name, is an error.
-* Nothing crosses a volume, because that would be a copy followed by a delete.
+* Nothing is renamed across a volume, because that would be a copy followed by a delete.
+  Organizing copies instead (``copy_verified``): the copy is new, proven equal, and the
+  original is left for the caller to quarantine.
 * Only regular files move. Links, folders, placeholders and devices are refused.
 * A name is unlinked only while the same file provably has another name
-  (``release_extra_name``), so the content stays reachable.
+  (``release_extra_name``), so the content stays reachable. The one other unlink is of a
+  temporary copy MediaSift made itself (``drop_own_temp``), whose original is untouched.
 
 What stays open between a check and the rename (see ``checks`` for the checks): operating
 systems offer no "rename if this is still the file I looked at". So after every move the file
@@ -21,6 +24,7 @@ import errno
 import functools
 import hashlib
 import os
+import re
 import stat as stat_module
 import sys
 import uuid
@@ -500,3 +504,212 @@ def _same_entry(first: Path, second: Path) -> bool:
     """True when two paths may be one directory entry rather than two hard links."""
     names = {paths.path_key(path.name, case_sensitive=False) for path in (first, second)}
     return len(names) == 1 and paths.same_location(first.parent, second.parent)
+
+
+# --- copying to another volume ------------------------------------------------------
+#
+# A file cannot be renamed onto another volume. Organizing copies it instead: the copy is
+# made under a temporary name beside its destination, flushed, read back and compared, and
+# only then renamed into place without replacing anything. The original is never deleted;
+# the caller sends it to the quarantine of its own root.
+
+TEMP_PREFIX = ".mediasift-copy-"
+TEMP_SUFFIX = ".tmp"
+_TEMP_NAME = re.compile(re.escape(TEMP_PREFIX) + r"[0-9a-f]{32}" + re.escape(TEMP_SUFFIX))
+
+
+def on_same_volume(path: Path, folder: Path) -> bool:
+    """True when ``path`` can be renamed into ``folder``. Both must exist."""
+    first, second = stat_or_none(path), stat_or_none(folder)
+    return first is not None and second is not None and first.st_dev == second.st_dev
+
+
+def temp_name() -> str:
+    """A name for a copy in the making: random, so it is never the name of someone's file."""
+    return f"{TEMP_PREFIX}{uuid.uuid4().hex}{TEMP_SUFFIX}"
+
+
+def is_temp_name(name: str) -> bool:
+    """True for names that ``temp_name`` gives, and only those."""
+    return _TEMP_NAME.fullmatch(name) is not None
+
+
+def copy_verified(
+    src: Path,
+    temp: Path,
+    expected: FileSignature,
+    full_hash: bytes,
+    cancel: Callable[[], bool] | None = None,
+) -> FileSignature:
+    """Copy ``src`` to the new file ``temp`` and prove that the copy holds the same bytes.
+
+    ``temp`` is created exclusively, so nothing is ever written over; it gets the source's
+    times and is flushed to disk, then read back and hashed. Returns its signature.
+
+    Raises ``SafetyError`` when the source is not ``expected`` with ``full_hash``
+    (``changed``, ``content_changed``), when ``temp`` exists (``target_exists``) and when the
+    copy reads back different (``copy_mismatch``); ``ActionError`` when the system refuses, a
+    full disk included; ``JobCancelled`` on cancel. Whatever fails, the source is untouched and
+    the temporary copy is removed (``drop_own_temp``).
+    """
+    _expect_absolute(src)
+    _expect_absolute(temp)
+    if not is_temp_name(temp.name):
+        raise SafetyError(f"{display_path(temp)} is not a temporary name", code="unsupported")
+    expect_unchanged(src, expected)
+    source = stat_or_none(src)
+    if source is None:
+        raise SafetyError(f"{display_path(src)} does not exist", code="missing")
+    handle, made = _create_new(temp)
+    try:
+        digest = _fill(src, temp, handle, expected, cancel)
+        _set_times(temp, source)
+        if not unchanged(regular_signature(src), expected):
+            raise SafetyError(f"{display_path(src)} changed while it was copied", code="changed")
+        if digest != full_hash:
+            raise SafetyError(
+                f"the content of {display_path(src)} is not what was checked before copying",
+                code="content_changed",
+            )
+        return _read_back(src, temp, made, expected, full_hash, cancel)
+    except FileChanged as exc:
+        _drop_quietly(temp, made)
+        raise SafetyError(str(exc), code="changed") from exc
+    except Exception:
+        _drop_quietly(temp, made)
+        raise
+
+
+def _create_new(temp: Path) -> tuple[int, FileSignature]:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if sys.platform == "win32":
+        flags |= os.O_BINARY
+    else:
+        flags |= os.O_NOFOLLOW
+    try:
+        handle = os.open(fs_path(temp), flags, 0o600)
+    except FileExistsError as exc:
+        raise SafetyError(f"{display_path(temp)} already exists", code="target_exists") from exc
+    except OSError as exc:
+        raise ActionError(f"cannot create {display_path(temp)}: {exc.strerror or exc}") from exc
+    try:
+        return handle, paths.signature(os.fstat(handle))
+    except OSError as exc:
+        os.close(handle)
+        raise ActionError(f"cannot look at {display_path(temp)}: {exc.strerror or exc}") from exc
+
+
+def _fill(
+    src: Path,
+    temp: Path,
+    handle: int,
+    expected: FileSignature,
+    cancel: Callable[[], bool] | None,
+) -> bytes:
+    """Copy the bytes, hashing what is read, and flush them. Closes ``handle``."""
+    digest = hashlib.blake2b(digest_size=DIGEST_SIZE)
+    try:
+        with os.fdopen(open_for_reading(src), "rb", buffering=0) as source:
+            if not unchanged(paths.signature(os.fstat(source.fileno())), expected):
+                raise FileChanged(f"{display_path(src)} was replaced while it was being opened")
+            while chunk := source.read(_CHUNK):
+                if cancel is not None and cancel():
+                    raise JobCancelled("cancelled")
+                digest.update(chunk)
+                write_all(handle, chunk)
+        os.fsync(handle)
+    except OSError as exc:
+        raise ActionError(
+            f"cannot copy {display_path(src)} to {display_path(temp)}: {exc.strerror or exc}"
+        ) from exc
+    finally:
+        with suppress(OSError):
+            os.close(handle)
+    return digest.digest()
+
+
+def write_all(handle: int, data: bytes) -> None:
+    """Write all of ``data``; a short write (a full disk) raises ``OSError``."""
+    written = 0
+    while written < len(data):
+        count = os.write(handle, data[written:])
+        if count <= 0:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        written += count
+
+
+def _set_times(temp: Path, source: os.stat_result) -> None:
+    """Give the copy the source's times, and flush that too."""
+    flags = os.O_WRONLY
+    if sys.platform == "win32":
+        flags |= os.O_BINARY
+    else:
+        flags |= os.O_NOFOLLOW
+    try:
+        os.utime(fs_path(temp), ns=(source.st_atime_ns, source.st_mtime_ns))
+        handle = os.open(fs_path(temp), flags)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+    except OSError as exc:
+        raise ActionError(
+            f"cannot set the times of {display_path(temp)}: {exc.strerror or exc}"
+        ) from exc
+
+
+def _read_back(
+    src: Path,
+    temp: Path,
+    made: FileSignature,
+    expected: FileSignature,
+    full_hash: bytes,
+    cancel: Callable[[], bool] | None,
+) -> FileSignature:
+    """Hash the copy from disk. Its time is not compared: some file systems round it."""
+    digest, copied = hash_with_signature(temp, cancel)
+    if not copied.same_file(made):
+        raise SafetyError(f"{display_path(temp)} was replaced meanwhile", code="changed")
+    if copied.size != expected.size or digest != full_hash:
+        raise SafetyError(
+            f"the copy of {display_path(src)} does not read back the same; nothing was moved",
+            code="copy_mismatch",
+        )
+    return copied
+
+
+def _drop_quietly(temp: Path, made: FileSignature) -> None:
+    """After a failure: the copy goes; if it cannot, the caller finds it and reports it."""
+    with suppress(MediaSiftError):
+        drop_own_temp(temp, made)
+
+
+def drop_own_temp(
+    temp: Path, made: FileSignature | None = None, *, max_size: int | None = None
+) -> None:
+    """Remove a temporary copy that MediaSift made. The one removal of a whole file.
+
+    Refuses anything but a regular file with a temporary name and one link; ``made`` (the
+    file this process created) or ``max_size`` (after a crash: no bigger than the source)
+    narrow it further. Nothing there is fine.
+    """
+    if not is_temp_name(temp.name):
+        raise SafetyError(f"{display_path(temp)} is not a temporary copy", code="unsupported")
+    st = stat_or_none(temp)
+    if st is None:
+        return
+    current = paths.signature(st)
+    if (
+        paths.is_link_like(st)
+        or not stat_module.S_ISREG(st.st_mode)
+        or st.st_nlink != 1
+        or (made is not None and not current.same_file(made))
+        or (max_size is not None and st.st_size > max_size)
+    ):
+        raise SafetyError(
+            f"{display_path(temp)} is not the temporary copy MediaSift made", code="changed"
+        )
+    try:
+        os.unlink(fs_path(temp))
+    except OSError as exc:
+        raise ActionError(f"cannot remove {display_path(temp)}: {exc.strerror or exc}") from exc

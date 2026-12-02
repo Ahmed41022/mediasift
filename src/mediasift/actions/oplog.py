@@ -18,8 +18,12 @@ What an operation's ``detail`` holds (all plain JSON):
 * ``planned`` and ``stored``: the backend's own details (guard, ``.trashinfo``);
 * ``manifest``: the manifest the operation's events go to;
 * ``group_id``, ``nlink``; ``code`` of a refusal; ``path`` of a file that needs attention;
-* ``undo_of``: for a restore, the id of the removal it undoes; ``renamed`` when the file came
-  back under another name.
+* ``undo_of``: for a restore, the id of the removal or move it undoes; ``renamed`` when the
+  file came back under another name. For the removal that puts an organized copy into the
+  quarantine, the id of the copy;
+* organizing: ``target_root_id``, the root the file goes to (``root_id`` is the one it comes
+  from); ``planned.temp``, the temporary name of a copy; ``copy_op``, on the removal of an
+  original that was copied, the id of the copy.
 """
 
 from __future__ import annotations
@@ -63,6 +67,9 @@ WHERE = "path"
 UNDO_OF = "undo_of"
 RENAMED = "renamed"
 FOLDER = "folder"
+TARGET_ROOT_ID = "target_root_id"
+TEMP = "temp"
+COPY_OP = "copy_op"
 
 __all__ = [
     "NewOperation",
@@ -196,8 +203,19 @@ def stored_file(op: Operation) -> StoredFile:
 
 def root_id_of(op: Operation) -> int | None:
     """The root an operation acted in."""
-    value = op.detail.get(ROOT_ID)
+    return number_in(op, ROOT_ID)
+
+
+def number_in(op: Operation, key: str) -> int | None:
+    """A whole number in the detail of an operation, such as a root or an operation id."""
+    value = op.detail.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def temp_of(op: Operation) -> Path | None:
+    """The temporary name of a copy, as it was planned."""
+    value = _strings(op.detail.get(PLANNED)).get(TEMP)
+    return None if value is None else Path(value)
 
 
 def _strings(value: object) -> dict[str, str]:

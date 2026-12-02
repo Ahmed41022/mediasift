@@ -16,6 +16,18 @@ means ``failed`` (undo can simply run again); the file found at its original pla
 it under a "restored" name, and nowhere else, means ``done``; anything else
 ``needs_attention``.
 
+Move (organizing on one volume): the file is recognised by its identity, size and time. At
+the destination only, it moved: ``done``, and the index row follows it. At the source only,
+``failed``. At both or neither, ``needs_attention``.
+
+Copy (organizing to another volume): the original must still hold the logged content, or
+nothing is touched (``needs_attention``). The copy in place with that content, and no
+temporary copy, is ``done``. Nothing in place is ``failed``; a temporary copy left beside it
+is MediaSift's own and is removed. Anything else needs attention.
+
+The removal of an original that was copied settles like any removal, but its index row
+follows the copy; the removal of a copy by undo marks the copy ``undone``.
+
 Sessions left ``running`` become ``partial``.
 """
 
@@ -28,22 +40,26 @@ from pathlib import Path
 from mediasift.actions import fsops
 from mediasift.actions.backends import BACKENDS
 from mediasift.actions.backends.base import RESTORED, Location, StoredFile, is_at
+from mediasift.actions.move import place_index_row
 from mediasift.actions.oplog import (
+    COPY_OP,
     RENAMED,
     STORED,
     UNDO_OF,
     WHERE,
     OperationLog,
+    number_in,
     planned_removal,
     root_id_of,
+    temp_of,
 )
 from mediasift.actions.plan import BackendFactory
-from mediasift.actions.undo import refresh_removal_session, restore_index_row
+from mediasift.actions.undo import index_after_restore, refresh_removal_session
 from mediasift.core.errors import LibraryError, MediaSiftError
 from mediasift.core.types import FileSignature, FileStatus, Root
 from mediasift.db.connection import Database
 from mediasift.db.files import FilesRepo
-from mediasift.db.oplog import OpAction, Operation, OpState, SessionState
+from mediasift.db.oplog import OpAction, Operation, OpState, SessionKind, SessionState
 from mediasift.db.roots import RootsRepo
 
 log = logging.getLogger(__name__)
@@ -82,22 +98,34 @@ def recover(db: Database, *, backends: BackendFactory = BACKENDS.get) -> Recover
     for op in oplog.repo.pending():
         if op.action is OpAction.REMOVE:
             state, reason = _settle_removal(db, oplog, op, roots, backends)
+        elif op.action is OpAction.MOVE:
+            state, reason = _settle_move(db, oplog, op)
+        elif op.action is OpAction.COPY:
+            state, reason = _settle_copy(oplog, op)
         else:
             state, reason = _settle_restore(db, oplog, op, roots)
         log.warning("recovered operation %d (%s): %s, %s", op.id, op.action, state, reason)
         settled.append(Settled(op.id, op.action, state, reason))
     sessions = []
+    undone = {_undone_session(oplog, s) for s in settled}
     for session in oplog.repo.sessions_in_state(SessionState.RUNNING):
         oplog.repo.set_session_state(session.id, SessionState.PARTIAL, summary={"recovered": True})
         sessions.append(session.id)
-    for session_id in {_undone_session(oplog, s) for s in settled} - {None}:
+        # An interrupted undo may have finished some files before the crash.
+        undo_of = session.summary.get("undo_of")
+        if session.kind is SessionKind.UNDO and isinstance(undo_of, int):
+            undone.add(undo_of)
+    for session_id in undone - {None}:
         assert session_id is not None
         refresh_removal_session(oplog.repo, session_id)
     return RecoveryReport(tuple(settled), tuple(sessions), tuple(oplog.problems))
 
 
 def _undone_session(oplog: OperationLog, settled: Settled) -> int | None:
-    if settled.action is not OpAction.RESTORE or settled.state is not OpState.DONE:
+    """The session whose operation a settled restore (or removal of a copy) undid."""
+    if settled.action not in (OpAction.RESTORE, OpAction.REMOVE):
+        return None
+    if settled.state is not OpState.DONE:
         return None
     undo_of = oplog.repo.get_operation(settled.operation_id).detail.get(UNDO_OF)
     if not isinstance(undo_of, int):
@@ -140,16 +168,83 @@ def _moved(
 ) -> tuple[OpState, str]:
     if not _holds(stored.dst, op):
         return _attention(oplog, op, "the stored file is not the one logged", stored.dst)
-    files = FilesRepo(db)
-
-    def mark_missing() -> None:
-        if op.file_id is not None:
-            files.set_status([op.file_id], FileStatus.MISSING)
-
     oplog.settle(
-        op, OpState.DONE, dst=stored.dst, detail={STORED: dict(stored.detail)}, also=mark_missing
+        op,
+        OpState.DONE,
+        dst=stored.dst,
+        detail={STORED: dict(stored.detail)},
+        also=lambda: _index_after_removal(db, oplog, op),
     )
     return OpState.DONE, "the file was moved before the interruption"
+
+
+def _index_after_removal(db: Database, oplog: OperationLog, op: Operation) -> None:
+    """A removed file's row is missing; an organized original's row follows its copy."""
+    undo_of, copy_id = number_in(op, UNDO_OF), number_in(op, COPY_OP)
+    if undo_of is not None:
+        oplog.repo.finish_operation(undo_of, OpState.UNDONE)
+    elif copy_id is not None:
+        copy = oplog.repo.get_operation(copy_id)
+        if copy.dst is not None:
+            _place_at(db, op.file_id, copy.dst)
+    elif op.file_id is not None:
+        FilesRepo(db).set_status([op.file_id], FileStatus.MISSING)
+
+
+def _place_at(db: Database, file_id: int | None, path: Path) -> None:
+    try:
+        current = fsops.regular_signature(path)
+    except MediaSiftError:
+        return
+    place_index_row(db, file_id, path, current)
+
+
+# --- organizing ---------------------------------------------------------------------
+
+
+def _settle_move(db: Database, oplog: OperationLog, op: Operation) -> tuple[OpState, str]:
+    expected, dst = op.signature, op.dst
+    if expected is None or dst is None:
+        return _attention(oplog, op, "the log does not say enough to find the file")
+    try:
+        at_source, at_destination = is_at(op.src, expected), is_at(dst, expected)
+    except MediaSiftError as exc:
+        return _attention(oplog, op, f"the file could not be looked for: {exc}")
+    if at_destination and not at_source:
+        oplog.settle(op, OpState.DONE, also=lambda: _place_at(db, op.file_id, dst))
+        return OpState.DONE, "the file was moved before the interruption"
+    if at_source and not at_destination:
+        reason = "interrupted before the move; nothing was moved"
+        oplog.settle(op, OpState.FAILED, error=reason)
+        return OpState.FAILED, reason
+    where = "both places" if at_source else "neither place"
+    return _attention(oplog, op, f"the file is at {where}")
+
+
+def _settle_copy(oplog: OperationLog, op: Operation) -> tuple[OpState, str]:
+    temp, dst = temp_of(op), op.dst
+    if op.signature is None or op.full_hash is None or dst is None or temp is None:
+        return _attention(oplog, op, "the log does not say enough to find the copy")
+    if not _holds(op.src, op):
+        return _attention(oplog, op, "the original is not the file that was being copied")
+    try:
+        in_place, half_made = fsops.stat_or_none(dst), fsops.stat_or_none(temp)
+    except MediaSiftError as exc:
+        return _attention(oplog, op, f"the copy could not be looked for: {exc}")
+    if in_place is not None and half_made is None:
+        if not _holds(dst, op):
+            return _attention(oplog, op, "the file at the destination is not the copy", dst)
+        oplog.settle(op, OpState.DONE)
+        return OpState.DONE, "the copy was in place before the interruption"
+    if in_place is None:
+        try:
+            fsops.drop_own_temp(temp, max_size=op.signature.size)
+        except MediaSiftError as exc:
+            return _attention(oplog, op, f"the temporary copy was left: {exc}", temp)
+        reason = "interrupted before the copy was in place; the original was not touched"
+        oplog.settle(op, OpState.FAILED, error=reason)
+        return OpState.FAILED, reason
+    return _attention(oplog, op, "the copy is both in place and under its temporary name")
 
 
 # --- restores -----------------------------------------------------------------------
@@ -181,7 +276,7 @@ def _settle_restore(
 
     def restore_row() -> None:
         oplog.repo.finish_operation(removal.id, OpState.UNDONE)
-        restore_index_row(db, removal, target, root)
+        index_after_restore(db, removal, target, root)
 
     oplog.settle(
         op, OpState.DONE, dst=target, detail={RENAMED: target != original}, also=restore_row

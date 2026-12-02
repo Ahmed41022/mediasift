@@ -7,6 +7,9 @@ an operation is one line, written, flushed and synced before the program goes on
 
 It holds only what restoring needs: paths, hashes, sizes, identities and times. A torn last
 line, left by a crash in the middle of a write, is ignored when reading.
+
+Organizing writes there too: each move or copy goes to the manifest of the root the file
+comes from, so an organized file can be found by its old place without the database.
 """
 
 from __future__ import annotations

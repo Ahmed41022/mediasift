@@ -1,56 +1,80 @@
-"""Undo a removal session: bring its files back, newest first, never overwriting.
+"""Undo a removal or organize session: newest first, never overwriting, never deleting.
 
-Undo is a session of its own, with one ``restore`` operation per file, linked to the removal
-by ``detail.undo_of`` and logged ahead like every other move. A restored removal becomes
-``undone``; what could not be restored stays ``done``, so running undo on the same session
-again continues with what is left.
+Undo is a session of its own, logged ahead like every other move and linked to what it undoes
+by ``detail.undo_of``. An undone operation becomes ``undone``; what could not be undone stays
+``done``, so running undo on the same session again continues with what is left.
+
+* A removal (``remove``): the file comes back from where its backend put it, with a
+  ``restore`` operation.
+* An organized file (``move``): it is moved back to where it was, also with a ``restore``.
+* A copy to another volume (``copy``): once its original is back from the quarantine (that
+  removal is newer, so it is undone first), the copy goes to the quarantine of its own root,
+  with a ``remove`` whose kept file is the original, hashed again. While the original is not
+  back, the copy stays.
+
+Whatever comes back:
 
 * The original place is taken: the file comes back beside it as ``name (restored N).ext``.
-* Its folder is gone: it is created again.
-* The stored file is gone or changed: reported (``needs_attention``), not restored, the rest
+* Its folder is gone: it is created again. Folders that organizing created may stay, empty.
+* The stored file is gone or changed: reported (``needs_attention``), not touched, the rest
   continues.
-* Undoing an undo is refused: run the removal again instead.
+* Undoing an undo is refused: run the removal or the organizing again instead.
 
-The index row of a restored file becomes ``present`` again, at its new place if it was
-renamed, unless the index has moved on (a rescan gave that row to another file meanwhile); then
-the next scan finds the restored file.
+The index row of a removed file becomes ``present`` again, at its new place if it was renamed,
+unless the index has moved on (a rescan gave that row to another file meanwhile); then the next
+scan finds the restored file. The row of an organized file goes back with it, keeping its id.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from mediasift.actions import fsops
+from mediasift.actions import fsops, manifest
 from mediasift.actions.backends import BACKENDS, RemovalBackend
-from mediasift.actions.backends.base import RestoredFile, RestoreRequest
+from mediasift.actions.backends.base import (
+    RemovalRequest,
+    RestoredFile,
+    RestoreRequest,
+    StoredFile,
+)
+from mediasift.actions.checks import VerifiedFile
+from mediasift.actions.move import place_index_row, return_moved
 from mediasift.actions.oplog import (
     CODE,
+    COPY_OP,
     MANIFEST,
+    PLANNED,
     RENAMED,
     ROOT_ID,
     SESSION,
     STORED,
+    TARGET_ROOT_ID,
     UNDO_OF,
     WHERE,
     OperationLog,
+    number_in,
     root_id_of,
     stored_file,
 )
 from mediasift.actions.plan import BackendFactory
 from mediasift.core.errors import (
     ActionError,
+    FileChanged,
     JobCancelled,
     LibraryError,
     MediaSiftError,
     SafetyError,
 )
 from mediasift.core.paths import display_path
-from mediasift.core.types import FileStatus, Root
+from mediasift.core.types import FileSignature, FileStatus, Root
 from mediasift.db.connection import Database
 from mediasift.db.files import FileMove, FilesRepo
 from mediasift.db.oplog import (
+    UNDOABLE_ACTIONS,
+    UNDOABLE_KINDS,
     NewOperation,
     OpAction,
     Operation,
@@ -67,14 +91,22 @@ from mediasift.jobs.context import JobContext
 log = logging.getLogger(__name__)
 
 STAGE = "restoring"
+QUARANTINE = "quarantine"
 
 # The stored file is not what was removed: a person has to look.
 _ATTENTION_CODES = {"stored_missing", "stored_changed"}
 
+# The original of a copy is not (yet) where it can stay instead of the copy.
+_ORIGINAL_CODES = {"missing": "original_missing"}
+
 
 @dataclass(frozen=True, slots=True)
 class UndoResult:
-    """What happened to one removed file."""
+    """What happened to one removed or organized file.
+
+    ``removal_id`` is the operation undone. For a copy to another volume, ``original`` is the
+    copy's place and ``restored`` the place in the quarantine it went to.
+    """
 
     removal_id: int
     file_id: int | None
@@ -120,7 +152,7 @@ def undo(
     *,
     backends: BackendFactory = BACKENDS.get,
 ) -> UndoReport:
-    """Restore the files of a removal session; the latest one with anything left by default.
+    """Undo a removal or organize session; the latest one with anything left by default.
 
     Raises ``SafetyError`` with code ``nothing_to_undo``, ``undo_of_undo`` or ``pending`` (a
     crash was not recovered yet), and ``LibraryError`` for a library opened for reading.
@@ -135,27 +167,28 @@ def undo(
             code="pending",
         )
     session = _session_to_undo(oplog.repo, session_id)
+    operations = oplog.repo.operations(session.id)
     todo = [
         op
-        for op in reversed(oplog.repo.operations(session.id))
-        if op.action is OpAction.REMOVE and op.state is OpState.DONE
+        for op in reversed(operations)
+        if op.action in UNDOABLE_ACTIONS and op.state is OpState.DONE
     ]
     if not todo:
         raise SafetyError(f"session {session.id} has nothing left to undo", code="nothing_to_undo")
-    return _Undo(db, oplog, session, job, backends).run(todo)
+    return _Undo(db, oplog, session, job, backends, operations).run(todo)
 
 
 def _session_to_undo(repo: OpLogRepo, session_id: int | None) -> OpSession:
     if session_id is None:
-        found = repo.latest_with_state(SessionKind.REMOVE, OpState.DONE, OpAction.REMOVE)
+        found = repo.latest_undoable()
         if found is None:
             raise SafetyError("there is nothing to undo", code="nothing_to_undo")
         return found
     session = repo.get_session(session_id)
-    if session.kind is not SessionKind.REMOVE:
+    if session.kind not in UNDOABLE_KINDS:
         raise SafetyError(
             f"session {session_id} is an undo, which cannot be undone; apply the decisions "
-            "again instead",
+            "or organize again instead",
             code="undo_of_undo",
         )
     return session
@@ -169,12 +202,14 @@ class _Undo:
         session: OpSession,
         job: JobContext,
         backends: BackendFactory,
+        operations: list[Operation],
     ) -> None:
         self._db = db
         self._log = oplog
         self._target = session
         self._job = job
         self._backends = backends
+        self._operations = operations
         self._roots = {root.id: root for root in RootsRepo(db).list()}
         self._results: list[UndoResult] = []
         self._session_id = oplog.repo.create_session(
@@ -219,13 +254,24 @@ class _Undo:
             return SessionState.PARTIAL
         return SessionState.FAILED
 
-    def _one(self, removal: Operation) -> None:
+    def _is_cancelled(self) -> bool:
+        return self._job.cancelled
+
+    def _one(self, op: Operation) -> None:
+        if op.action is OpAction.MOVE:
+            self._move_back(op)
+        elif op.action is OpAction.COPY:
+            self._take_back_copy(op)
+        else:
+            self._restore_removal(op)
+
+    # --- removals ---
+
+    def _restore_removal(self, removal: Operation) -> None:
         root = self._roots.get(root_id_of(removal) or 0)
         new = _restore_operation(removal, root)
         if root is None or removal.signature is None or new.dst is None:
-            message = f"the folder of {display_path(removal.src)} is no longer in the library"
-            self._log.log_settled(self._session_id, new, OpState.SKIPPED, message)
-            self._add(removal, None, OpState.SKIPPED, code="outside_root", message=message)
+            self._outside(removal, new)
             return
         try:
             backend = self._backends(removal.backend)
@@ -242,57 +288,207 @@ class _Undo:
             removal.full_hash,
             self._is_cancelled,
         )
-        self._restore(backend, removal, op, request, root)
+        self._restore(removal, op, lambda: backend.restore(request), root)
 
-    def _is_cancelled(self) -> bool:
-        return self._job.cancelled
+    # --- organized files ---
 
-    def _restore(
-        self,
-        backend: RemovalBackend,
-        removal: Operation,
-        op: Operation,
-        request: RestoreRequest,
-        root: Root,
+    def _move_back(self, move: Operation) -> None:
+        root = self._roots.get(root_id_of(move) or 0)
+        target = self._roots.get(number_in(move, TARGET_ROOT_ID) or 0)
+        new = _restore_operation(move, root)
+        if root is None or target is None or move.signature is None or move.dst is None:
+            self._outside(move, new)
+            return
+        op = self._log.log_pending(self._session_id, new, strict=False)
+        request = RestoreRequest(
+            StoredFile(move.dst),
+            move.src,
+            root,
+            move.signature,
+            move.full_hash,
+            self._is_cancelled,
+        )
+        self._restore(move, op, lambda: return_moved(request, target), root)
+
+    def _take_back_copy(self, copy: Operation) -> None:
+        """Send a copy to the quarantine of its root, keeping the original that came back."""
+        new = NewOperation(
+            action=OpAction.REMOVE,
+            backend=QUARANTINE,
+            src=copy.dst or copy.src,
+            signature=copy.signature,
+            full_hash=copy.full_hash,
+            detail={UNDO_OF: copy.id, ROOT_ID: number_in(copy, TARGET_ROOT_ID)},
+        )
+        try:
+            backend = self._backends(QUARANTINE)
+            request, manifest_path = self._copy_removal(copy, backend)
+        except SafetyError as exc:
+            state = OpState.NEEDS_ATTENTION if exc.code in _ATTENTION_CODES else OpState.SKIPPED
+            message = f"{exc}; the copy stays where it is"
+            new = replace(new, detail={**new.detail, CODE: exc.code})
+            self._log.log_settled(self._session_id, new, state, message)
+            self._add(copy, None, state, code=exc.code, message=message, original=new.src)
+            return
+        except ActionError as exc:
+            self._log.log_settled(self._session_id, new, OpState.FAILED, str(exc))
+            self._add(copy, None, OpState.FAILED, message=str(exc), original=new.src)
+            return
+        planned = request.planned
+        pending = NewOperation(
+            action=OpAction.REMOVE,
+            backend=backend.name,
+            src=planned.src,
+            dst=planned.dst,
+            signature=request.expected,
+            full_hash=copy.full_hash,
+            keeper_path=request.keeper.path,
+            detail={
+                **new.detail,
+                SESSION: planned.session,
+                PLANNED: dict(planned.detail),
+                MANIFEST: str(manifest_path),
+            },
+        )
+        op = self._log.log_pending(self._session_id, pending, strict=False)
+        self._remove_copy(copy, op, backend, request)
+
+    def _copy_removal(
+        self, copy: Operation, backend: RemovalBackend
+    ) -> tuple[RemovalRequest, Path]:
+        """Check the copy and the original right before the copy goes. Changes nothing."""
+        target = self._roots.get(number_in(copy, TARGET_ROOT_ID) or 0)
+        session = copy.detail.get(SESSION)
+        if target is None or copy.dst is None or copy.full_hash is None or copy.signature is None:
+            raise SafetyError(
+                f"the folder of {display_path(copy.dst or copy.src)} is no longer in the library",
+                code="outside_root",
+            )
+        if not isinstance(session, str):
+            raise ActionError(f"operation {copy.id} does not name its session folder")
+        current = _verify_copy(copy.dst, copy)
+        original = _verify_original(self._original_of(copy), copy, self._is_cancelled)
+        backend.check(copy.dst, target)
+        manifest_path = manifest.prepare(target, session)
+        planned = backend.plan_destination(copy.dst, target, session)
+        return RemovalRequest(planned, current, original), manifest_path
+
+    def _original_of(self, copy: Operation) -> Path:
+        """Where the original of a copy is now, if it is out of the quarantine."""
+        pair = next(
+            (
+                op
+                for op in self._operations
+                if op.action is OpAction.REMOVE and number_in(op, COPY_OP) == copy.id
+            ),
+            None,
+        )
+        if pair is None:
+            return copy.src
+        state = self._log.repo.get_operation(pair.id).state
+        if state in (OpState.FAILED, OpState.SKIPPED):
+            return copy.src
+        if state is OpState.UNDONE:
+            for restore in reversed(self._log.repo.undoing(pair.id)):
+                done = restore.action is OpAction.RESTORE and restore.state is OpState.DONE
+                if done and restore.dst is not None:
+                    return restore.dst
+        raise SafetyError(
+            f"the original of {display_path(copy.dst or copy.src)} is not back at "
+            f"{display_path(copy.src)}",
+            code="original_not_back",
+        )
+
+    def _remove_copy(
+        self, copy: Operation, op: Operation, backend: RemovalBackend, request: RemovalRequest
     ) -> None:
         try:
-            restored = backend.restore(request)
+            stored = backend.remove(request)
         except fsops.MisplacedFile as exc:
             self._log.settle(
                 op, OpState.NEEDS_ATTENTION, detail={WHERE: str(exc.path)}, error=str(exc)
             )
-            self._add(removal, op.id, OpState.NEEDS_ATTENTION, message=str(exc))
+            self._add(copy, op.id, OpState.NEEDS_ATTENTION, message=str(exc), original=op.src)
+            return
+        except SafetyError as exc:
+            self._log.settle(op, OpState.SKIPPED, detail={CODE: exc.code}, error=str(exc))
+            self._add(
+                copy, op.id, OpState.SKIPPED, code=exc.code, message=str(exc), original=op.src
+            )
+            return
+        except ActionError as exc:
+            self._log.settle(op, OpState.FAILED, error=str(exc))
+            self._add(copy, op.id, OpState.FAILED, message=str(exc), original=op.src)
+            return
+
+        def mark() -> None:
+            self._log.repo.finish_operation(copy.id, OpState.UNDONE)
+
+        self._log.settle(
+            op, OpState.DONE, dst=stored.dst, detail={STORED: dict(stored.detail)}, also=mark
+        )
+        self._log.note(self._log.repo.get_operation(copy.id), OpState.UNDONE)
+        self._add(
+            copy,
+            op.id,
+            OpState.DONE,
+            restored=stored.dst,
+            message=f"the copy went to {display_path(stored.dst)}",
+            original=op.src,
+        )
+
+    # --- shared ---
+
+    def _outside(self, undone: Operation, new: NewOperation) -> None:
+        message = f"the folder of {display_path(undone.src)} is no longer in the library"
+        self._log.log_settled(self._session_id, new, OpState.SKIPPED, message)
+        self._add(undone, None, OpState.SKIPPED, code="outside_root", message=message)
+
+    def _restore(
+        self,
+        undone: Operation,
+        op: Operation,
+        bring_back: Callable[[], RestoredFile],
+        root: Root,
+    ) -> None:
+        try:
+            restored = bring_back()
+        except fsops.MisplacedFile as exc:
+            self._log.settle(
+                op, OpState.NEEDS_ATTENTION, detail={WHERE: str(exc.path)}, error=str(exc)
+            )
+            self._add(undone, op.id, OpState.NEEDS_ATTENTION, message=str(exc))
         except SafetyError as exc:
             state = OpState.NEEDS_ATTENTION if exc.code in _ATTENTION_CODES else OpState.SKIPPED
             self._log.settle(op, state, detail={CODE: exc.code}, error=str(exc))
-            self._add(removal, op.id, state, code=exc.code, message=str(exc))
+            self._add(undone, op.id, state, code=exc.code, message=str(exc))
         except JobCancelled:
             self._log.settle(op, OpState.FAILED, error="cancelled before the file was restored")
             raise
         except ActionError as exc:
             self._log.settle(op, OpState.FAILED, error=str(exc))
-            self._add(removal, op.id, OpState.FAILED, message=str(exc))
+            self._add(undone, op.id, OpState.FAILED, message=str(exc))
         else:
-            self._restored(removal, op, restored, root)
+            self._restored(undone, op, restored, root)
 
     def _restored(
-        self, removal: Operation, op: Operation, restored: RestoredFile, root: Root
+        self, undone: Operation, op: Operation, restored: RestoredFile, root: Root
     ) -> None:
         def mark() -> None:
-            self._log.repo.finish_operation(removal.id, OpState.UNDONE)
-            restore_index_row(self._db, removal, restored.path, root)
+            self._log.repo.finish_operation(undone.id, OpState.UNDONE)
+            index_after_restore(self._db, undone, restored.path, root)
 
         self._log.settle(
             op, OpState.DONE, dst=restored.path, detail={RENAMED: restored.renamed}, also=mark
         )
-        self._log.note(self._log.repo.get_operation(removal.id), OpState.UNDONE)
+        self._log.note(self._log.repo.get_operation(undone.id), OpState.UNDONE)
         if restored.renamed:
-            log.info("%s came back as %s", display_path(removal.src), display_path(restored.path))
-        self._add(removal, op.id, OpState.DONE, restored=restored.path, renamed=restored.renamed)
+            log.info("%s came back as %s", display_path(undone.src), display_path(restored.path))
+        self._add(undone, op.id, OpState.DONE, restored=restored.path, renamed=restored.renamed)
 
     def _add(
         self,
-        removal: Operation,
+        undone: Operation,
         op_id: int | None,
         state: OpState,
         *,
@@ -300,12 +496,13 @@ class _Undo:
         renamed: bool = False,
         code: str | None = None,
         message: str = "",
+        original: Path | None = None,
     ) -> None:
         self._results.append(
             UndoResult(
-                removal.id,
-                removal.file_id,
-                removal.src,
+                undone.id,
+                undone.file_id,
+                original or undone.src,
                 state,
                 op_id,
                 restored,
@@ -316,27 +513,96 @@ class _Undo:
         )
 
 
-def _restore_operation(removal: Operation, root: Root | None) -> NewOperation:
+def _restore_operation(undone: Operation, root: Root | None) -> NewOperation:
     detail = {
-        UNDO_OF: removal.id,
+        UNDO_OF: undone.id,
         ROOT_ID: None if root is None else root.id,
-        SESSION: removal.detail.get(SESSION),
-        MANIFEST: removal.detail.get(MANIFEST),
-        STORED: removal.detail.get(STORED, {}),
+        SESSION: undone.detail.get(SESSION),
+        MANIFEST: undone.detail.get(MANIFEST),
+        STORED: undone.detail.get(STORED, {}),
     }
+    if TARGET_ROOT_ID in undone.detail:
+        detail[TARGET_ROOT_ID] = undone.detail[TARGET_ROOT_ID]
     return NewOperation(
         action=OpAction.RESTORE,
-        backend=removal.backend,
-        src=removal.dst or removal.src,
-        dst=removal.src,
-        file_id=removal.file_id,
-        signature=removal.signature,
-        full_hash=removal.full_hash,
+        backend=undone.backend,
+        src=undone.dst or undone.src,
+        dst=undone.src,
+        file_id=undone.file_id,
+        signature=undone.signature,
+        full_hash=undone.full_hash,
         detail=detail,
     )
 
 
+def _verify_copy(path: Path, copy: Operation) -> FileSignature:
+    """The copy's signature, if it still holds what was copied."""
+    try:
+        digest, current = fsops.hash_with_signature(path)
+    except FileChanged as exc:
+        raise SafetyError(str(exc), code="stored_changed") from exc
+    except SafetyError as exc:
+        code = "stored_missing" if exc.code == "missing" else "stored_changed"
+        raise SafetyError(str(exc), code=code) from exc
+    except ActionError as exc:
+        raise SafetyError(str(exc), code="stored_changed") from exc
+    expected = copy.signature
+    if expected is None or current.size != expected.size or digest != copy.full_hash:
+        raise SafetyError(
+            f"{display_path(path)} has changed since it was copied", code="stored_changed"
+        )
+    return current
+
+
+def _verify_original(path: Path, copy: Operation, cancel: Callable[[], bool]) -> VerifiedFile:
+    """The original stays instead of the copy, so its content is checked now."""
+    try:
+        digest, current = fsops.hash_with_signature(path, cancel)
+    except FileChanged as exc:
+        raise SafetyError(str(exc), code="original_changed") from exc
+    except SafetyError as exc:
+        code = _ORIGINAL_CODES.get(exc.code, "original_changed")
+        raise SafetyError(f"the original: {exc}", code=code) from exc
+    except ActionError as exc:
+        raise SafetyError(f"the original: {exc}", code="original_changed") from exc
+    if digest != copy.full_hash:
+        raise SafetyError(
+            f"the original, {display_path(path)}, is not the content that was copied",
+            code="original_changed",
+        )
+    return VerifiedFile(path, current, digest)
+
+
 # --- shared with recovery -----------------------------------------------------------
+
+
+def index_after_restore(db: Database, undone: Operation, restored: Path, root: Root) -> None:
+    """Bring the index row of a file that came back up to date.
+
+    An organized file's row goes back with it, if it is still where organizing put it; a
+    removed file's row becomes present again (``restore_index_row``).
+    """
+    if undone.action is OpAction.MOVE:
+        _return_row(db, undone.file_id, undone.dst, restored)
+        return
+    copy_id = number_in(undone, COPY_OP)
+    if copy_id is not None:
+        _return_row(db, undone.file_id, OpLogRepo(db).get_operation(copy_id).dst, restored)
+        return
+    restore_index_row(db, undone, restored, root)
+
+
+def _return_row(db: Database, file_id: int | None, organized: Path | None, restored: Path) -> None:
+    if file_id is None or organized is None:
+        return
+    record = FilesRepo(db).get_many([file_id]).get(file_id)
+    if record is None or record.status is not FileStatus.PRESENT or record.path != organized:
+        return
+    try:
+        current = fsops.regular_signature(restored)
+    except (SafetyError, ActionError):
+        return
+    place_index_row(db, file_id, restored, current)
 
 
 def restore_index_row(db: Database, removal: Operation, restored: Path, root: Root) -> None:
@@ -372,10 +638,10 @@ def restore_index_row(db: Database, removal: Operation, restored: Path, root: Ro
 
 
 def refresh_removal_session(repo: OpLogRepo, session_id: int) -> None:
-    """Mark a removal session ``undone`` or ``partially_undone`` from its operations."""
-    removals = [op for op in repo.operations(session_id) if op.action is OpAction.REMOVE]
-    undone = any(op.state is OpState.UNDONE for op in removals)
-    left = any(op.state is OpState.DONE for op in removals)
+    """Mark a removal or organize session ``undone`` or ``partially_undone``."""
+    undoable = [op for op in repo.operations(session_id) if op.action in UNDOABLE_ACTIONS]
+    undone = any(op.state is OpState.UNDONE for op in undoable)
+    left = any(op.state is OpState.DONE for op in undoable)
     if not undone:
         return
     state = SessionState.PARTIALLY_UNDONE if left else SessionState.UNDONE
