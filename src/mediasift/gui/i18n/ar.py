@@ -131,6 +131,7 @@ CATALOG: dict[str, str] = {
     # --- the compare view ---
     "Choose a group to compare its files.": "اختر مجموعة لمقارنة ملفاتها.",
     "{count} files, {size} each": "عدد الملفات: {count}، حجم كل منها: {size}",
+    "{count} files, {size} in all": "عدد الملفات: {count}، الحجم الكلي: {size}",
     "This picture cannot be shown: {reason}": "لا يمكن عرض هذه الصورة: {reason}",
     "Read the details of the files": "قراءة تفاصيل الملفات",
     "The details cannot be read: {reason}": "تعذّرت قراءة التفاصيل: {reason}",

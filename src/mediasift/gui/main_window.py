@@ -132,6 +132,7 @@ class MainWindow(QMainWindow):
 
         self.nav = QListWidget()
         self.nav.setObjectName("navigation")
+        self.nav.setMinimumWidth(160)  # wide enough for every page name, whatever the font
         self.nav.setMaximumWidth(220)
         self.stack = QStackedWidget()
         self._keys: list[str] = []

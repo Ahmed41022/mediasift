@@ -159,11 +159,12 @@ class Tally:
 def tally_of(group: GroupInfo) -> Tally:
     """Decided (some file kept or removed), files to remove, space they would free.
 
-    Another name of a hard link frees nothing, so it adds no space.
+    Each removed file counts at its own size (similar pictures differ in size). Another
+    name of a hard link frees nothing, so it adds no space.
     """
     removed = [m for m in group.members if m.decision == REMOVE]
     decided = any(m.decision in (KEEP, REMOVE) for m in group.members)
-    freed = sum(group.size for m in removed if m.hardlink_of is None)
+    freed = sum(m.size for m in removed if m.hardlink_of is None)
     return Tally(int(decided), len(removed), freed)
 
 

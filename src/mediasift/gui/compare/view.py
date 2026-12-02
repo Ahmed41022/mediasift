@@ -31,7 +31,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mediasift.api import FileDetails, GroupInfo, JobContext, Library, MediaSiftError, MemberInfo
+from mediasift.api import (
+    EXACT,
+    FileDetails,
+    GroupInfo,
+    JobContext,
+    Library,
+    MediaSiftError,
+    MemberInfo,
+)
 from mediasift.gui.common import describe_error, human_size
 from mediasift.gui.compare.details import (
     DetailsTable,
@@ -66,6 +74,19 @@ def read_details(file_ids: Sequence[int]) -> Callable[[Library, JobContext], Det
         return tuple(found)
 
     return work
+
+
+def group_heading(group: GroupInfo) -> str:
+    """How many files, and their size: one size for identical copies, the total otherwise."""
+    if group.kind == EXACT:
+        return tr(
+            "{count} files, {size} each", count=len(group.members), size=human_size(group.size)
+        )
+    return tr(
+        "{count} files, {size} in all",
+        count=len(group.members),
+        size=human_size(sum(m.size for m in group.members)),
+    )
 
 
 class CompareView(QWidget):
@@ -162,13 +183,7 @@ class CompareView(QWidget):
             self.table.show_rows([], [])
             self._set_enabled(False)
             return
-        self.text.setText(
-            tr(
-                "{count} files, {size} each",
-                count=len(group.members),
-                size=human_size(group.size),
-            )
-        )
+        self.text.setText(group_heading(group))
         for index, member in enumerate(group.members):
             self._add_pane(index, member)
         self._set_enabled(True)

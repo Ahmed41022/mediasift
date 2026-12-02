@@ -91,3 +91,19 @@ def test_a_late_picture_and_a_resize_keep_the_wanted_centre(qtbot: QtBot) -> Non
     rect = view.picture_rect()
     centre = QPointF(100, 100) - rect.topLeft()
     assert (centre.x() / rect.width(), centre.y() / rect.height()) == pytest.approx((0.3, 0.6))
+
+
+def test_the_heading_gives_one_size_only_for_identical_copies() -> None:
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from mediasift.api import EXACT, SIMILAR, GroupInfo, MemberInfo
+    from mediasift.gui.compare.view import group_heading
+
+    def member(file_id: int, size: int) -> MemberInfo:
+        return MemberInfo(file_id, Path(f"{file_id}.jpg"), size, datetime.now(UTC), "image", 1)
+
+    exact = GroupInfo(1, EXACT, 1024, 1024, (member(1, 1024), member(2, 1024)))
+    assert group_heading(exact) == "2 files, 1.0 KiB each"
+    similar = GroupInfo(2, SIMILAR, 1024, 512, (member(1, 1024), member(2, 2048)))
+    assert group_heading(similar) == "2 files, 3.0 KiB in all"
