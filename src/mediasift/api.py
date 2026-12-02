@@ -16,6 +16,7 @@ from types import TracebackType
 from typing import Self
 
 from mediasift.actions.executor import ExecutionReport, execute
+from mediasift.actions.move import MoveItem, MoveReport, move_files
 from mediasift.actions.plan import ActionPlan, build_plan
 from mediasift.actions.recovery import recover
 from mediasift.actions.undo import UndoReport
@@ -41,6 +42,7 @@ from mediasift.core.types import (
     FileStatus,
     MatchGroup,
     MatchKind,
+    MediaType,
     Root,
 )
 from mediasift.db.connection import Database
@@ -57,6 +59,9 @@ from mediasift.match.bursts import BurstMatcher
 from mediasift.match.decisions import suggest_keepers
 from mediasift.match.exact import ExactMatcher, ExactResult
 from mediasift.match.similar import SimilarImageMatcher
+from mediasift.organize.dates import DateConflict
+from mediasift.organize.plan import OrganizePlan, organize_plan
+from mediasift.organize.templates import DEFAULT_TEMPLATE
 from mediasift.readers.registry import reader_for
 from mediasift.report import ReportGroup, ReportMember, human_size, write_csv, write_html
 from mediasift.scan.scanner import Scanner, ScanResult
@@ -398,6 +403,81 @@ class RecoveryInfo:
 
     settled: int
     needs_attention: tuple[str, ...]
+
+
+# --- phase 5: organizing ----------------------------------------------------------------
+
+ORGANIZE_TEMPLATE = DEFAULT_TEMPLATE
+MEDIA_TYPES = tuple(media.value for media in MediaType)
+
+
+@dataclass(frozen=True, slots=True)
+class OrganizeFile:
+    """Where one file would go, and why it gets that name.
+
+    ``date`` is naive local time from ``date_source`` (exif, container, filename, modified);
+    ``date_conflict`` says when the file name tells another date. ``changes`` are the name
+    changes the template's safety rules made, one line each. ``in_place`` files do not move;
+    ``note`` says why when that is not obvious.
+    """
+
+    file_id: int
+    path: Path
+    destination: Path
+    in_place: bool
+    date: datetime
+    date_source: str
+    date_only: bool = False
+    date_conflict: str | None = None
+    changes: tuple[str, ...] = ()
+    note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class OrganizeRefusal:
+    """Something organizing will not move, and why. ``code`` is short and stable."""
+
+    path: Path
+    code: str
+    message: str
+    file_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OrganizePlanInfo:
+    """What organizing would do. Nothing has changed on disk."""
+
+    target: Path
+    template: str
+    files: tuple[OrganizeFile, ...]
+    refused: tuple[OrganizeRefusal, ...]
+
+    @property
+    def moves(self) -> tuple[OrganizeFile, ...]:
+        """The files that would change place."""
+        return tuple(file for file in self.files if not file.in_place)
+
+    @property
+    def in_place(self) -> tuple[OrganizeFile, ...]:
+        return tuple(file for file in self.files if file.in_place)
+
+
+@dataclass(frozen=True, slots=True)
+class OrganizeInfo:
+    """The outcome of organizing. Every moved file can be brought back with ``undo``.
+
+    In ``results``, ``stored`` is where a file went. ``copied`` files went to another
+    volume: a verified copy, with the original in its root's quarantine.
+    """
+
+    session_id: int | None
+    state: str
+    results: tuple[ActionResult, ...]
+    copied: int
+    problems: tuple[str, ...]
+
+    def count(self, state: str) -> int:
+        return sum(1 for result in self.results if result.state == state)
 
 
 # --- phase 4: what the window needs ---------------------------------------------------
@@ -758,15 +838,79 @@ class Library:
         return _plan_info(plan), _apply_info(report)
 
     def undo(self, session_id: int | None = None, job: JobContext | None = None) -> UndoInfo:
-        """Bring back the files of a removal session, the latest one by default.
+        """Undo a removal or organize session, the latest one by default.
 
-        Never overwrites: a file whose place is taken comes back beside it.
+        Removed files come back; organized files go back where they were, and a copy made on
+        another volume goes to that root's quarantine once its original is back. Never
+        overwrites: a file whose place is taken comes back beside it.
         """
         self._need_write()
         return _undo_info(undo_session(self._db, session_id, job or JobContext()))
 
+    # --- organizing ---
+
+    def organize_plan(
+        self,
+        target: str | Path,
+        template: str = ORGANIZE_TEMPLATE,
+        roots: Iterable[int] | None = None,
+        media_types: Iterable[str] | None = None,
+        job: JobContext | None = None,
+    ) -> OrganizePlanInfo:
+        """Where the files of ``roots`` (every enabled one by default) would go: a dry run.
+
+        ``target`` must be inside an enabled root that is not read-only; ``template`` is a
+        name template such as ``{year}/{month:02}/{name}{ext}``. Nothing changes on disk.
+        Raises ``SafetyError`` for a target that cannot be used and ``ConfigError`` for a
+        bad template or media type.
+        """
+        return _organize_plan_info(self._organize_plan(target, template, roots, media_types, job))
+
+    def organize(
+        self,
+        target: str | Path,
+        template: str = ORGANIZE_TEMPLATE,
+        roots: Iterable[int] | None = None,
+        media_types: Iterable[str] | None = None,
+        job: JobContext | None = None,
+    ) -> tuple[OrganizePlanInfo, OrganizeInfo]:
+        """Move the files to the places ``organize_plan`` shows.
+
+        Every file is checked again right before it moves; one that changed since the scan
+        is left alone. Nothing is overwritten or deleted, everything is logged first and can
+        be undone with ``undo``.
+        """
+        self._need_write()
+        job = job or JobContext()
+        plan = self._organize_plan(target, template, roots, media_types, job)
+        items = [
+            MoveItem(planned.file, planned.destination, plan.target_root.id)
+            for planned in plan.moves
+        ]
+        summary = {"target": str(plan.target), "template": plan.template}
+        report = move_files(self._db, items, job, summary=summary)
+        return _organize_plan_info(plan), _organize_info(report)
+
+    def _organize_plan(
+        self,
+        target: str | Path,
+        template: str,
+        roots: Iterable[int] | None,
+        media_types: Iterable[str] | None,
+        job: JobContext | None,
+    ) -> OrganizePlan:
+        types = None if media_types is None else {_media_type(name) for name in media_types}
+        return organize_plan(
+            self._db,
+            target,
+            template,
+            root_ids=None if roots is None else list(roots),
+            media_types=types,
+            job=job,
+        )
+
     def history(self, limit: int = 20) -> tuple[SessionInfo, ...]:
-        """Removal and undo sessions, newest first."""
+        """Removal, organize and undo sessions, newest first."""
         sessions = OpLogRepo(self._db).list_sessions(limit=limit)
         return tuple(_session_info(session) for session in sessions)
 
@@ -1062,6 +1206,57 @@ def _kind(kind: str) -> MatchKind:
     if kind not in KINDS:
         raise ConfigError(f"a kind of group is one of {', '.join(KINDS)}, not {kind!r}")
     return MatchKind(kind)
+
+
+def _media_type(name: str) -> MediaType:
+    if name not in MEDIA_TYPES:
+        raise ConfigError(f"a media type is one of {', '.join(MEDIA_TYPES)}, not {name!r}")
+    return MediaType(name)
+
+
+def _organize_plan_info(plan: OrganizePlan) -> OrganizePlanInfo:
+    files = tuple(
+        OrganizeFile(
+            file_id=planned.file.id,
+            path=planned.file.path,
+            destination=planned.destination,
+            in_place=planned.in_place,
+            date=planned.date.local,
+            date_source=planned.date.source.value,
+            date_only=planned.date.date_only,
+            date_conflict=_conflict_text(planned.date.conflict),
+            changes=tuple(change.describe() for change in planned.changes),
+            note=planned.note,
+        )
+        for planned in plan.files
+    )
+    refused = tuple(OrganizeRefusal(r.path, r.code, r.message, r.file_id) for r in plan.refused)
+    return OrganizePlanInfo(plan.target, plan.template, files, refused)
+
+
+def _conflict_text(conflict: DateConflict | None) -> str | None:
+    if conflict is None:
+        return None
+    when = conflict.name_date
+    shown = when.date().isoformat() if conflict.date_only else when.isoformat(sep=" ")
+    return f"the file name says {shown} ({conflict.pattern})"
+
+
+def _organize_info(report: MoveReport) -> OrganizeInfo:
+    results = tuple(
+        ActionResult(
+            r.file_id,
+            r.source,
+            r.state.value,
+            r.code,
+            r.message,
+            r.destination if r.state is OpState.DONE else r.where,
+        )
+        for r in report.results
+    )
+    copied = len(report.copied)
+    state = report.state.value
+    return OrganizeInfo(report.session_id, state, results, copied, report.problems)
 
 
 def _plan_info(plan: ActionPlan) -> PlanInfo:
