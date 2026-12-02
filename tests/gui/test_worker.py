@@ -158,3 +158,27 @@ def test_results_after_close_or_for_deleted_widgets_are_dropped(
     assert made.close()
     qtbot.wait(100)
     assert got == [1]
+
+
+def test_results_for_deleted_widgets_are_dropped_through_partial(
+    qtbot: QtBot, worker: LibraryWorker
+) -> None:
+    """Pages pass ``partial(self.method, generation)``: it must be checked like the method."""
+    from functools import partial
+
+    import shiboken6
+    from PySide6.QtWidgets import QLabel
+
+    class Page(QLabel):
+        def answer(self, generation: int, result: object) -> None:
+            self.setText(f"{generation}: {result}")
+
+    gate = threading.Event()
+    page = Page()
+    got: list[object] = []
+    worker.submit("hold", lambda _l, _j: gate.wait(WAIT_MS / 1000), quiet=True)
+    worker.submit("late", lambda _l, _j: "late", on_done=partial(page.answer, 1), quiet=True)
+    worker.submit("after", lambda _l, _j: 1, on_done=got.append, quiet=True)
+    shiboken6.delete(page)
+    gate.set()
+    qtbot.waitUntil(lambda: bool(got), timeout=WAIT_MS)  # no error from the deleted page

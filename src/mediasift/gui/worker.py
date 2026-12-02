@@ -13,6 +13,7 @@ import queue
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -220,6 +221,12 @@ class LibraryWorker(QObject):
 
 
 def _alive(callback: Callable[..., Any]) -> bool:
-    """False when ``callback`` is a method of a widget Qt has already deleted."""
+    """False when ``callback`` is a method of a widget Qt has already deleted.
+
+    ``functools.partial`` is unwrapped (pages use it to carry a request's generation), so a
+    late answer never reaches a deleted page through it.
+    """
+    while isinstance(callback, partial):
+        callback = callback.func
     owner = getattr(callback, "__self__", None)
     return not isinstance(owner, QObject) or bool(shiboken6.isValid(owner))
