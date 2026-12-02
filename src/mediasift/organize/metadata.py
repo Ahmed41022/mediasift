@@ -10,7 +10,7 @@ metadata, valid while the file keeps its size and time; files never change.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 
 from mediasift.core.errors import MediaSiftError, ReaderError
 from mediasift.core.plugins import Reader
@@ -28,24 +28,34 @@ BATCH = 200
 
 
 def ensure_metadata(
-    db: Database, job: JobContext, readers: Iterable[Reader], *, workers: int = 0
+    db: Database,
+    job: JobContext,
+    readers: Iterable[Reader],
+    *,
+    workers: int = 0,
+    only: Collection[int] | None = None,
 ) -> int:
     """Read and store the metadata of present files that lack it. Returns how many were stored.
 
     A file that cannot be read, or that changed while it was read, is skipped and tried again
     next time; it is then dated by its name or its modified time. Readers whose optional
-    library is missing are skipped. Cancelling keeps what was stored.
+    library is missing are skipped. ``only`` limits the pass to those file ids. Cancelling
+    keeps what was stored.
     """
     repo = MetadataRepo(db)
     usable = [reader for reader in readers if reader.available()]
-    total = sum(1 for reader in usable for _ in _lacking(repo, reader))
+
+    def lacking(reader: Reader) -> Iterator[FileRecord]:
+        for record in _lacking(repo, reader):
+            if only is None or record.id in only:
+                yield record
+
+    total = sum(1 for reader in usable for _ in lacking(reader))
     stored = 0
     with job.stage(STAGE_METADATA, total) as stage:
         for reader in usable:
             batch: list[MetadataValue] = []
-            outcomes = run_bounded(
-                _lacking(repo, reader), _reader_of(reader), job=job, workers=workers
-            )
+            outcomes = run_bounded(lacking(reader), _reader_of(reader), job=job, workers=workers)
             for outcome in outcomes:
                 stage.advance(1, errors=0 if outcome.ok else 1)
                 if outcome.ok and outcome.value is not None:

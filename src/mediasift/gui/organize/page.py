@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
-from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -30,12 +29,12 @@ from PySide6.QtWidgets import (
 
 from mediasift.api import (
     ORGANIZE_TEMPLATE,
-    ConfigError,
     JobContext,
     Library,
     OrganizeInfo,
     OrganizePlanInfo,
 )
+from mediasift.api import check_template as api_check_template
 from mediasift.gui.common import describe_error
 from mediasift.gui.i18n import tr
 from mediasift.gui.organize.model import COLUMNS, PlanModel
@@ -73,20 +72,12 @@ def ask_to_confirm(parent: QWidget, text: str) -> bool:
     return answer == QMessageBox.StandardButton.Yes
 
 
-def check_template(library: Library, _job: JobContext, template: str) -> str | None:
+def check_template(_library: Library, _job: JobContext, template: str) -> str | None:
     """The parser's message when ``template`` cannot be used, None when it can.
 
-    The library parses the template before it looks at anything else, so planning for no
-    folders at all (``roots=[]``) answers the question and does nothing more. A target that
-    is not usable is not the template's fault and says nothing about it.
+    Parsing only: nothing in the library or on disk is read, so it can run on every edit.
     """
-    try:
-        library.organize_plan(Path(), template, roots=[])
-    except ConfigError as error:
-        return str(error)
-    except Exception:  # noqa: BLE001 - the target and the library are not what is asked here
-        return None
-    return None
+    return api_check_template(template)
 
 
 class OrganizePage(QWidget):

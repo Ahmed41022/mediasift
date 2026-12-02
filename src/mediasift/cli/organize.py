@@ -25,8 +25,6 @@ from mediasift.api import (
     OrganizeInfo,
     OrganizePlanInfo,
     OrganizeRefusal,
-    RootInfo,
-    SafetyError,
 )
 from mediasift.cli.actions import print_problems, result_json
 from mediasift.cli.common import Leaf, emit_json, env_of, finish, iso, open_library, out, say, show
@@ -202,52 +200,23 @@ def organize(
 # --- dates ----------------------------------------------------------------------------
 
 
-def _key(path: Path) -> str:
-    return os.path.normcase(str(path.absolute()))
-
-
-def _dated_files(library: Library, root_id: int, root_path: Path) -> dict[str, OrganizeFile]:
-    """Every file of a folder with the date organizing would use, by normalized path."""
-    plan = library.organize_plan(root_path, ORGANIZE_TEMPLATE, [root_id])
-    return {_key(file.path): file for file in plan.files}
-
-
-def _root_of(library: Library, path: Path) -> RootInfo | None:
-    """The folder of the library that holds ``path`` (the innermost, when they nest)."""
-    where = Path(_key(path))
-    holding = [r for r in library.list_roots() if where.is_relative_to(_key(r.path))]
-    return max(holding, key=lambda r: len(Path(_key(r.path)).parts), default=None)
-
-
 def date_answers(library: Library, files: Iterable[Path]) -> list[dict[str, Any]]:
     """For each file the date organizing would use, or why it has none."""
-    cache: dict[int, dict[str, OrganizeFile] | str] = {}
     answers: list[dict[str, Any]] = []
-    for path in files:
-        root = _root_of(library, path)
-        if root is None:
-            answers.append({"path": show(path), "error": "not inside a folder of the library"})
+    for found in library.file_dates(files):
+        if found.date is None or found.date_source is None:
+            answers.append({"path": show(found.path), "error": found.problem or "no date"})
             continue
-        if root.id not in cache:
-            try:
-                cache[root.id] = _dated_files(library, root.id, root.path)
-            except SafetyError as exc:
-                cache[root.id] = str(exc)
-        known = cache[root.id]
-        if isinstance(known, str):
-            answers.append({"path": show(path), "error": known})
-        elif (file := known.get(_key(path))) is None:
-            answers.append({"path": show(path), "error": "not scanned yet, or not a media file"})
-        else:
-            answers.append(
-                {
-                    "path": show(path),
-                    "date": date_text(file),
-                    "date_only": file.date_only,
-                    "date_source": file.date_source,
-                    "date_conflict": file.date_conflict,
-                }
-            )
+        day = found.date.date().isoformat()
+        answers.append(
+            {
+                "path": show(found.path),
+                "date": day if found.date_only else iso(found.date).replace("T", " "),
+                "date_only": found.date_only,
+                "date_source": found.date_source,
+                "date_conflict": found.date_conflict,
+            }
+        )
     return answers
 
 
