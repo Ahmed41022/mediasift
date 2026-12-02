@@ -62,3 +62,31 @@ def test_errors_are_reported_and_remembered(qtbot: QtBot, tmp_path: Path) -> Non
         loader.request(broken, 64)
     loader.forget()
     assert loader.error(broken, 64) is None
+
+
+def test_a_loader_deleted_while_decoding_is_safe(qtbot: QtBot, tmp_path: Path) -> None:
+    """A page (and its loader) can go while its pictures are decoded: nothing may crash."""
+    import gc
+
+    import shiboken6
+
+    paths = [save_jpeg(scene(i, (800, 600)), tmp_path / f"{i}.jpg") for i in range(12)]
+    survivor = ImageLoader()
+    got: list[object] = []
+    survivor.loaded.connect(lambda key, _image: got.append(key))
+    for _ in range(3):
+        doomed = ImageLoader()
+        doomed.loaded.connect(lambda *_: got.append("from a deleted loader"))
+        for path in paths:
+            doomed.request(path, 400)
+        shiboken6.delete(doomed)
+        del doomed
+        gc.collect()
+    with qtbot.waitSignal(survivor.loaded, timeout=WAIT_MS):
+        survivor.request(paths[0], 64)
+    survivor.wait()
+    qtbot.wait(100)
+    assert got == [ImageLoader.key(paths[0], 64)]
+    from mediasift.gui import images
+
+    qtbot.waitUntil(lambda: not images._running, timeout=WAIT_MS)  # every task let go of
