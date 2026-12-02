@@ -182,3 +182,34 @@ def test_results_for_deleted_widgets_are_dropped_through_partial(
     shiboken6.delete(page)
     gate.set()
     qtbot.waitUntil(lambda: bool(got), timeout=WAIT_MS)  # no error from the deleted page
+
+
+def test_an_answer_to_a_half_deleted_page_is_dropped(qtbot: QtBot, worker: LibraryWorker) -> None:
+    """A page whose child Qt already deleted: the answer is dropped, other errors are not."""
+    import shiboken6
+    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+
+    class Page(QWidget):
+        def __init__(self) -> None:
+            super().__init__()
+            self.label = QLabel(self)
+            QVBoxLayout(self).addWidget(self.label)
+
+        def answer(self, result: object) -> None:
+            self.label.setText(str(result))
+
+    page = Page()
+    qtbot.addWidget(page)
+    shiboken6.delete(page.label)  # the page lives on, its child is gone
+    got: list[object] = []
+    worker.submit("late", lambda _l, _j: "late", on_done=page.answer, quiet=True)
+    worker.submit("after", lambda _l, _j: 1, on_done=got.append, quiet=True)
+    qtbot.waitUntil(lambda: bool(got), timeout=WAIT_MS)  # no error reached the event loop
+
+    def broken(_result: object) -> None:
+        raise RuntimeError("a real bug")
+
+    with qtbot.captureExceptions() as caught:
+        worker.submit("bug", lambda _l, _j: 1, on_done=broken, quiet=True)
+        qtbot.waitUntil(lambda: bool(caught), timeout=WAIT_MS)
+    assert "a real bug" in str(caught[0][1])

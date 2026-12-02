@@ -205,10 +205,10 @@ class LibraryWorker(QObject):
                 pass
             elif failure is None:
                 if task.on_done is not None and _alive(task.on_done):
-                    task.on_done(result)
+                    _answer(task.label, task.on_done, result)
             elif task.on_error is not None:
                 if _alive(task.on_error):
-                    task.on_error(failure)
+                    _answer(task.label, task.on_error, failure)
             elif not isinstance(failure, JobCancelled):
                 self.failed.emit(task.label, failure)
         finally:
@@ -218,6 +218,21 @@ class LibraryWorker(QObject):
                     self.changed.emit()
             if was_busy and not self.busy:
                 self.busy_changed.emit(False)
+
+
+def _answer(label: str, callback: Callable[[Any], None], value: object) -> None:
+    """Hand an answer to the page that asked; drop it when Qt has deleted part of that page.
+
+    ``_alive`` cannot see a page Qt is half way through deleting: its own object is still
+    valid while a child is gone. Such an answer has nowhere to go. Only shiboken's "already
+    deleted" error is dropped; anything else is a real bug and goes on.
+    """
+    try:
+        callback(value)
+    except RuntimeError as exc:
+        if "already deleted" not in str(exc):
+            raise
+        log.debug("dropped the answer to %r: its page is gone (%s)", label, exc)
 
 
 def _alive(callback: Callable[..., Any]) -> bool:
