@@ -34,12 +34,20 @@ def describe_error(error: BaseException) -> str:
 
 
 def when(value: str | datetime | None) -> str:
-    """A stored time stamp as people read it, or a dash."""
+    """A time stamp as people read it, in local time, or a dash.
+
+    The library stores its own times in UTC with the offset, so they are turned into this
+    computer's local time. A time without an offset (a camera's clock) is shown as written.
+    """
     if value is None:
         return "—"
-    if isinstance(value, datetime):
-        return value.strftime("%Y-%m-%d %H:%M")
-    try:
-        return datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M")
-    except ValueError:
-        return value
+    moment = value
+    if isinstance(value, str):
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    assert isinstance(moment, datetime)
+    if moment.tzinfo is not None:
+        moment = moment.astimezone()
+    return moment.strftime("%Y-%m-%d %H:%M")
