@@ -60,9 +60,10 @@ from mediasift.match.decisions import suggest_keepers
 from mediasift.match.exact import ExactMatcher, ExactResult
 from mediasift.match.similar import SimilarImageMatcher
 from mediasift.organize.dates import DateConflict
+from mediasift.organize.metadata import ensure_metadata
 from mediasift.organize.plan import OrganizePlan, organize_plan
 from mediasift.organize.templates import DEFAULT_TEMPLATE
-from mediasift.readers.registry import reader_for
+from mediasift.readers.registry import default_readers, reader_for
 from mediasift.report import ReportGroup, ReportMember, human_size, write_csv, write_html
 from mediasift.scan.scanner import Scanner, ScanResult
 
@@ -900,6 +901,11 @@ class Library:
         job: JobContext | None,
     ) -> OrganizePlan:
         types = None if media_types is None else {_media_type(name) for name in media_types}
+        job = job or JobContext()
+        if self._db.writable:
+            # Dates come from EXIF first: read what was never read, or the plan would date
+            # pictures by their names and modified times without saying why.
+            ensure_metadata(self._db, job, default_readers(), workers=self.settings.jobs.workers)
         return organize_plan(
             self._db,
             target,
