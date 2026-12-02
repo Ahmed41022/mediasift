@@ -33,6 +33,7 @@ PLANNED_TABLES = {
     "decisions",
     "op_sessions",
     "operations",
+    "date_shifts",
 }
 
 
