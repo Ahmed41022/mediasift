@@ -50,7 +50,10 @@ from PySide6.QtWidgets import (
 )
 
 from mediasift.api import (
+    ATTENTION,
     DONE,
+    FAILED,
+    SKIPPED,
     ApplyInfo,
     GroupInfo,
     JobContext,
@@ -237,6 +240,17 @@ def confirmation_text(plan: PlanInfo) -> str:
     )
 
 
+def result_state_title(state: str) -> str:
+    """What happened to one file of an apply, in words."""
+    titles = {
+        DONE: tr("moved"),
+        SKIPPED: tr("left alone"),
+        FAILED: tr("failed"),
+        ATTENTION: tr("needs your attention"),
+    }
+    return titles.get(state, state)
+
+
 def describe_apply(info: ApplyInfo) -> str:
     """What moved, what was left alone and why, and how to bring it back."""
     moved = info.count(DONE)
@@ -247,13 +261,13 @@ def describe_apply(info: ApplyInfo) -> str:
     if others:
         lines.append(tr("{count} files were left where they are:", count=len(others)))
         for result in others:
-            reason = result.message or result.code or result.state
+            state = result_state_title(result.state)
             lines.append(
                 tr(
                     "- {path}: {state}, {reason}",
                     path=result.path,
-                    state=result.state,
-                    reason=reason,
+                    state=state,
+                    reason=result.message or result.code or state,
                 )
             )
     lines.extend(info.problems)

@@ -37,7 +37,7 @@ from mediasift.api import (
     UndoInfo,
 )
 from mediasift.gui.common import describe_error, human_size, when
-from mediasift.gui.i18n import tr
+from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.worker import LibraryWorker
 
 Confirmer = Callable[[QWidget, str], bool]
@@ -214,7 +214,9 @@ def describe_undo(info: UndoInfo) -> str:
     problems = [r for r in info.results if r.state != DONE and r.message]
     if problems or info.problems:
         lines.append(tr("Problems:"))
-        lines.extend(f"  {r.path}: {r.message}" for r in problems)
+        lines.extend(
+            "  " + tr("{subject}: {detail}", subject=r.path, detail=r.message) for r in problems
+        )
         lines.extend(f"  {problem}" for problem in info.problems if problem)
     else:
         lines.append(tr("No problems."))
@@ -334,7 +336,8 @@ class HistoryPage(QWidget):
             str(problem_count(session)),
         )
         for column, value in enumerate(values):
-            self.table.setItem(row, column, QTableWidgetItem(value))
+            # Numbers, times and sizes stand alone in a cell: kept whole right to left.
+            self.table.setItem(row, column, QTableWidgetItem(isolate_in_rtl(value)))
 
     def _show_content(self, has_sessions: bool) -> None:
         self.empty_label.setVisible(not has_sessions)

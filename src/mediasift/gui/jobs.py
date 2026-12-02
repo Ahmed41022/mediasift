@@ -10,6 +10,31 @@ from mediasift.gui.i18n import tr
 from mediasift.gui.worker import LibraryWorker
 
 
+def stage_title(stage: str) -> str:
+    """The name people read for a stage of a job.
+
+    The library names its stages in plain English words for the logs ("full hashes"); the
+    window says what happens, in the language in use. A stage not listed here is shown as
+    the library names it.
+    """
+    titles = {
+        "scan": tr("Looking through the folders"),
+        "partial hashes": tr("Reading the start of each file"),
+        "full hashes": tr("Reading whole files"),
+        "checking": tr("Checking that the files did not change"),
+        "grouping": tr("Making groups"),
+        "image features": tr("Reading picture features"),
+        "loading image features": tr("Loading picture features"),
+        "comparing images": tr("Comparing pictures"),
+        "finding bursts": tr("Finding bursts"),
+        "image quality": tr("Measuring picture quality"),
+        "choosing keepers": tr("Choosing the files to keep"),
+        "removing": tr("Moving the files"),
+        "restoring": tr("Bringing the files back"),
+    }
+    return titles.get(stage, stage)
+
+
 class JobPanel(QWidget):
     """Shows the running job of a worker, with a Cancel button."""
 
@@ -65,7 +90,9 @@ class JobPanel(QWidget):
         else:
             self.bar.setRange(0, 0)
             counts = tr("{done} done", done=progress.done)
-        self.detail.setText(f"{progress.stage}: {counts}")
+        self.detail.setText(
+            tr("{subject}: {detail}", subject=stage_title(progress.stage), detail=counts)
+        )
 
     def _finished(self, task_id: int, error: object) -> None:
         if task_id != self._running:

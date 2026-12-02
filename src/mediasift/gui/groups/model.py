@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication, QStyle
 
 from mediasift.api import BURST, GroupInfo, GroupPage, JobContext, Library, PageCursor
 from mediasift.gui.common import describe_error, human_size
-from mediasift.gui.i18n import tr
+from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.images import ImageLoader, Key
 from mediasift.gui.worker import LibraryWorker
 
@@ -100,7 +100,7 @@ def group_text(group: GroupInfo) -> str:
 
 def group_tooltip(group: GroupInfo) -> str:
     """The paths of the members, one per line, cut short for very large groups."""
-    lines = [str(member.path) for member in group.members[:TOOLTIP_PATHS]]
+    lines = [isolate_in_rtl(member.path) for member in group.members[:TOOLTIP_PATHS]]
     hidden = len(group.members) - TOOLTIP_PATHS
     if hidden > 0:
         lines.append(tr("and {count} more", count=hidden))

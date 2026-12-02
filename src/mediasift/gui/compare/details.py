@@ -23,7 +23,7 @@ from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTab
 
 from mediasift.api import FileDetails, MemberInfo
 from mediasift.gui.common import human_size
-from mediasift.gui.i18n import tr
+from mediasift.gui.i18n import isolate_in_rtl, tr
 
 UNKNOWN = "—"
 DIFFERS_SIGN = "≠"
@@ -213,7 +213,7 @@ class DetailsTable(QTableWidget):
         self.clear()
         self.setColumnCount(len(titles))
         self.setRowCount(len(rows))
-        self.setHorizontalHeaderLabels(list(titles))
+        self.setHorizontalHeaderLabels([isolate_in_rtl(title) for title in titles])
         self.setVerticalHeaderLabels([self._label(row) for row in rows])
         for r, row in enumerate(rows):
             for c, cell in enumerate(row.cells):
@@ -232,8 +232,10 @@ class DetailsTable(QTableWidget):
 
     @staticmethod
     def _item(cell: Cell) -> QTableWidgetItem:
-        item = QTableWidgetItem(f"{DIFFERS_SIGN} {cell.text}" if cell.differs else cell.text)
-        tips = [cell.tooltip] if cell.tooltip else []
+        # Values are names, paths, sizes and times: kept whole in a right-to-left layout.
+        text = isolate_in_rtl(cell.text)
+        item = QTableWidgetItem(f"{DIFFERS_SIGN} {text}" if cell.differs else text)
+        tips = [isolate_in_rtl(cell.tooltip)] if cell.tooltip else []
         if cell.differs:
             font = QFont(item.font())
             font.setBold(True)

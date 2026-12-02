@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from mediasift.api import KINDS, GroupCount, JobContext, Library, LibraryStats
 from mediasift.gui.common import human_size, kind_title, when
-from mediasift.gui.i18n import tr
+from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.worker import LibraryWorker
 
 FolderChooser = Callable[[QWidget], str | None]
@@ -126,7 +126,7 @@ class OverviewPage(QWidget):
             tr("Last scan: {time}", time=when(None if last is None else last.started_at))
         )
         if stats.roots:
-            lines = [str(root.path) for root in stats.roots]
+            lines = [isolate_in_rtl(root.path) for root in stats.roots]
             self.roots_label.setText(tr("Folders:") + "\n" + "\n".join(lines))
         else:
             self.roots_label.setText(tr("No folders yet. Add one to start."))

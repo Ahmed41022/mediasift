@@ -6,12 +6,14 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from PySide6.QtCore import QLocale
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mediasift.api import ExitCode, MediaSiftError
+from mediasift.gui import i18n
 from mediasift.gui.common import describe_error
 from mediasift.gui.i18n import tr
-from mediasift.gui.main_window import MainWindow
+from mediasift.gui.main_window import MainWindow, use_language
 from mediasift.gui.worker import LibraryWorker
 
 
@@ -26,9 +28,25 @@ def application(argv: Sequence[str] | None = None) -> QApplication:
     return app
 
 
-def run(library: str | Path | None = None, argv: Sequence[str] | None = None) -> int:
-    """Open the window on ``library`` and return the exit code when it closes."""
+def system_language() -> str:
+    """The language of the system's interface when the window has it, else English."""
+    locale = QLocale.system()
+    names = locale.uiLanguages() or [locale.name()]
+    return i18n.match_language(names[0])
+
+
+def run(
+    library: str | Path | None = None,
+    argv: Sequence[str] | None = None,
+    *,
+    language: str | None = None,
+) -> int:
+    """Open the window on ``library`` and return the exit code when it closes.
+
+    ``language`` is a code such as ``ar`` or ``en``; None means the system's language.
+    """
     app = application(argv)
+    use_language(language or system_language())
     worker = LibraryWorker.for_path(library)
     window = MainWindow(worker)
     failure: list[int] = []
