@@ -60,3 +60,14 @@ gave 15 exact, 45 similar and 5 burst groups. 54 groups reviewed by keyboard in 
 Applied 150 files to the quarantine and undid them from the History page: the tree came back
 exactly (paths and SHA-256). Found and fixed: stored times were shown in UTC instead of local
 time. This does not replace the real-photo check above; the status stays pending.
+
+## G5: organize and import from a real phone and SD card (phase 5)
+
+Status: **pending manual test**
+
+1. Connect a phone (USB, as a drive or MTP folder copied first) and an SD card from a camera.
+2. `mediasift import` from each into the library folder: only new files are copied, files already in the library are skipped, and the counts match what the card holds.
+3. Unplug the card in the middle of an import, plug it back and run it again: it continues, nothing is copied twice, nothing is half-written.
+4. `mediasift organize --dry-run` with the default template: check 30 dates against the photos (EXIF, WhatsApp names, screenshots) and that conflicts are shown.
+5. `mediasift organize --yes`, look at the folders, then `mediasift undo`: everything is back where it was.
+6. Write the phone model, card size, file counts and anything wrong here.
