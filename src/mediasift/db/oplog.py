@@ -26,6 +26,7 @@ class SessionKind(StrEnum):
 
     REMOVE = "remove"
     UNDO = "undo"
+    ORGANIZE = "organize"
 
 
 class SessionState(StrEnum):
@@ -42,10 +43,24 @@ class SessionState(StrEnum):
 
 
 class OpAction(StrEnum):
-    """What an operation does to one file."""
+    """What an operation does to one file.
+
+    ``move`` renames a file on its own volume and ``copy`` makes a verified copy on another
+    one; both come from organizing. ``restore`` brings back what a ``remove`` or a ``move``
+    took away.
+    """
 
     REMOVE = "remove"
     RESTORE = "restore"
+    MOVE = "move"
+    COPY = "copy"
+
+
+UNDOABLE_KINDS = frozenset({SessionKind.REMOVE, SessionKind.ORGANIZE})
+"""Sessions that undo can take back. An undo is never undone itself."""
+
+UNDOABLE_ACTIONS = frozenset({OpAction.REMOVE, OpAction.MOVE, OpAction.COPY})
+"""Operations that undo takes back, newest first."""
 
 
 class OpState(StrEnum):
@@ -66,7 +81,7 @@ class OpState(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class OpSession:
-    """One run of the executor or of undo."""
+    """One run of the executor, of organizing or of undo."""
 
     id: int
     kind: SessionKind
@@ -213,6 +228,18 @@ class OpLogRepo:
         ).fetchone()
         return None if row is None else _session(row)
 
+    def latest_undoable(self) -> OpSession | None:
+        """The newest removal or organize session with something left to undo."""
+        kinds = sorted(kind.value for kind in UNDOABLE_KINDS)
+        actions = sorted(action.value for action in UNDOABLE_ACTIONS)
+        row = self._db.execute(
+            f"SELECT {_SESSION_COLUMNS} FROM op_sessions s WHERE s.kind IN ({_marks(kinds)})"
+            " AND EXISTS (SELECT 1 FROM operations o WHERE o.session_id = s.id AND o.state = ?"
+            f" AND o.action IN ({_marks(actions)})) ORDER BY s.id DESC LIMIT 1",
+            (*kinds, OpState.DONE.value, *actions),
+        ).fetchone()
+        return None if row is None else _session(row)
+
     # --- operations ---
 
     def add_operation(
@@ -296,6 +323,13 @@ class OpLogRepo:
         """The operations of a session in the order they were carried out."""
         return self._select("session_id = ?", (session_id,))
 
+    def undoing(self, operation_id: int) -> list[Operation]:
+        """The operations that undo ``operation_id`` (``detail.undo_of``), oldest first."""
+        return self._select(
+            "json_extract(detail, '$.undo_of') = ? AND action IN ('restore', 'remove')",
+            (operation_id,),
+        )
+
     def pending(self) -> list[Operation]:
         """Operations a crash interrupted, oldest first."""
         return self._select("state = ?", (OpState.PENDING.value,))
@@ -306,6 +340,10 @@ class OpLogRepo:
             params,
         ).fetchall()
         return [_operation(row) for row in rows]
+
+
+def _marks(values: list[str]) -> str:
+    return ",".join("?" * len(values))
 
 
 def _optional_path(path: Path | None) -> bytes | None:

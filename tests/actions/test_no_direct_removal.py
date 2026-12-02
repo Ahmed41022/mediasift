@@ -53,6 +53,10 @@ ALLOWED = Counter(
         ("actions/fsops.py", "_return_stranger", "rmdir"): 1,
         # Drops a name only while the same file has another (guard release, link fallback).
         ("actions/fsops.py", "release_extra_name", "unlink"): 1,
+        # Organizing to another volume: a temporary copy MediaSift created exclusively under a
+        # random name, dropped when the copy fails or after a crash before it was in place.
+        # Only a regular file with that name and one link; the original is never touched.
+        ("actions/fsops.py", "drop_own_temp", "unlink"): 1,
         # A .trashinfo record that MediaSift wrote, checked before.
         ("actions/backends/trash.py", "_drop_info", "unlink"): 1,
         # The shell's Recycle Bin, behind the guard hard link.

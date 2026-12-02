@@ -260,16 +260,17 @@ class FilesRepo:
         with self._db.transaction():
             return sum(self.set_status(ids, FileStatus.MISSING) for ids in chunked(gone))
 
-    def move(self, move: FileMove, scan_id: int) -> None:
+    def move(self, move: FileMove, scan_id: int | None) -> None:
         """Move one row. See ``move_many``."""
         self.move_many([move], scan_id)
 
-    def move_many(self, moves: Collection[FileMove], scan_id: int) -> None:
+    def move_many(self, moves: Collection[FileMove], scan_id: int | None) -> None:
         """Give known files a new place, keeping their id and so features and decisions.
 
         All or nothing, and in no particular order: swaps and chains (a to b, b to c) work.
         A missing file that used to be at a target place is forgotten; a target still held
-        by another file is an error.
+        by another file is an error. ``scan_id`` is the scan that found the files there; None
+        when MediaSift moved them itself, which keeps when they were last seen.
         """
         sensitive = {root.id: root.case_sensitive for root in self._roots.list()}
         with self._db.transaction():
@@ -281,7 +282,7 @@ class FilesRepo:
             for move in moves:
                 self._place_moved(move, scan_id, sensitive)
 
-    def _place_moved(self, move: FileMove, scan_id: int, sensitive: dict[int, bool]) -> None:
+    def _place_moved(self, move: FileMove, scan_id: int | None, sensitive: dict[int, bool]) -> None:
         if move.root_id not in sensitive:
             raise LibraryError(f"there is no folder with number {move.root_id} in the library")
         raw, display, key, ext = _place(move.rel_path, sensitive[move.root_id])
@@ -297,7 +298,7 @@ class FilesRepo:
         cursor = self._db.execute(
             "UPDATE files SET root_id = ?, rel_path = ?, rel_display = ?, rel_key = ?, ext = ?,"
             " size = ?, mtime_ns = ?, dev = ?, inode = ?, nlink = ?,"
-            " status = 'present', last_scan_id = ? WHERE id = ?",
+            " status = 'present', last_scan_id = coalesce(?, last_scan_id) WHERE id = ?",
             (
                 move.root_id,
                 raw,
