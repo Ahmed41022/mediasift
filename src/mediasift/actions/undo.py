@@ -350,7 +350,12 @@ class _Undo:
                 MANIFEST: str(manifest_path),
             },
         )
-        op = self._log.log_pending(self._session_id, pending, strict=False)
+        try:
+            # Strict like any removal: without its manifest line, the copy does not move.
+            op = self._log.log_pending(self._session_id, pending)
+        except ActionError as exc:
+            self._add(copy, None, OpState.FAILED, message=str(exc), original=new.src)
+            return
         self._remove_copy(copy, op, backend, request)
 
     def _copy_removal(
@@ -366,7 +371,7 @@ class _Undo:
             )
         if not isinstance(session, str):
             raise ActionError(f"operation {copy.id} does not name its session folder")
-        current = _verify_copy(copy.dst, copy)
+        current = _verify_copy(copy.dst, copy, self._is_cancelled)
         original = _verify_original(self._original_of(copy), copy, self._is_cancelled)
         backend.check(copy.dst, target)
         manifest_path = manifest.prepare(target, session)
@@ -535,10 +540,10 @@ def _restore_operation(undone: Operation, root: Root | None) -> NewOperation:
     )
 
 
-def _verify_copy(path: Path, copy: Operation) -> FileSignature:
+def _verify_copy(path: Path, copy: Operation, cancel: Callable[[], bool]) -> FileSignature:
     """The copy's signature, if it still holds what was copied."""
     try:
-        digest, current = fsops.hash_with_signature(path)
+        digest, current = fsops.hash_with_signature(path, cancel)
     except FileChanged as exc:
         raise SafetyError(str(exc), code="stored_changed") from exc
     except SafetyError as exc:
