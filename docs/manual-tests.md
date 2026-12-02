@@ -41,3 +41,14 @@ Status: **pending manual test**
 2. Look through 30 groups: count the groups with a photo that does not belong (precision) and note known pairs that were missed (recall).
 3. `mediasift bursts`: groups of shots taken seconds apart; none is marked for removal automatically.
 4. Write the counts here, with the threshold used.
+
+## G4: review in the window (phase 4)
+
+Status: **pending manual test**
+
+1. `pip install -e ".[gui]"`, then `mediasift gui` on a library made from a copy of a real photo folder (scan, find duplicates and similar pictures from the Overview page).
+2. Review 50 real groups with the keyboard only, in English: keep / remove / next, and undo a decision with Ctrl+Z. Note anything slow (over a second to show a group), wrong or unclear.
+3. Compare view: zoom and pan one picture; the others follow to the same place. The metadata differences match what you see.
+4. Apply to the quarantine, check the files are in `.mediasift-quarantine`, then undo from the History page and check every file is back.
+5. Switch to Arabic and review 50 more groups: the whole window is right to left, nothing is left in English except paths and file names, and paths inside sentences read correctly.
+6. Write the time taken, problems found and the screen size here.
