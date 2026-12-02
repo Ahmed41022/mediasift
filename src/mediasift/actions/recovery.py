@@ -28,6 +28,14 @@ is MediaSift's own and is removed. Anything else needs attention.
 The removal of an original that was copied settles like any removal, but its index row
 follows the copy; the removal of a copy by undo marks the copy ``undone``.
 
+Import (a copy from outside the library): the source is never needed, as a card may be gone
+by now. The copy in place with the logged content, and no temporary copy, is ``done``, and
+the file is indexed. Nothing in place is ``failed``; a temporary copy left beside it is
+MediaSift's own and is removed. Anything else needs attention. The removal of an imported
+file by undo settles like any removal; when done, the import is ``undone`` and its index row
+missing. An import that stopped this way can simply be run again: what was imported is known
+content and is skipped.
+
 Sessions left ``running`` become ``partial``.
 """
 
@@ -40,11 +48,14 @@ from pathlib import Path
 from mediasift.actions import fsops
 from mediasift.actions.backends import BACKENDS
 from mediasift.actions.backends.base import RESTORED, Location, StoredFile, is_at
+from mediasift.actions.importing import forget_imported, index_imported
 from mediasift.actions.move import place_index_row
 from mediasift.actions.oplog import (
     COPY_OP,
+    IMPORTED_ID,
     RENAMED,
     STORED,
+    TARGET_ROOT_ID,
     UNDO_OF,
     WHERE,
     OperationLog,
@@ -102,6 +113,8 @@ def recover(db: Database, *, backends: BackendFactory = BACKENDS.get) -> Recover
             state, reason = _settle_move(db, oplog, op)
         elif op.action is OpAction.COPY:
             state, reason = _settle_copy(oplog, op)
+        elif op.action is OpAction.IMPORT:
+            state, reason = _settle_import(db, oplog, op, roots)
         else:
             state, reason = _settle_restore(db, oplog, op, roots)
         log.warning("recovered operation %d (%s): %s, %s", op.id, op.action, state, reason)
@@ -182,7 +195,9 @@ def _index_after_removal(db: Database, oplog: OperationLog, op: Operation) -> No
     """A removed file's row is missing; an organized original's row follows its copy."""
     undo_of, copy_id = number_in(op, UNDO_OF), number_in(op, COPY_OP)
     if undo_of is not None:
-        oplog.repo.finish_operation(undo_of, OpState.UNDONE)
+        undone = oplog.repo.finish_operation(undo_of, OpState.UNDONE)
+        if undone.action is OpAction.IMPORT:
+            forget_imported(db, undone)
     elif copy_id is not None:
         copy = oplog.repo.get_operation(copy_id)
         if copy.dst is not None:
@@ -242,6 +257,48 @@ def _settle_copy(oplog: OperationLog, op: Operation) -> tuple[OpState, str]:
         except MediaSiftError as exc:
             return _attention(oplog, op, f"the temporary copy was left: {exc}", temp)
         reason = "interrupted before the copy was in place; the original was not touched"
+        oplog.settle(op, OpState.FAILED, error=reason)
+        return OpState.FAILED, reason
+    return _attention(oplog, op, "the copy is both in place and under its temporary name")
+
+
+# --- import ---------------------------------------------------------------------------
+
+
+def _settle_import(
+    db: Database, oplog: OperationLog, op: Operation, roots: dict[int, Root]
+) -> tuple[OpState, str]:
+    """Like a copy, but the source is not looked at: the copy alone decides."""
+    temp, dst = temp_of(op), op.dst
+    target = roots.get(number_in(op, TARGET_ROOT_ID) or 0)
+    if op.signature is None or op.full_hash is None or dst is None or temp is None:
+        return _attention(oplog, op, "the log does not say enough to find the copy")
+    try:
+        in_place, half_made = fsops.stat_or_none(dst), fsops.stat_or_none(temp)
+    except MediaSiftError as exc:
+        return _attention(oplog, op, f"the copy could not be looked for: {exc}")
+    if in_place is not None and half_made is None:
+        try:
+            digest, current = fsops.hash_with_signature(dst)
+        except MediaSiftError:
+            return _attention(oplog, op, "the file at the destination cannot be read", dst)
+        if digest != op.full_hash:
+            return _attention(oplog, op, "the file at the destination is not the copy", dst)
+
+        def index() -> dict[str, int] | None:
+            if target is None:
+                return None
+            file_id = index_imported(db, target, dst, current, digest)
+            return None if file_id is None else {IMPORTED_ID: file_id}
+
+        oplog.settle(op, OpState.DONE, also=index)
+        return OpState.DONE, "the copy was in place before the interruption"
+    if in_place is None:
+        try:
+            fsops.drop_own_temp(temp, max_size=op.signature.size)
+        except MediaSiftError as exc:
+            return _attention(oplog, op, f"the temporary copy was left: {exc}", temp)
+        reason = "interrupted before the copy was in place; the source was not touched"
         oplog.settle(op, OpState.FAILED, error=reason)
         return OpState.FAILED, reason
     return _attention(oplog, op, "the copy is both in place and under its temporary name")

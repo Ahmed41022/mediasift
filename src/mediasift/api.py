@@ -16,6 +16,7 @@ from types import TracebackType
 from typing import Self
 
 from mediasift.actions.executor import ExecutionReport, execute
+from mediasift.actions.importing import ImportItem, ImportReport, import_files
 from mediasift.actions.move import MoveItem, MoveReport, move_files
 from mediasift.actions.plan import ActionPlan, build_plan
 from mediasift.actions.recovery import recover
@@ -59,7 +60,8 @@ from mediasift.match.bursts import BurstMatcher
 from mediasift.match.decisions import suggest_keepers
 from mediasift.match.exact import ExactMatcher, ExactResult
 from mediasift.match.similar import SimilarImageMatcher
-from mediasift.organize.dates import DateConflict, resolve_dates
+from mediasift.organize.dates import DateConflict, DateInfo, resolve_dates
+from mediasift.organize.importing import ImportPlan, import_plan
 from mediasift.organize.metadata import ensure_metadata
 from mediasift.organize.plan import OrganizePlan, organize_plan
 from mediasift.organize.templates import DEFAULT_TEMPLATE, Template
@@ -506,6 +508,68 @@ class OrganizeInfo:
         return sum(1 for result in self.results if result.state == state)
 
 
+@dataclass(frozen=True, slots=True)
+class ImportFile:
+    """Where one new file of the source would be copied, and why it gets that name.
+
+    The date fields and ``changes`` mean what they mean in ``OrganizeFile``.
+    """
+
+    source: Path
+    destination: Path
+    date: datetime
+    date_source: str
+    date_only: bool = False
+    date_conflict: str | None = None
+    changes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ImportKnown:
+    """A source file that is not copied because its content is already there.
+
+    ``code`` is ``in_library`` (``match`` is the library file, ``file_id`` its row) or
+    ``in_source`` (``match`` is the source file copied instead).
+    """
+
+    source: Path
+    code: str
+    match: Path
+    file_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportPlanInfo:
+    """What an import would do. Nothing has changed on disk; the source is never changed."""
+
+    source: Path
+    target: Path
+    template: str
+    files: tuple[ImportFile, ...]
+    known: tuple[ImportKnown, ...]
+    refused: tuple[OrganizeRefusal, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ImportInfo:
+    """The outcome of an import. Every imported file can be taken back with ``undo``.
+
+    In ``results``, ``path`` is the source file, ``stored`` where its copy is and ``file_id``
+    the copy's index row. ``stopped`` says why the import ended early (a full disk, a source
+    that is gone); ``not_reached`` files were not looked at. Running it again continues.
+    """
+
+    session_id: int | None
+    state: str
+    results: tuple[ActionResult, ...]
+    stopped: str | None
+    not_reached: int
+    problems: tuple[str, ...]
+
+    def count(self, state: str) -> int:
+        return sum(1 for result in self.results if result.state == state)
+
+
 # --- phase 4: what the window needs ---------------------------------------------------
 
 
@@ -916,10 +980,11 @@ class Library:
         return _plan_info(plan), _apply_info(report)
 
     def undo(self, session_id: int | None = None, job: JobContext | None = None) -> UndoInfo:
-        """Undo a removal or organize session, the latest one by default.
+        """Undo a removal, organize or import session, the latest one by default.
 
         Removed files come back; organized files go back where they were, and a copy made on
-        another volume goes to that root's quarantine once its original is back. Never
+        another volume goes to that root's quarantine once its original is back. Imported
+        files go to their root's quarantine; the source is not needed or touched. Never
         overwrites: a file whose place is taken comes back beside it.
         """
         self._need_write()
@@ -992,8 +1057,84 @@ class Library:
             job=job,
         )
 
+    # --- import ---
+
+    def import_plan(
+        self,
+        source: str | Path,
+        target: str | Path,
+        template: str = ORGANIZE_TEMPLATE,
+        media_types: Iterable[str] | None = None,
+        job: JobContext | None = None,
+    ) -> ImportPlanInfo:
+        """What importing the new media files of ``source`` into ``target`` would do: a dry run.
+
+        ``source`` is any folder outside the library (a card, a phone mounted as a drive);
+        files whose content is already in the library, or earlier in the source, are listed
+        as known and not copied. ``target`` and ``template`` are as for ``organize_plan``.
+        Nothing changes on disk. Raises ``SafetyError`` for a source in the library or a
+        target that cannot be used, ``ConfigError`` for a bad template or media type.
+        """
+        return _import_plan_info(self._import_plan(source, target, template, media_types, job))
+
+    def import_files(
+        self,
+        source: str | Path,
+        target: str | Path,
+        template: str = ORGANIZE_TEMPLATE,
+        media_types: Iterable[str] | None = None,
+        job: JobContext | None = None,
+    ) -> tuple[ImportPlanInfo, ImportInfo]:
+        """Copy the new files of ``source`` to the places ``import_plan`` shows.
+
+        The source is only read. Each copy is verified, logged first, never overwrites, and
+        is indexed with its hash, so running the import again (after a cancel, a crash or an
+        unplugged card) copies only what is left. ``undo`` takes the copies back.
+        """
+        self._need_write()
+        job = job or JobContext()
+        plan = self._import_plan(source, target, template, media_types, job)
+        items = [
+            ImportItem(
+                planned.file.path,
+                planned.destination,
+                plan.target_root.id,
+                planned.file.signature,
+                planned.file.full_hash,
+            )
+            for planned in plan.files
+        ]
+        summary = {
+            "source": str(plan.source),
+            "target": str(plan.target),
+            "template": plan.template,
+        }
+        report = import_files(self._db, items, job, source=plan.source, summary=summary)
+        return _import_plan_info(plan), _import_info(report)
+
+    def _import_plan(
+        self,
+        source: str | Path,
+        target: str | Path,
+        template: str,
+        media_types: Iterable[str] | None,
+        job: JobContext | None,
+    ) -> ImportPlan:
+        types = None if media_types is None else {_media_type(name) for name in media_types}
+        return import_plan(
+            self._db,
+            source,
+            target,
+            template,
+            readers=default_readers(),
+            settings=self.settings.scan,
+            media_types=types,
+            job=job or JobContext(),
+            workers=self.settings.jobs.workers,
+        )
+
     def history(self, limit: int = 20) -> tuple[SessionInfo, ...]:
-        """Removal, organize and undo sessions, newest first."""
+        """Removal, organize, import and undo sessions, newest first."""
         sessions = OpLogRepo(self._db).list_sessions(limit=limit)
         return tuple(_session_info(session) for session in sessions)
 
@@ -1315,6 +1456,47 @@ def _organize_plan_info(plan: OrganizePlan) -> OrganizePlanInfo:
     )
     refused = tuple(OrganizeRefusal(r.path, r.code, r.message, r.file_id) for r in plan.refused)
     return OrganizePlanInfo(plan.target, plan.template, files, refused)
+
+
+def _import_plan_info(plan: ImportPlan) -> ImportPlanInfo:
+    files = tuple(
+        ImportFile(
+            planned.file.path,
+            planned.destination,
+            *_date_fields(planned.date),
+            changes=tuple(change.describe() for change in planned.changes),
+        )
+        for planned in plan.files
+    )
+    known = tuple(ImportKnown(k.file.path, k.code, k.match, k.file_id) for k in plan.known)
+    refused = tuple(OrganizeRefusal(r.path, r.code, r.message, r.file_id) for r in plan.refused)
+    return ImportPlanInfo(plan.source, plan.target, plan.template, files, known, refused)
+
+
+def _date_fields(date: DateInfo) -> tuple[datetime, str, bool, str | None]:
+    return date.local, date.source.value, date.date_only, _conflict_text(date.conflict)
+
+
+def _import_info(report: ImportReport) -> ImportInfo:
+    results = tuple(
+        ActionResult(
+            r.file_id,
+            r.source,
+            r.state.value,
+            r.code,
+            r.message,
+            r.destination if r.state is OpState.DONE else r.where,
+        )
+        for r in report.results
+    )
+    return ImportInfo(
+        report.session_id,
+        report.state.value,
+        results,
+        report.stopped,
+        report.not_reached,
+        report.problems,
+    )
 
 
 def _conflict_text(conflict: DateConflict | None) -> str | None:
