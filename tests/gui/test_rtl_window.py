@@ -19,6 +19,7 @@ from mediasift.gui import i18n
 from mediasift.gui.i18n import ar, tr
 from mediasift.gui.jobs import JobPanel
 from mediasift.gui.main_window import HISTORY, MainWindow, use_language
+from mediasift.gui.organize.text import TEMPLATE_FIELDS
 from mediasift.gui.worker import LibraryWorker
 from tests.gui.conftest import WAIT_MS
 from tests.gui.rtl_support import latin_left, window_texts
@@ -75,7 +76,14 @@ def _paths_of(tree: Expected, library_dir: Path) -> set[str]:
 
 
 def _pages(window: MainWindow) -> list[QWidget]:
-    return [window.overview, *window.reviews.values(), window.history, window.jobs, window.nav]
+    return [
+        window.overview,
+        *window.reviews.values(),
+        window.organize,
+        window.history,
+        window.jobs,
+        window.nav,
+    ]
 
 
 @pytest.mark.usefixtures("arabic")
@@ -99,9 +107,12 @@ def test_the_arabic_window_is_right_to_left_and_has_no_english_left(
         "Apply decisions",
         "Session",
         "Exact duplicates",
+        "Organize",
+        "Preview",
+        "Date from",
     ):
         assert ar.CATALOG[english] in everything, english
-    allowed = _paths_of(tree, library_dir)
+    allowed = _paths_of(tree, library_dir) | {TEMPLATE_FIELDS}  # field names are code, not prose
     language_names = {i18n.language_name(code) for code in i18n.languages()}
     english = {
         text: left

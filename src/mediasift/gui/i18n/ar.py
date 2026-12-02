@@ -383,4 +383,78 @@ CATALOG: dict[str, str] = {
         "ملفات تحتاج إلى انتباهك: {count}؛ لم يُغيَّر فيها شيء."
     ),
     "Problems:": "المشكلات:",
+    # --- organizing ---
+    "Organize": "تنظيم",
+    "Choose the folder to organize into": "اختر المجلد الذي تُنظَّم الملفات داخله",
+    "Organize the files": "تنظيم الملفات",
+    "The folder the files are moved into": "المجلد الذي تُنقل الملفات إليه",
+    "Choose…": "اختيار…",
+    "Default template": "القالب الافتراضي",
+    "The template is valid.": "القالب صالح.",
+    "Fields you can use: {fields}": "الحقول المتاحة: {fields}",
+    "Preview": "معاينة",
+    "Organize…": "تنظيم…",
+    "Choose a folder, then press Preview. Nothing changes yet.": (
+        "اختر مجلدًا ثم اضغط «معاينة». لن يتغير شيء الآن."
+    ),
+    "Folder:": "المجلد:",
+    "Template:": "القالب:",
+    "The folder or the template changed. Press Preview again.": (
+        "تغيّر المجلد أو القالب. اضغط «معاينة» مرة أخرى."
+    ),
+    "Checking the template…": "جارٍ فحص القالب…",
+    "Checking the template": "جارٍ فحص القالب",
+    "The template cannot be used: {reason}": "تعذّر استخدام القالب: {reason}",
+    "Planning where the files would go": "جارٍ تحديد أماكن الملفات",
+    "The table shows the first {shown} moves; {count} more are not shown and will move as well.": (
+        "يعرض الجدول أول {shown} من عمليات النقل؛ وهناك {count} أخرى غير معروضة ستُنقل أيضًا."
+    ),
+    "Organizing the files": "جارٍ تنظيم الملفات",
+    "Source": "المصدر",
+    "Destination": "الوجهة",
+    "Date": "التاريخ",
+    "Date from": "مصدر التاريخ",
+    "Notes": "ملاحظات",
+    "camera (EXIF)": "الكاميرا (بيانات الصورة)",
+    "video or audio file": "ملف الفيديو أو الصوت",
+    "file name": "اسم الملف",
+    "modified time": "وقت التعديل",
+    "Date conflict: {detail}": "تعارض في التاريخ: {detail}",
+    "Name changed: {detail}": "تغيّر الاسم: {detail}",
+    "Files to move: {count}; folders: {folders}; in place already: {in_place}; not moved: "
+    "{refused}.": (
+        "الملفات التي ستُنقل: {count}؛ المجلدات: {folders}؛ الموجودة في مكانها أصلًا: "
+        "{in_place}؛ التي لن تُنقل: {refused}."
+    ),
+    "{path}: in place already": "{path}: موجود في مكانه أصلًا",
+    "Move {count} files into {folder}? Every move is logged first, nothing is overwritten "
+    "or deleted, and the History page can put the files back where they were.": (
+        "نقل {count} من الملفات إلى {folder}؟ يُسجَّل كل نقل قبل تنفيذه، ولا يُكتب فوق أي "
+        "ملف ولا يُحذف شيء، ويمكن إعادة الملفات إلى أماكنها من صفحة «السجل»."
+    ),
+    "Moved {done} of {total} files into {folder}.": (
+        "الملفات المنقولة إلى {folder}: {done} من {total}."
+    ),
+    "{count} files went to another drive: they were copied and checked, and the originals "
+    "are in the quarantine folder.": (
+        "ملفات ذهبت إلى قرص آخر: {count}؛ نُسخت وفُحصت، وأصولها في مجلد العزل."
+    ),
+    "To put the files back, open the History page and press Undo for session {number}.": (
+        "لإعادة الملفات إلى أماكنها، افتح صفحة «السجل» واضغط «تراجع» للجلسة {number}."
+    ),
+    "Organizing into {folder}": "تنظيم إلى {folder}",
+    "Template: {template}": "القالب: {template}",
+    "Put back the files of session {number} that are still where organizing moved them? "
+    "They go back to the folders they were in before. A file whose place is taken now comes "
+    "back beside it with a new name; nothing is overwritten.": (
+        "إعادة ملفات الجلسة {number} التي ما زالت حيث نقلها التنظيم؟ تعود الملفات إلى "
+        "المجلدات التي كانت فيها، والملف الذي صار مكانه مشغولًا يعود بجانبه باسم جديد؛ "
+        "ولا يُكتب فوق أي ملف."
+    ),
+    "Put back {count} file(s) of session {number} where they were before organizing? A "
+    "file whose place is taken now comes back beside it with a new name; nothing is "
+    "overwritten.": (
+        "إعادة ملفات الجلسة {number} (عددها {count}) إلى أماكنها قبل التنظيم؟ والملف الذي "
+        "صار مكانه مشغولًا يعود بجانبه باسم جديد؛ ولا يُكتب فوق أي ملف."
+    ),
 }

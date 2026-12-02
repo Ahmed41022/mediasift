@@ -12,6 +12,7 @@ from mediasift.cli.actions import apply, history, undo
 from mediasift.cli.common import Env, configure_logging, emit_json, env_of, prepare_streams, say
 from mediasift.cli.dupes import dupes
 from mediasift.cli.gui import gui
+from mediasift.cli.organize import dates, organize
 from mediasift.cli.review import bursts, review, similar
 from mediasift.cli.roots import roots
 from mediasift.cli.scan import scan
@@ -77,6 +78,8 @@ cli.add_command(review)
 cli.add_command(apply)
 cli.add_command(undo)
 cli.add_command(history)
+cli.add_command(organize)
+cli.add_command(dates)
 cli.add_command(stats)
 cli.add_command(report)
 cli.add_command(gui)

@@ -100,6 +100,8 @@ def what_it_was(session: SessionInfo) -> str:
     """What the session did, in words."""
     if session.kind == "undo":
         return tr("Undo of session {number}", number=session.summary.get("undo_of", "?"))
+    if session.kind == "organize":
+        return tr("Organizing into {folder}", folder=session.summary.get("target", "?"))
     backend = session.summary.get("backend")
     if backend == "quarantine":
         return tr("Removal to the quarantine folder")
@@ -142,8 +144,28 @@ def why_not_undoable(session: SessionInfo, busy: bool) -> str | None:
     return None
 
 
+def organize_confirmation_text(session: SessionInfo) -> str:
+    """The question before undoing organizing: the files go back to where they were."""
+    if session.state == "partially_undone":
+        return tr(
+            "Put back the files of session {number} that are still where organizing moved "
+            "them? They go back to the folders they were in before. A file whose place is "
+            "taken now comes back beside it with a new name; nothing is overwritten.",
+            number=session.id,
+        )
+    return tr(
+        "Put back {count} file(s) of session {number} where they were before organizing? "
+        "A file whose place is taken now comes back beside it with a new name; nothing is "
+        "overwritten.",
+        count=files_done(session),
+        number=session.id,
+    )
+
+
 def confirmation_text(session: SessionInfo) -> str:
     """The question before an undo: how many files come back, and where to."""
+    if session.kind == "organize":
+        return organize_confirmation_text(session)
     place = _place(session)
     if session.state == "partially_undone":
         return tr(
@@ -174,6 +196,9 @@ def describe_session(session: SessionInfo) -> str:
     if session.kind == "remove":
         lines.append(tr("Files moved: {count}", count=files_done(session)))
         lines.append(tr("Space freed: {size}", size=human_size(bytes_freed(session))))
+    elif session.kind == "organize":
+        lines.append(tr("Files moved: {count}", count=files_done(session)))
+        lines.append(tr("Template: {template}", template=session.summary.get("template", "?")))
     else:
         lines.append(tr("Files restored: {count}", count=files_done(session)))
     counts = _counts(session)
@@ -325,7 +350,7 @@ class HistoryPage(QWidget):
         self.refreshed.emit()
 
     def _fill_row(self, row: int, session: SessionInfo) -> None:
-        freed = "—" if session.kind == "undo" else human_size(bytes_freed(session))
+        freed = human_size(bytes_freed(session)) if session.kind == "remove" else "—"
         values = (
             str(session.id),
             what_it_was(session),
