@@ -41,7 +41,7 @@ def test_an_existing_library_is_upgraded_and_keeps_its_log(tmp_path: Path) -> No
             repo.finish_operation(added.id, OpState.DONE)
         assert repo.latest_undoable() == repo.get_session(organize.id)
         versions = db.execute("SELECT version FROM schema_migrations").fetchall()
-        assert [v for (v,) in versions] == [1, 2, 3, 4]
+        assert [v for (v,) in versions] == [m.version for m in shipped]
     assert len(list((folder / BACKUP_FOLDER).iterdir())) == 1
 
 
