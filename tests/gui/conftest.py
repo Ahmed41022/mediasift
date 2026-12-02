@@ -27,6 +27,30 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 
 @pytest.fixture(autouse=True)
+def widgets_really_deleted() -> Iterator[None]:
+    """After each test, delete the widgets it left for later, then collect the garbage.
+
+    pytest-qt closes a test's widgets with ``deleteLater``, which only runs when deferred
+    deletions are processed. Without this they lived on into the next test, half torn down:
+    Python's garbage collector cleared their Python side while Qt still called into them,
+    which crashed Python 3.13 on Linux three different ways. Autouse and independent of
+    ``qtbot``, so it is set up first and torn down after pytest-qt's own teardown.
+    """
+    yield
+    import gc
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    app = QCoreApplication.instance()
+    if app is None:
+        return
+    for _ in range(3):
+        QCoreApplication.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
+        app.processEvents()
+        gc.collect()
+
+
+@pytest.fixture(autouse=True)
 def english() -> Iterator[None]:
     i18n.set_language(i18n.ENGLISH)
     yield
