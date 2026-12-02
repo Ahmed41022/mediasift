@@ -457,4 +457,75 @@ CATALOG: dict[str, str] = {
         "إعادة ملفات الجلسة {number} (عددها {count}) إلى أماكنها قبل التنظيم؟ والملف الذي "
         "صار مكانه مشغولًا يعود بجانبه باسم جديد؛ ولا يُكتب فوق أي ملف."
     ),
+    # --- importing ---
+    "Import": "استيراد",
+    "Import…": "استيراد…",
+    "Import the files": "استيراد الملفات",
+    "Importing the files": "جارٍ استيراد الملفات",
+    "Importing from {source}": "استيراد من {source}",
+    "Source:": "المصدر:",
+    "Not copied:": "ما لن يُنسخ:",
+    "Choose the card or folder to import from": "اختر البطاقة أو المجلد الذي يُستورد منه",
+    "Choose the folder to import into": "اختر المجلد الذي تُستورد الملفات إليه",
+    "The card or folder to copy from": "البطاقة أو المجلد الذي يُنسخ منه",
+    "The folder the files are copied into": "المجلد الذي تُنسخ الملفات إليه",
+    "Choose the source and the folder, then press Preview. Nothing changes yet.": (
+        "اختر المصدر والمجلد ثم اضغط «معاينة». لن يتغير شيء الآن."
+    ),
+    "The source, the folder or the template changed. Press Preview again.": (
+        "تغيّر المصدر أو المجلد أو القالب. اضغط «معاينة» مرة أخرى."
+    ),
+    "Reading what is new on the source…": "جارٍ قراءة الجديد في المصدر…",
+    "Looking for new files to import": "جارٍ البحث عن ملفات جديدة للاستيراد",
+    "The table shows the first {shown} files; {count} more are not shown and will be copied "
+    "as well.": ("يعرض الجدول أول {shown} من الملفات؛ وهناك {count} أخرى غير معروضة ستُنسخ أيضًا."),
+    "Copying the files…": "جارٍ نسخ الملفات…",
+    "Nothing was copied: {error}": "لم يُنسخ شيء: {error}",
+    "Nothing new to import. Already in the library: {known}; repeated in the source: "
+    "{repeats}; not copied: {refused}.": (
+        "لا جديد للاستيراد. الموجود في المكتبة أصلًا: {known}؛ المكرر في المصدر: {repeats}؛ "
+        "الذي لن يُنسخ: {refused}."
+    ),
+    "New files: {count} ({size}); already in the library: {known}; repeated in the source: "
+    "{repeats}; not copied: {refused}.": (
+        "الملفات الجديدة: {count} ({size})؛ الموجودة في المكتبة أصلًا: {known}؛ المكررة في "
+        "المصدر: {repeats}؛ التي لن تُنسخ: {refused}."
+    ),
+    "{path}: already in the library as {match}": "{path}: موجود في المكتبة أصلًا باسم {match}",
+    "{path}: same content as {match}": "{path}: محتواه مطابق لمحتوى {match}",
+    "{subject}: not looked into, {detail}": "{subject}: لم يُفحص، {detail}",
+    "Copy {count} new files ({size}) from {source} into {folder}? Every copy is checked and "
+    "logged first, nothing is overwritten, and the source is not changed. The History page "
+    "can take the copies back.": (
+        "نسخ {count} من الملفات الجديدة ({size}) من {source} إلى {folder}؟ يُسجَّل كل نسخ قبل "
+        "تنفيذه ويُفحص، ولا يُكتب فوق أي ملف، ولا يتغير المصدر. ويمكن إرجاع النسخ من صفحة "
+        "«السجل»."
+    ),
+    "Copied {done} of {total} files into {folder}.": (
+        "الملفات المنسوخة إلى {folder}: {done} من {total}."
+    ),
+    "The import stopped: {reason}": "توقف الاستيراد: {reason}",
+    "{count} files were not reached. Preview and import again to go on.": (
+        "ملفات لم يصل إليها الاستيراد: {count}. اضغط «معاينة» ثم استورد مرة أخرى للمتابعة."
+    ),
+    "{count} files were not copied:": "ملفات لم تُنسخ: {count}",
+    "To take the copies back, open the History page and press Undo for session {number}. "
+    "The source is not touched.": (
+        "لإرجاع النسخ، افتح صفحة «السجل» واضغط «تراجع» للجلسة {number}. ولا يُمسّ المصدر."
+    ),
+    "Files copied: {count}": "الملفات المنسوخة: {count}",
+    "Copied into: {folder}": "نُسخت إلى: {folder}",
+    "Stopped: {reason}": "توقف: {reason}",
+    "Take back the imported copies of session {number} that are still there? They go to the "
+    "quarantine folder of the folder they were copied into. The source you imported from is "
+    "not touched.": (
+        "إرجاع النسخ المستوردة في الجلسة {number} التي ما زالت موجودة؟ تذهب إلى مجلد العزل "
+        "الخاص بالمجلد الذي نُسخت إليه، ولا يُمسّ المصدر الذي استوردتَ منه."
+    ),
+    "Take back {count} imported file(s) of session {number}? The copies go to the quarantine "
+    "folder of the folder they were copied into. The source you imported from is not "
+    "touched.": (
+        "إرجاع ملفات الجلسة {number} المستوردة (عددها {count})؟ تذهب النسخ إلى مجلد العزل "
+        "الخاص بالمجلد الذي نُسخت إليه، ولا يُمسّ المصدر الذي استوردتَ منه."
+    ),
 }

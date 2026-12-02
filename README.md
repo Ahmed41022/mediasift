@@ -82,6 +82,30 @@ The window has an Organize page after Bursts with the same steps: choose the fol
 template (it is checked as you type), Preview, then "Organize…". The History page shows it as
 "Organizing into ..." and Undo puts the files back where they were.
 
+### Importing
+
+```
+mediasift import /media/card ~/Photos/Imported          # dry run: every new file as "source -> destination"
+mediasift import /media/card ~/Photos/Imported --yes    # copy the new files; mediasift undo takes them back
+mediasift import /media/card ~/Photos/Imported --template "{year}/{month:02}/{name}{ext}" --type image
+```
+
+SOURCE is a folder outside your library (a memory card, a phone mounted as a drive, any folder)
+and TARGET a folder inside one of yours. Files whose content the library already has, and
+repeats inside the source, are skipped and listed with the file they match; the rest are copied
+to `TARGET/<template>`, named from the date they were taken, as `organize` does. The dry run
+shows the date and where it came from, the known content, the folders it did not look into and
+what it refuses, then the number and total size of the new files. The source is only read: every
+copy is checked and logged first, nothing is overwritten, and a full disk or an unplugged card
+stops the import with a message. Run it again to go on; it copies only what is left. `mediasift
+undo` moves the copies to the quarantine folder and never touches the source. Exit codes: 3 when
+something was not copied or the import stopped, 4 when the source or the folder is refused
+(a source inside your library, a folder outside it), 2 for a bad template, 130 when cancelled.
+
+The window has an Import page after Organize: choose the source and the folder, edit the
+template, Preview (the table and the known content under it), then "Import…". The History page
+shows it as "Importing from ..." and Undo takes the copies back.
+
 ### The window
 
 ```

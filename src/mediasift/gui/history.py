@@ -102,6 +102,8 @@ def what_it_was(session: SessionInfo) -> str:
         return tr("Undo of session {number}", number=session.summary.get("undo_of", "?"))
     if session.kind == "organize":
         return tr("Organizing into {folder}", folder=session.summary.get("target", "?"))
+    if session.kind == "import":
+        return tr("Importing from {source}", source=session.summary.get("source", "?"))
     backend = session.summary.get("backend")
     if backend == "quarantine":
         return tr("Removal to the quarantine folder")
@@ -162,10 +164,30 @@ def organize_confirmation_text(session: SessionInfo) -> str:
     )
 
 
+def import_confirmation_text(session: SessionInfo) -> str:
+    """The question before undoing an import: the copies go to the quarantine, the source stays."""
+    if session.state == "partially_undone":
+        return tr(
+            "Take back the imported copies of session {number} that are still there? They go "
+            "to the quarantine folder of the folder they were copied into. The source you "
+            "imported from is not touched.",
+            number=session.id,
+        )
+    return tr(
+        "Take back {count} imported file(s) of session {number}? The copies go to the "
+        "quarantine folder of the folder they were copied into. The source you imported from "
+        "is not touched.",
+        count=files_done(session),
+        number=session.id,
+    )
+
+
 def confirmation_text(session: SessionInfo) -> str:
     """The question before an undo: how many files come back, and where to."""
     if session.kind == "organize":
         return organize_confirmation_text(session)
+    if session.kind == "import":
+        return import_confirmation_text(session)
     place = _place(session)
     if session.state == "partially_undone":
         return tr(
@@ -199,6 +221,12 @@ def describe_session(session: SessionInfo) -> str:
     elif session.kind == "organize":
         lines.append(tr("Files moved: {count}", count=files_done(session)))
         lines.append(tr("Template: {template}", template=session.summary.get("template", "?")))
+    elif session.kind == "import":
+        lines.append(tr("Files copied: {count}", count=files_done(session)))
+        lines.append(tr("Copied into: {folder}", folder=session.summary.get("target", "?")))
+        lines.append(tr("Template: {template}", template=session.summary.get("template", "?")))
+        if session.summary.get("stopped"):
+            lines.append(tr("Stopped: {reason}", reason=session.summary["stopped"]))
     else:
         lines.append(tr("Files restored: {count}", count=files_done(session)))
     counts = _counts(session)
