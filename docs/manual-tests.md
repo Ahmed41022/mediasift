@@ -52,3 +52,11 @@ Status: **pending manual test**
 4. Apply to the quarantine, check the files are in `.mediasift-quarantine`, then undo from the History page and check every file is back.
 5. Switch to Arabic and review 50 more groups: the whole window is right to left, nothing is left in English except paths and file names, and paths inside sentences read correctly.
 6. Write the time taken, problems found and the screen size here.
+
+Run on generated media (2026-12-02, Windows 11, real window, 2250×1425): 195 generated
+files (40 originals with WhatsApp, resized and recompressed copies, 15 plain copies, 5 bursts)
+gave 15 exact, 45 similar and 5 burst groups. 54 groups reviewed by keyboard in English (median
+47 ms to show the next group, max 63 ms) and 40 in Arabic (median 62 ms, right to left).
+Applied 150 files to the quarantine and undid them from the History page: the tree came back
+exactly (paths and SHA-256). Found and fixed: stored times were shown in UTC instead of local
+time. This does not replace the real-photo check above; the status stays pending.
