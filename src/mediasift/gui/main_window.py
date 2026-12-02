@@ -29,11 +29,13 @@ from mediasift.gui.common import describe_error, kind_title
 from mediasift.gui.history import HistoryPage
 from mediasift.gui.i18n import tr
 from mediasift.gui.jobs import JobPanel
+from mediasift.gui.organize import OrganizePage
 from mediasift.gui.overview import OverviewPage
 from mediasift.gui.review import ReviewPage
 from mediasift.gui.worker import LibraryWorker
 
 OVERVIEW = "overview"
+ORGANIZE = "organize"
 HISTORY = "history"
 
 _qt_translator: QTranslator | None = None
@@ -121,13 +123,15 @@ class MainWindow(QMainWindow):
         """The pages, the list of pages, the banner and the job panel, in the language in use."""
         self.overview = OverviewPage(self.worker)
         self.reviews = {kind: ReviewPage(self.worker, kind) for kind in KINDS}
+        self.organize = OrganizePage(self.worker)
         self.history = HistoryPage(self.worker)
         self.pages: dict[str, QWidget] = {
             OVERVIEW: self.overview,
             **self.reviews,
+            ORGANIZE: self.organize,
             HISTORY: self.history,
         }
-        titles = {OVERVIEW: tr("Overview"), HISTORY: tr("History")}
+        titles = {OVERVIEW: tr("Overview"), ORGANIZE: tr("Organize"), HISTORY: tr("History")}
         titles.update({kind: kind_title(kind) for kind in KINDS})
 
         self.nav = QListWidget()

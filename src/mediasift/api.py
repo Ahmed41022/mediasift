@@ -59,10 +59,10 @@ from mediasift.match.bursts import BurstMatcher
 from mediasift.match.decisions import suggest_keepers
 from mediasift.match.exact import ExactMatcher, ExactResult
 from mediasift.match.similar import SimilarImageMatcher
-from mediasift.organize.dates import DateConflict
+from mediasift.organize.dates import DateConflict, resolve_dates
 from mediasift.organize.metadata import ensure_metadata
 from mediasift.organize.plan import OrganizePlan, organize_plan
-from mediasift.organize.templates import DEFAULT_TEMPLATE
+from mediasift.organize.templates import DEFAULT_TEMPLATE, Template
 from mediasift.readers.registry import default_readers, reader_for
 from mediasift.report import ReportGroup, ReportMember, human_size, write_csv, write_html
 from mediasift.scan.scanner import Scanner, ScanResult
@@ -434,6 +434,31 @@ class OrganizeFile:
     note: str = ""
 
 
+def check_template(text: str) -> str | None:
+    """Why ``text`` cannot be used as a name template, or None when it can.
+
+    Parses only: no library, no files. For a live check while someone types.
+    """
+    try:
+        Template.parse(text)
+    except ConfigError as exc:
+        return str(exc)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class FileDate:
+    """The date organizing would use for a file, or ``problem`` saying why there is none."""
+
+    path: Path
+    file_id: int | None = None
+    date: datetime | None = None
+    date_source: str | None = None
+    date_only: bool = False
+    date_conflict: str | None = None
+    problem: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class OrganizeRefusal:
     """Something organizing will not move, and why. ``code`` is short and stable."""
@@ -625,6 +650,58 @@ class Library:
         return _root_info(
             RootsRepo(self._db).add(path, read_only=read_only, prefer_rank=prefer_rank)
         )
+
+    def file_dates(
+        self, files: Iterable[str | Path], job: JobContext | None = None
+    ) -> tuple[FileDate, ...]:
+        """The date organizing would use for each scanned file, in the order given.
+
+        Metadata these files lack is read first when the library is writable. A file outside
+        the library's folders, or not scanned, gets a ``problem`` instead of a date.
+        """
+        roots = RootsRepo(self._db)
+        files_repo = FilesRepo(self._db)
+        found: dict[int, FileRecord] = {}
+        order: list[tuple[Path, int | None, str | None]] = []
+        for item in files:
+            path = Path(item).absolute()
+            root = roots.find_containing(path)
+            if root is None:
+                order.append((path, None, "not inside a folder of the library"))
+                continue
+            rel = path.relative_to(root.path) if path.is_relative_to(root.path) else None
+            record = None if rel is None else files_repo.find_by_paths(root.id, [rel]).get(str(rel))
+            if record is None or record.status is not FileStatus.PRESENT:
+                order.append((path, None, "not scanned yet, or not a media file"))
+                continue
+            found[record.id] = record
+            order.append((path, record.id, None))
+        if found and self._db.writable:
+            ensure_metadata(
+                self._db,
+                job or JobContext(),
+                default_readers(),
+                workers=self.settings.jobs.workers,
+                only=set(found),
+            )
+        dated = {record.id: info for record, info in resolve_dates(self._db, found.values())}
+        answers = []
+        for path, file_id, problem in order:
+            info = None if file_id is None else dated.get(file_id)
+            if info is None:
+                answers.append(FileDate(path, file_id, problem=problem or "no date"))
+                continue
+            answers.append(
+                FileDate(
+                    path,
+                    file_id,
+                    date=info.local,
+                    date_source=info.source.value,
+                    date_only=info.date_only,
+                    date_conflict=_conflict_text(info.conflict),
+                )
+            )
+        return tuple(answers)
 
     def find_root(self, path: str | Path) -> RootInfo | None:
         """The root that is exactly this folder, if there is one."""
