@@ -132,6 +132,15 @@ CATALOG: dict[str, str] = {
     "Choose a group to compare its files.": "اختر مجموعة لمقارنة ملفاتها.",
     "{count} files, {size} each": "عدد الملفات: {count}، حجم كل منها: {size}",
     "{count} files, {size} in all": "عدد الملفات: {count}، الحجم الكلي: {size}",
+    "this kind of file cannot be read": "لا يمكن قراءة هذا النوع من الملفات",
+    "an optional library that reads this kind of file is not installed": (
+        "المكتبة الاختيارية التي تقرأ هذا النوع من الملفات غير مثبتة"
+    ),
+    "the file is damaged": "الملف تالف",
+    "the file is incomplete": "الملف غير مكتمل",
+    "the file is empty": "الملف فارغ",
+    "the file could not be read from the disk": "تعذرت قراءة الملف من القرص",
+    "the picture is too large to open": "الصورة أكبر من أن تُفتح",
     "This picture cannot be shown: {reason}": "لا يمكن عرض هذه الصورة: {reason}",
     "Read the details of the files": "قراءة تفاصيل الملفات",
     "The details cannot be read: {reason}": "تعذّرت قراءة التفاصيل: {reason}",
