@@ -1,30 +1,37 @@
 """Pictures for the window: decoded off the GUI thread and kept in a small cache.
 
-``api.load_image`` needs no open library, so a thread pool decodes; the GUI thread turns the
-pixels into a ``QImage`` and keeps the most recently used ones.
+``api.load_image`` needs no open library, so a pool of plain Python threads decodes; the GUI
+thread turns the pixels into a ``QImage`` and keeps the most recently used ones.
 
-The pool and the object decoding threads report through live as long as the program, never
-as long as a page: a page (and its loader) can be deleted while one of its pictures is still
-being decoded, for example when the window is rebuilt in another language. Results reach a
-loader through a weak reference, and a loader that is gone simply does not get them. Letting
-each loader own its pool and its reporting object crashed the interpreter once that way.
+No Qt object belongs to a decoding thread or to a page's lifetime here: the threads are plain
+Python, and they report through one Qt object made once for the whole program. A page (and its
+loader) can be deleted while one of its pictures is decoded, for example when the window is
+rebuilt in another language; results reach a loader through a weak reference, and a loader
+that is gone does not get them. Earlier designs (a pool per loader, then Qt's thread-pool
+tasks owned from Python) crashed the interpreter now and then on Linux CI.
 """
 
 from __future__ import annotations
 
 import itertools
+import os
+import threading
 import weakref
 from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_for
 from pathlib import Path
 
 import shiboken6
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 
 from mediasift.api import ImageData, MediaSiftError, load_image
 from mediasift.gui.common import describe_error
 
 Key = tuple[str, int]  # (path, max side)
+
+WORKERS = max(2, min(4, os.cpu_count() or 2))
 
 
 def to_qimage(image: ImageData) -> QImage:
@@ -36,32 +43,27 @@ def to_qimage(image: ImageData) -> QImage:
 
 
 class _Signals(QObject):
-    # task number, loader number, key, ImageData or None, error text or None
-    done = Signal(int, int, object, object, object)
+    done = Signal(int, object, object, object)  # loader number, key, ImageData or None, error
 
 
 _numbers = itertools.count(1)
 _loaders: dict[int, weakref.ref[ImageLoader]] = {}
-# Every task handed to the pool, until its result is delivered: a task with no reference
-# left on the Python side can be collected while a thread still runs it.
-_running: dict[int, _Decode] = {}
-_shared: tuple[QThreadPool, _Signals] | None = None
+_executor = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="mediasift-pictures")
+_pending: set[Future[None]] = set()
+_pending_lock = threading.Lock()
+_signals: _Signals | None = None
 
 
-def _pool_and_signals() -> tuple[QThreadPool, _Signals]:
-    """The program's decoding pool and reporting object, made once on the GUI thread."""
-    global _shared
-    if _shared is None:
-        pool = QThreadPool()
-        pool.setMaxThreadCount(max(2, min(4, QThreadPool.globalInstance().maxThreadCount())))
-        signals = _Signals()
-        signals.done.connect(_deliver)
-        _shared = (pool, signals)
-    return _shared
+def _reporter() -> _Signals:
+    """The program's one reporting object, made on the GUI thread the first time it is needed."""
+    global _signals
+    if _signals is None:
+        _signals = _Signals()
+        _signals.done.connect(_deliver)
+    return _signals
 
 
-def _deliver(task: int, number: int, key: object, image: object, error: object) -> None:
-    _running.pop(task, None)
+def _deliver(number: int, key: object, image: object, error: object) -> None:
     ref = _loaders.get(number)
     loader = None if ref is None else ref()
     if loader is None or not shiboken6.isValid(loader):
@@ -70,25 +72,30 @@ def _deliver(task: int, number: int, key: object, image: object, error: object) 
     loader._done(key, image, error)
 
 
-class _Decode(QRunnable):
-    def __init__(self, task: int, number: int, key: Key, signals: _Signals) -> None:
-        super().__init__()
-        self.setAutoDelete(False)  # the Python side owns it, through ``_running``
-        self._task = task
-        self._number = number
-        self._key = key
-        self._signals = signals
+def _decode(signals: _Signals, number: int, key: Key) -> None:
+    """Runs on a decoding thread: read the picture, report it (or why not) to the GUI thread."""
+    path, side = key
+    try:
+        image = load_image(Path(path), side)
+    except MediaSiftError as exc:
+        signals.done.emit(number, key, None, describe_error(exc))
+    except (OSError, ValueError, MemoryError) as exc:
+        signals.done.emit(number, key, None, str(exc))
+    else:
+        signals.done.emit(number, key, image, None)
 
-    def run(self) -> None:
-        path, side = self._key
-        try:
-            image = load_image(Path(path), side)
-        except MediaSiftError as exc:
-            self._signals.done.emit(self._task, self._number, self._key, None, describe_error(exc))
-        except (OSError, ValueError, MemoryError) as exc:
-            self._signals.done.emit(self._task, self._number, self._key, None, str(exc))
-        else:
-            self._signals.done.emit(self._task, self._number, self._key, image, None)
+
+def _forget(future: Future[None]) -> None:
+    with _pending_lock:
+        _pending.discard(future)
+
+
+def wait_for_pictures(msecs: int = 30_000) -> bool:
+    """Wait until every picture being decoded is done. False on time-out."""
+    with _pending_lock:
+        running = set(_pending)
+    _done, not_done = wait_for(running, timeout=msecs / 1000)
+    return not not_done
 
 
 class ImageLoader(QObject):
@@ -109,7 +116,7 @@ class ImageLoader(QObject):
         self._cache: OrderedDict[Key, QImage] = OrderedDict()
         self._errors: dict[Key, str] = {}
         self._waiting: set[Key] = set()
-        self.pool, self._signals = _pool_and_signals()
+        self._signals = _reporter()
         self._number = next(_numbers)
         _loaders[self._number] = weakref.ref(self)
 
@@ -134,9 +141,10 @@ class ImageLoader(QObject):
         if key in self._cache or key in self._errors or key in self._waiting:
             return key
         self._waiting.add(key)
-        task = next(_numbers)
-        _running[task] = decode = _Decode(task, self._number, key, self._signals)
-        self.pool.start(decode)
+        future = _executor.submit(_decode, self._signals, self._number, key)
+        with _pending_lock:
+            _pending.add(future)
+        future.add_done_callback(_forget)
         return key
 
     def forget(self) -> None:
@@ -146,7 +154,7 @@ class ImageLoader(QObject):
 
     def wait(self, msecs: int = 30_000) -> bool:
         """Wait for every picture being decoded to finish (tests and shutting down)."""
-        return bool(self.pool.waitForDone(msecs))
+        return wait_for_pictures(msecs)
 
     def _done(self, key: object, image: object, error: object) -> None:
         if not isinstance(key, tuple):

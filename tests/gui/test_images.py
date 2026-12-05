@@ -89,4 +89,4 @@ def test_a_loader_deleted_while_decoding_is_safe(qtbot: QtBot, tmp_path: Path) -
     assert got == [ImageLoader.key(paths[0], 64)]
     from mediasift.gui import images
 
-    qtbot.waitUntil(lambda: not images._running, timeout=WAIT_MS)  # every task let go of
+    qtbot.waitUntil(lambda: not images._pending, timeout=WAIT_MS)  # every task let go of

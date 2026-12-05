@@ -55,22 +55,39 @@ _FLIP_TO_ORIENTATION = {0: 1, 3: 3, 5: 8, 6: 6}
 _TIFF_HEADS = (b"II*\x00", b"MM\x00*")
 _IFD_EXIF = 0x8769
 _IFD_GPS = 0x8825
+# How every supported RAW format starts: TIFF (DNG, CR2, NEF, ARW, PEF, SRW), Olympus ORF,
+# Panasonic RW2, Fujifilm RAF, and Canon CR3 (an ISO box "ftyp crx " after its size).
+_RAW_HEADS = (*_TIFF_HEADS, b"IIRO", b"IIRS", b"MMOR", b"IIU\x00", b"FUJIFILM")
+_CR3_BRAND = b"ftypcrx "
 
 
-_START = threading.Lock()
+def looks_like_raw(head: bytes) -> bool:
+    """True when ``head`` (the first 16 bytes) is how a supported RAW format starts.
+
+    LibRaw also recognises some cameras by file size alone and then decodes whatever bytes
+    are there. Random data of such a size was "decoded" and corrupted memory, crashing the
+    program later somewhere else; a damaged file could do the same. So nothing reaches
+    LibRaw that does not start like a real RAW file.
+    """
+    return any(head.startswith(sig) for sig in _RAW_HEADS) or head[4:12] == _CR3_BRAND
+
+
+# One thread at a time inside LibRaw. Decoding RAW files from several threads at once
+# crashed the interpreter (inside LibRaw's demosaic, on Linux CI, when the window decoded
+# every picture of a group together). RAW files are then decoded one after the other; JPEG,
+# PNG and HEIC are not affected. Reentrant, because start-up happens under it too.
+_LIBRAW = threading.RLock()
 _started = False
 
 
 def _import_rawpy() -> ModuleType | None:
     """Import rawpy and start LibRaw once, or None. Never raises.
 
-    The first use of rawpy from several threads at once can crash the interpreter inside
-    its lazy start-up (seen when the window decodes every picture of a group together).
-    So the import and one throwaway read happen once, under a lock; later callers only
+    The import and one throwaway read happen once, under the LibRaw lock; later callers only
     find the started library.
     """
     global _started
-    with _START:
+    with _LIBRAW:
         try:
             lib = importlib.import_module("rawpy")
         except Exception:  # noqa: BLE001 - a broken native library must read as "missing"
@@ -145,8 +162,11 @@ def _open_file(path: Path) -> Iterator[IO[bytes]]:
     except OSError as exc:
         raise ReaderError(f"cannot open the file: {exc}", kind="io") from exc
     with fp:
-        if not fp.read(1):
+        head = fp.read(16)
+        if not head:
             raise ReaderError("the file is empty", kind="empty")
+        if not looks_like_raw(head):
+            raise ReaderError("this is not a RAW file MediaSift can read", kind="unsupported")
         fp.seek(0)
         yield fp
 
@@ -204,7 +224,7 @@ class RawReader:
         """Size with rotation applied, plus whatever EXIF the file or its preview holds."""
         lib = self._library()
         try:
-            with _open_file(path) as fp, lib.imread(fp) as raw:
+            with _LIBRAW, _open_file(path) as fp, lib.imread(fp) as raw:
                 sizes = raw.sizes
                 flip = int(sizes.flip)
                 size = (int(sizes.width), int(sizes.height))
@@ -226,7 +246,7 @@ class RawReader:
             raise ValueError("max_side must be at least 1")
         lib = self._library()
         try:
-            with _open_file(path) as fp, lib.imread(fp) as raw:
+            with _LIBRAW, _open_file(path) as fp, lib.imread(fp) as raw:
                 sizes = raw.sizes
                 size = (int(sizes.width), int(sizes.height))
                 check_pixels(size, self.max_pixels)

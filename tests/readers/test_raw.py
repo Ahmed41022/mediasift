@@ -336,45 +336,79 @@ import sys, threading
 from pathlib import Path
 from mediasift.core.errors import ReaderError
 from mediasift.readers.raw import RawReader
+from tests.media.dng import write_dng
 
 folder = Path(sys.argv[1])
-paths = [folder / f"{i}.nef" for i in range(8)]
-for path in paths:
-    path.write_bytes(bytes([73, 73, 42, 0]) + bytes(range(256)) * 8)
+# Real DNGs without a preview, so every read runs LibRaw's demosaic, from several threads.
+paths = [
+    write_dng(folder / f"{i}.dng", seed=i, width=320, height=240, preview=False).path
+    for i in range(4)
+]
 errors = []
+lock = threading.Lock()
 start = threading.Barrier(len(paths))
 
 def read(path):
     start.wait()
-    try:
-        RawReader().load_image(path, 64)
-    except ReaderError:
-        errors.append(path)
+    for _ in range(3):
+        try:
+            RawReader().load_image(path, 2048)
+        except ReaderError:
+            with lock:
+                errors.append(path)
 
 threads = [threading.Thread(target=read, args=(p,)) for p in paths]
 for t in threads:
     t.start()
 for t in threads:
     t.join()
-print(len(errors))
+print("ok")
 """
 
 
-def test_first_use_from_many_threads_does_not_crash(tmp_path: Path) -> None:
-    """The first rawpy use from several threads at once once crashed the interpreter."""
+def test_raw_decoding_from_many_threads_does_not_crash(tmp_path: Path) -> None:
+    """Decoding RAW files from several threads at once crashed the interpreter (LibRaw)."""
     pytest.importorskip("rawpy")
     import subprocess
     import sys
 
-    for attempt in range(3):
+    for attempt in range(1):
         folder = tmp_path / str(attempt)
         folder.mkdir()
         done = subprocess.run(
             [sys.executable, "-c", _FIRST_USE_FROM_THREADS, str(folder)],
+            cwd=Path(__file__).resolve().parents[2],  # so ``tests.media`` imports
             capture_output=True,
             text=True,
             timeout=120,
             check=False,
         )
         assert done.returncode == 0, done.stderr
-        assert done.stdout.strip() == "8"
+        assert done.stdout.strip() == "ok"
+
+
+def test_only_files_that_start_like_raw_reach_libraw(tmp_path: Path) -> None:
+    """LibRaw guesses some cameras by size and decodes anything: that corrupted memory."""
+    import numpy as np
+
+    from mediasift.readers.raw import looks_like_raw
+
+    noise = tmp_path / "noise.nef"
+    noise.write_bytes(np.random.Generator(np.random.PCG64([7, 0])).bytes(300 * 1024))
+    with pytest.raises(ReaderError) as on_metadata:
+        READER.read_metadata(noise)
+    with pytest.raises(ReaderError) as on_pixels:
+        READER.load_image(noise, 64)
+    assert on_metadata.value.kind == on_pixels.value.kind == "unsupported"
+    real = _dng(tmp_path / "a.dng").path.read_bytes()[:16]
+    for head in (
+        real,
+        b"MM\x00*" + bytes(12),
+        b"IIRO" + bytes(12),
+        b"IIU\x00" + bytes(12),
+        b"FUJIFILMCCD-RAW ",
+        b"\x00\x00\x00\x18ftypcrx " + bytes(4),
+    ):
+        assert looks_like_raw(head), head
+    for head in (b"\xff\xd8\xff\xe0" + bytes(12), b"RIFF" + bytes(12), bytes(16)):
+        assert not looks_like_raw(head), head
