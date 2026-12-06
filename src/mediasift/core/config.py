@@ -62,6 +62,14 @@ class ActionSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolSettings:
+    """Programs MediaSift runs. Empty means "look on PATH"; a path given must exist."""
+
+    ffmpeg: str = ""
+    ffprobe: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Settings:
     """All settings."""
 
@@ -70,6 +78,7 @@ class Settings:
     similar: SimilarSettings = field(default_factory=SimilarSettings)
     keeper: KeeperSettings = field(default_factory=KeeperSettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
+    tools: ToolSettings = field(default_factory=ToolSettings)
 
 
 Check = Callable[[str, object], Any]
@@ -102,6 +111,13 @@ def _strings(key: str, value: object) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _program(key: str, value: object) -> str:
+    """A program's path, or empty for PATH. Blanks around it are a typo, not part of it."""
+    if not isinstance(value, str) or "\x00" in value:
+        raise ConfigError(f'{key}: expected the path of a program, or "" to look on PATH')
+    return value.strip()
+
+
 def _one_of(*allowed: str) -> Check:
     def check(key: str, value: object) -> str:
         if not isinstance(value, str) or value not in allowed:
@@ -131,6 +147,7 @@ _SECTIONS: dict[str, tuple[Callable[..., Any], dict[str, Check]]] = {
     ),
     "keeper": (KeeperSettings, {"prefer_folders": _strings, "avoid_folders": _strings}),
     "actions": (ActionSettings, {"backend": _one_of("quarantine", "trash")}),
+    "tools": (ToolSettings, {"ffmpeg": _program, "ffprobe": _program}),
 }
 
 

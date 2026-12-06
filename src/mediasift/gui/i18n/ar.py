@@ -141,6 +141,7 @@ CATALOG: dict[str, str] = {
     "the file is empty": "الملف فارغ",
     "the file could not be read from the disk": "تعذرت قراءة الملف من القرص",
     "the picture is too large to open": "الصورة أكبر من أن تُفتح",
+    "reading the file took too long": "استغرقت قراءة الملف وقتًا أطول من اللازم",
     "This picture cannot be shown: {reason}": "لا يمكن عرض هذه الصورة: {reason}",
     "Read the details of the files": "قراءة تفاصيل الملفات",
     "The details cannot be read: {reason}": "تعذّرت قراءة التفاصيل: {reason}",

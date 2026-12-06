@@ -21,7 +21,7 @@ from mediasift.db.files import ENABLED, FilesRepo, media_filter
 
 _FIELDS = (
     "width, height, orientation, taken_at, taken_source, camera_make, camera_model,"
-    " gps_lat, gps_lon, codec, extra"
+    " gps_lat, gps_lon, codec, extra, duration_ms, bitrate"
 )
 _NAMES = ("file_id", "reader", "reader_version", *_FIELDS.split(", "), "src_size", "src_mtime_ns")
 
@@ -115,13 +115,16 @@ def _row(value: MetadataValue) -> tuple[Any, ...]:
         data.gps_lon,
         clean_optional(data.codec),
         dump_json(data.extra),
+        data.duration_ms,
+        data.bitrate,
         value.src_size,
         value.src_mtime_ns,
     )
 
 
 def _metadata(row: tuple[Any, ...]) -> MediaMetadata:
-    width, height, orientation, taken_at, source, make, model, lat, lon, codec, extra = row
+    width, height, orientation, taken_at, source, make, model, lat, lon, codec, extra = row[:11]
+    duration_ms, bitrate = row[11:]
     return MediaMetadata(
         width=width,
         height=height,
@@ -134,4 +137,6 @@ def _metadata(row: tuple[Any, ...]) -> MediaMetadata:
         gps_lon=lon,
         codec=codec,
         extra=load_json(extra),
+        duration_ms=duration_ms,
+        bitrate=bitrate,
     )

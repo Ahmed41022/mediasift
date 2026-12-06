@@ -4,27 +4,37 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from mediasift.core import ffmpeg
 from mediasift.core.plugins import Registry
-from mediasift.core.types import IMAGE_EXTENSIONS, media_type_for
+from mediasift.core.types import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, media_type_for
 from mediasift.readers import (
     HeifReader,
     PillowReader,
     RawReader,
+    VideoReader,
     default_readers,
     reader_for,
     unavailable_extensions,
 )
 
 
-def test_default_readers_are_pillow_heif_raw_in_that_order() -> None:
+@pytest.fixture(autouse=True)
+def _tools_on_path() -> Iterator[None]:
+    ffmpeg.configure()
+    yield
+    ffmpeg.configure()
+
+
+def test_default_readers_are_pillow_heif_raw_video_in_that_order() -> None:
     readers = default_readers()
-    assert [r.name for r in readers] == ["pillow", "heif", "raw"]
-    assert [type(r) for r in readers] == [PillowReader, HeifReader, RawReader]
-    assert len(readers) == 3
+    assert [r.name for r in readers] == ["pillow", "heif", "raw", "video"]
+    assert [type(r) for r in readers] == [PillowReader, HeifReader, RawReader, VideoReader]
+    assert len(readers) == 4
     assert readers.get("heif").extensions == {".heic", ".heif", ".hif"}
 
 
@@ -33,12 +43,12 @@ def test_each_call_gives_a_new_registry() -> None:
     assert isinstance(default_readers(), Registry)
 
 
-def test_readers_cover_exactly_the_image_extensions() -> None:
+def test_readers_cover_exactly_the_image_and_video_extensions() -> None:
     seen: set[str] = set()
     for reader in default_readers():
         assert not (seen & reader.extensions), f"{reader.name} overlaps an earlier reader"
         seen |= reader.extensions
-    assert seen == IMAGE_EXTENSIONS
+    assert seen == IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 
 
 @pytest.mark.parametrize(
@@ -57,7 +67,9 @@ def test_readers_cover_exactly_the_image_extensions() -> None:
         ("x.srw", "raw"),
         ("archive.tar.jpg", "pillow"),
         (".jpg.png", "pillow"),
-        ("x.mp4", None),
+        ("x.mp4", "video"),
+        ("CLIP.MOV", "video"),
+        ("x.webm", "video"),
         ("x.mp3", None),
         ("x.txt", None),
         ("noextension", None),
@@ -77,7 +89,7 @@ def test_reader_for_goes_by_extension(name: str, expected: str | None) -> None:
 def test_every_image_extension_agrees_with_the_core_types() -> None:
     for ext in IMAGE_EXTENSIONS:
         assert media_type_for(f"x{ext}") is not None
-    assert reader_for("x.mp4") is None and media_type_for("x.mp4") is not None
+    assert reader_for("x.mp3") is None and media_type_for("x.mp3") is not None
 
 
 def test_an_unavailable_reader_is_still_returned(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,13 +99,18 @@ def test_an_unavailable_reader_is_still_returned(monkeypatch: pytest.MonkeyPatch
     assert reader is not None and reader.name == "heif" and reader.available() is False
 
 
-def test_unavailable_extensions_follow_the_libraries(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unavailable_extensions_follow_the_libraries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     assert ".jpg" not in unavailable_extensions()
+    ffmpeg.configure(str(tmp_path / "ffmpeg.exe"), str(tmp_path / "ffprobe.exe"))
+    assert unavailable_extensions() == VIDEO_EXTENSIONS
     monkeypatch.setitem(sys.modules, "pi_heif", None)
     monkeypatch.setitem(sys.modules, "pillow_heif", None)
-    assert unavailable_extensions() == HeifReader.extensions
+    assert unavailable_extensions() == HeifReader.extensions | VIDEO_EXTENSIONS
     monkeypatch.setitem(sys.modules, "rawpy", None)
-    assert unavailable_extensions() == HeifReader.extensions | RawReader.extensions
+    expected = HeifReader.extensions | RawReader.extensions | VIDEO_EXTENSIONS
+    assert unavailable_extensions() == expected
 
 
 def test_explicit_readers_can_be_passed(monkeypatch: pytest.MonkeyPatch) -> None:

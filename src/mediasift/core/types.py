@@ -33,6 +33,8 @@ class MatchKind(StrEnum):
     EXACT = "exact"
     SIMILAR_IMAGE = "similar_image"
     BURST = "burst"
+    SIMILAR_VIDEO = "similar_video"
+    VIDEO_CLIP = "video_clip"
 
 
 class Choice(StrEnum):
@@ -124,7 +126,10 @@ class FileRecord:
 
 @dataclass(frozen=True, slots=True)
 class MediaMetadata:
-    """Facts read from a file. Unknown values are None."""
+    """Facts read from a file. Unknown values are None.
+
+    ``duration_ms`` and ``bitrate`` (bits a second, the whole file) are for video and audio.
+    """
 
     width: int | None = None
     height: int | None = None
@@ -137,6 +142,8 @@ class MediaMetadata:
     gps_lon: float | None = None
     codec: str | None = None
     extra: Mapping[str, Any] = field(default_factory=dict)
+    duration_ms: int | None = None
+    bitrate: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

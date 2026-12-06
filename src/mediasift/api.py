@@ -22,7 +22,7 @@ from mediasift.actions.plan import ActionPlan, build_plan
 from mediasift.actions.recovery import recover
 from mediasift.actions.undo import UndoReport
 from mediasift.actions.undo import undo as undo_session
-from mediasift.core import paths
+from mediasift.core import ffmpeg, paths
 from mediasift.core.config import Settings, config_path, library_dir, load_settings
 from mediasift.core.errors import (
     ActionError,
@@ -618,8 +618,10 @@ class ImageData:
 def load_image(path: str | Path, max_side: int = 512) -> ImageData:
     """Decode a picture for showing it, reduced so its longer side is at most ``max_side``.
 
+    For a video it is the poster frame, a little way in (``readers.video.poster_time``).
     Needs no library, so any thread may call it. Raises ``ReaderError`` when the file is
-    not a picture, its optional library is missing, or it cannot be decoded.
+    not a picture or a video, its optional library or ffmpeg is missing, or it cannot be
+    decoded.
     """
     if max_side < 1:
         raise ValueError("max_side must be at least 1")
@@ -656,12 +658,14 @@ class Library:
     ) -> Self:
         """Open the library in ``path``, or in the default place (see ``library_dir``).
 
-        Settings come from the library's ``config.toml`` unless given. Writing creates the
+        Settings come from the library's ``config.toml`` unless given; its ``[tools]`` choose
+        the ffmpeg and ffprobe this process uses from now on. Writing creates the
         library when it is new and raises ``LibraryBusy`` when another process writes;
         reading needs an existing library and never waits for a writer.
         """
         folder = library_dir(path)
         chosen = settings if settings is not None else load_settings(config_path(folder))
+        ffmpeg.configure(chosen.tools.ffmpeg, chosen.tools.ffprobe)
         db = Database.open(folder, write=write)
         try:
             if write:

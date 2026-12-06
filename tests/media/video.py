@@ -13,14 +13,18 @@ from tests.media.ffmpeg_util import requires_ffmpeg, run_ffmpeg
 
 __all__ = [
     "SOURCES",
+    "audio_only",
     "clip_of_longer",
+    "irregular_frame_rate",
     "make_video",
     "no_audio",
     "reencode",
     "requires_ffmpeg",
     "rotated",
     "scaled",
+    "tagged",
     "to_container",
+    "transposed",
     "trim",
     "truncated_video",
     "variable_frame_rate",
@@ -190,3 +194,69 @@ def truncated_video(src: Path, out: Path, fraction: float = 0.6) -> Path:
     """The first part of the bytes of ``src``: a recording cut short."""
     out.write_bytes(truncated(src.read_bytes(), fraction))
     return out
+
+
+def irregular_frame_rate(src: Path, out: Path, kept: float = 0.6) -> Path:
+    """Randomly drop frames but keep every kept frame's time: a true variable frame rate.
+
+    Unlike :func:`variable_frame_rate`, which renumbers the frames (a shorter, faster video),
+    the duration stays and the gaps between frames vary, as in a phone recording.
+    """
+    return run_ffmpeg(
+        [
+            "-i",
+            str(src),
+            "-vf",
+            f"select='lt(random(7),{kept})'",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-an",
+        ],
+        out,
+    )
+
+
+def transposed(src: Path, out: Path, direction: str = "cclock") -> Path:
+    """The pixels themselves turned a quarter (``clock`` or ``cclock``), losslessly.
+
+    ``rotated(src, out, 90)`` shows like ``transposed(src, out, "cclock")``.
+    """
+    return run_ffmpeg(
+        [
+            "-i",
+            str(src),
+            "-vf",
+            f"transpose={direction}",
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+        ],
+        out,
+    )
+
+
+def audio_only(src: Path, out: Path) -> Path:
+    """Only the audio stream of ``src``, in the container ``out`` names (an ``.mp4`` too)."""
+    return run_ffmpeg(["-i", str(src), "-vn", "-c:a", "copy"], out)
+
+
+def tagged(src: Path, out: Path, tags: dict[str, str]) -> Path:
+    """Re-mux with container tags, such as ``creation_time`` or Apple's QuickTime keys.
+
+    For ``.mov`` and ``.mp4`` outputs: ``use_metadata_tags`` makes the mov muxer write any
+    key (a Live Photo's ``com.apple.quicktime.content.identifier``).
+    """
+    meta: list[str] = []
+    for key, value in tags.items():
+        meta += ["-metadata", f"{key}={value}"]
+    return run_ffmpeg(["-i", str(src), "-c", "copy", *meta, "-movflags", "use_metadata_tags"], out)

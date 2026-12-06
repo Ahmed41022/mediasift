@@ -45,6 +45,7 @@ def reader_problem(kind: str) -> str | None:
         "empty": tr("the file is empty"),
         "io": tr("the file could not be read from the disk"),
         "too_large": tr("the picture is too large to open"),
+        "timeout": tr("reading the file took too long"),
     }
     return reasons.get(kind)
 

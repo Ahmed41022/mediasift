@@ -24,6 +24,8 @@ MAX_ISSUES = 1000
 CHANGED = "changed"
 
 # Kinds of ReaderError that say nothing about the content, so they are tried again next time.
+# "timeout" is deliberately not one: a file that took too long to decode will take too long
+# again, and retrying it would stall every later pass until the file changes.
 TRANSIENT_KINDS = frozenset({PLACEHOLDER, "unavailable", "missing", "permission", "locked", "io"})
 
 # ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION: the file is open in another program.

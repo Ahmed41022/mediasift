@@ -1,4 +1,4 @@
-"""The built-in image readers, found by file extension."""
+"""The built-in readers (images, then video), found by file extension."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from mediasift.core.plugins import Reader, Registry
 from mediasift.readers.heif import HeifReader
 from mediasift.readers.image import PillowReader
 from mediasift.readers.raw import RawReader
+from mediasift.readers.video import VideoReader
 
 
 def default_readers() -> Registry[Reader]:
@@ -18,6 +19,7 @@ def default_readers() -> Registry[Reader]:
     registry.register(PillowReader())
     registry.register(HeifReader())
     registry.register(RawReader())
+    registry.register(VideoReader())
     return registry
 
 
@@ -29,9 +31,9 @@ def _shared() -> Registry[Reader]:
 def reader_for(path: Path | str, readers: Iterable[Reader] | None = None) -> Reader | None:
     """The reader that handles ``path`` by its extension (any case), or None.
 
-    A reader whose optional library is missing is still returned: callers check
-    ``available()`` and report the skipped file, which is better than treating a
-    HEIC photo as "not an image".
+    A reader whose optional library (or program, for video) is missing is still returned:
+    callers check ``available()`` and report the skipped file, which is better than treating
+    a HEIC photo as "not an image".
     """
     extension = Path(path).suffix.lower()
     for reader in _shared() if readers is None else readers:

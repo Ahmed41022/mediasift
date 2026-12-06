@@ -22,6 +22,7 @@ def test_defaults_without_a_file(tmp_path: Path) -> None:
     assert settings.similar.burst_seconds == 5
     assert settings.jobs.workers == 0
     assert settings.actions.backend == "quarantine"
+    assert (settings.tools.ffmpeg, settings.tools.ffprobe) == ("", "")  # look on PATH
     with pytest.raises(FrozenInstanceError):
         settings.jobs.workers = 3  # type: ignore[misc]
 
@@ -46,6 +47,9 @@ def test_every_setting(tmp_path: Path) -> None:
         avoid_folders = ["D:/Downloads"]
         [actions]
         backend = "trash"
+        [tools]
+        ffmpeg = 'C:/Program Files/ffmpeg/bin/ffmpeg.exe'
+        ffprobe = " /opt/ffmpeg/ffprobe "
         """,
     )
     settings = load_settings(path)
@@ -58,6 +62,8 @@ def test_every_setting(tmp_path: Path) -> None:
     assert settings.keeper.prefer_folders == ("D:/Photos",)
     assert settings.keeper.avoid_folders == ("D:/Downloads",)
     assert settings.actions.backend == "trash"
+    assert settings.tools.ffmpeg == "C:/Program Files/ffmpeg/bin/ffmpeg.exe"
+    assert settings.tools.ffprobe == "/opt/ffmpeg/ffprobe"
 
 
 def test_partial_file_keeps_other_defaults(tmp_path: Path) -> None:
@@ -94,6 +100,10 @@ def test_byte_order_mark(tmp_path: Path) -> None:
         ("[keeper]\nprefer_folders = [[]]", "keeper.prefer_folders"),
         ("[actions]\nbackend = 'delete'", "actions.backend"),
         ("[actions]\nbackend = ['trash']", "actions.backend"),
+        ("[tools]\nffmpeg = 3", "tools.ffmpeg"),
+        ("[tools]\nffprobe = ['ffprobe']", "tools.ffprobe"),
+        ('[tools]\nffprobe = "a\\u0000b"', "tools.ffprobe"),
+        ("[tools]\nfpcalc = 'x'", "tools.fpcalc"),
     ],
 )
 def test_errors_name_the_key(tmp_path: Path, text: str, named: str) -> None:
