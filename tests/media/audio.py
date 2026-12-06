@@ -22,7 +22,11 @@ __all__ = [
     "noise",
     "read_wav",
     "requires_ffmpeg",
+    "resampled",
     "retag",
+    "silence",
+    "song",
+    "sound_video",
     "strip_tags",
     "tone",
     "trim_samples",
@@ -79,6 +83,40 @@ def noise(seed: int, duration: float = 1.5, rate: int = RATE) -> Samples:
     return (rng.uniform(-0.4, 0.4, int(duration * rate))).astype(np.float32)
 
 
+def song(seed: int, duration: float = 4.0, rate: int = RATE) -> Samples:
+    """A tune over a bass line and drum-like noise hits, all from the seed.
+
+    Richer than :func:`melody` alone, as real music is: the hits spread energy over every
+    band at their own moments, and the bass adds harmonics of its own, so the spectrum
+    changes in many places at once rather than one note at a time.
+    """
+    rng = np.random.Generator(np.random.PCG64(seed + 10_000))
+    n = int(duration * rate)
+    lead = melody(seed + 10_000, duration, rate).astype(np.float64)  # not melody(seed)
+    bass = np.zeros(n)
+    beat = int(0.5 * rate)
+    root = 55.0 * 2 ** (int(rng.integers(0, 12)) / 12)
+    for start in range(0, n, beat):
+        freq = root * 2 ** (int(rng.choice([0, 3, 5, 7, 10])) / 12)
+        t = np.arange(min(beat, n - start)) / rate
+        tone = sum(a * np.sin(2 * np.pi * freq * k * t) for k, a in ((1, 1.0), (2, 0.6), (4, 0.4)))
+        bass[start : start + t.size] = tone * np.exp(-3 * t)
+    hits = np.zeros(n)
+    step = int(0.25 * rate)
+    length = int(0.08 * rate)
+    for start in range(0, n - length, step):
+        if rng.random() < 0.6:
+            decay = np.exp(-np.arange(length) / (0.015 * rate))
+            hits[start : start + length] += rng.uniform(-1, 1, length) * decay
+    mix = 0.6 * lead + 0.25 * bass + 0.2 * hits
+    return (0.8 * mix / max(1e-9, float(np.abs(mix).max()))).astype(np.float32)
+
+
+def silence(duration: float = 2.0, rate: int = RATE) -> Samples:
+    """Digital silence."""
+    return np.zeros(int(duration * rate), np.float32)
+
+
 def add_silence(
     samples: Samples, lead: float = 0.5, trail: float = 0.5, rate: int = RATE
 ) -> Samples:
@@ -122,6 +160,11 @@ def encode(src_wav: Path, out: Path, bitrate: str | None = None) -> Path:
     return run_ffmpeg(args, out)
 
 
+def resampled(src: Path, out: Path, rate: int) -> Path:
+    """The same sound at another sample rate (ffmpeg's resampler), as a 16-bit WAV."""
+    return run_ffmpeg(["-i", str(src), "-ar", str(rate), "-c:a", "pcm_s16le"], out)
+
+
 def retag(src: Path, out: Path, tags: dict[str, str]) -> Path:
     """Copy the audio and write new tags (title, artist, album ...)."""
     return run_ffmpeg_with_tags(["-i", str(src), "-c", "copy"], out, tags)
@@ -130,3 +173,41 @@ def retag(src: Path, out: Path, tags: dict[str, str]) -> Path:
 def strip_tags(src: Path, out: Path) -> Path:
     """Copy the audio without any tags."""
     return run_ffmpeg(["-i", str(src), "-c", "copy"], out)
+
+
+# Pictures to put sound under: lavfi sources that look nothing alike.
+_PICTURES = {
+    "mandelbrot": "mandelbrot=size={w}x{h}:rate={fps}:start_scale=3.0:end_scale=0.05",
+    "life": "life=size={w}x{h}:rate={fps}:ratio=0.15:seed=7:mold=10:life_color=#00ff00",
+    "testsrc2": "testsrc2=size={w}x{h}:rate={fps}",
+}
+
+
+def sound_video(
+    sound: Path,
+    out: Path,
+    picture: str | Path = "mandelbrot",
+    *,
+    codec: str = "aac",
+    bitrate: str | None = "48k",
+    size: tuple[int, int] = (160, 120),
+    fps: int = 10,
+) -> Path:
+    """A video whose sound is ``sound`` (any audio file) and whose picture is ``picture``.
+
+    ``picture`` is a lavfi source name (``mandelbrot``, ``life``, ``testsrc2``) or a video
+    file whose picture is kept as it is. The video lasts as long as the sound. ``codec`` is
+    an ffmpeg audio encoder (``aac``, ``libopus``, ``libmp3lame``, ``pcm_s16le``); the
+    container follows the suffix of ``out``. The same sound under two pictures, or under
+    one picture with two codecs, gives the copies whose sound is all they share.
+    """
+    if isinstance(picture, Path):
+        video = ["-i", str(picture)]
+        encode_video = ["-c:v", "copy"]
+    else:
+        w, h = size
+        video = ["-f", "lavfi", "-i", _PICTURES[picture].format(w=w, h=h, fps=fps)]
+        encode_video = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
+    audio = ["-c:a", codec] + (["-b:a", bitrate] if bitrate is not None else [])
+    args = [*video, "-i", str(sound), "-map", "0:v:0", "-map", "1:a:0", *encode_video, *audio]
+    return run_ffmpeg([*args, "-shortest"], out)
