@@ -1,0 +1,8 @@
+{
+  "_comment": "Whole-video matching floors on a generated set (docs/PLAN.md 4): 10 originals x 10 copies, 11 negatives. Measured 1.000 everywhere with ffmpeg 7.1 (Windows) and 6.1 (Linux). With 10 originals a recall of 0.95 means every copy; the sound-only floor allows one miss. Lowering a number needs an entry in DECISIONS.md.",
+  "similar_video": {
+    "strict": {"precision": 0.98, "recall": 0.95, "recall_sound_only": 0.9},
+    "normal": {"precision": 0.98, "recall": 0.95, "recall_sound_only": 0.9},
+    "loose": {"precision": 0.98, "recall": 0.95, "recall_sound_only": 0.9}
+  }
+}
