@@ -19,7 +19,7 @@ from PIL import Image
 
 from tests.media.audio import melody, write_wav
 from tests.media.corrupt import truncated
-from tests.media.ffmpeg_util import requires_ffmpeg, run_ffmpeg
+from tests.media.ffmpeg_util import requires_ffmpeg, run_ffmpeg, run_ffmpeg_with_tags
 from tests.media.images import scene
 
 __all__ = [
@@ -423,9 +423,9 @@ def tagged(src: Path, out: Path, tags: dict[str, str]) -> Path:
     """Re-mux with container tags, such as ``creation_time`` or Apple's QuickTime keys.
 
     For ``.mov`` and ``.mp4`` outputs: ``use_metadata_tags`` makes the mov muxer write any
-    key (a Live Photo's ``com.apple.quicktime.content.identifier``).
+    key (a Live Photo's ``com.apple.quicktime.content.identifier``). Written without the
+    bit-exact flags of :func:`run_ffmpeg`: ffmpeg 9 then leaves ``creation_time`` out.
     """
-    meta: list[str] = []
-    for key, value in tags.items():
-        meta += ["-metadata", f"{key}={value}"]
-    return run_ffmpeg(["-i", str(src), "-c", "copy", *meta, "-movflags", "use_metadata_tags"], out)
+    return run_ffmpeg_with_tags(
+        ["-i", str(src), "-c", "copy", "-movflags", "use_metadata_tags"], out, tags
+    )
