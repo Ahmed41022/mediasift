@@ -138,8 +138,11 @@ def test_the_groups_are_the_copies_and_nothing_else(matched: Matched) -> None:
 def test_each_copy_is_confirmed_by_its_picture(matched: Matched, variant: str) -> None:
     group = matched.group_with("s1/original.mp4")
     names = [matched.name(m.file_id) for m in group.members]
-    # Confirmed against the centre; when the copy is the centre, the original is.
-    name = "s1/original.mp4" if names[0] == COPY_NAMES[variant] else COPY_NAMES[variant]
+    # Confirmed against the centre; when the copy is the centre, the original is. Stored
+    # members come back by distance, so a copy at distance 0 may come before the centre.
+    centre = next(m for m in group.members if m.evidence.get("centre"))
+    centre_name = matched.name(centre.file_id)
+    name = "s1/original.mp4" if centre_name == COPY_NAMES[variant] else COPY_NAMES[variant]
     member = group.members[names.index(name)]
     assert member.evidence["by"] == "picture", member.evidence
     assert member.evidence["agree"] >= AGREE_SHARE
@@ -208,7 +211,9 @@ def test_one_song_under_two_scenes_is_grouped_by_sound_only_the_known_risk_never
 @needs_ffmpeg
 def test_groups_carry_the_evidence_that_decided(matched: Matched) -> None:
     group = matched.group_with("s1/original.mp4")
-    centre, *members = group.members
+    # Found by its mark: stored members come back by distance, and copies can be at 0 too.
+    centre = next(m for m in group.members if m.evidence.get("centre"))
+    members = [m for m in group.members if m is not centre]
     assert centre.evidence == {"centre": True} and centre.distance == 0.0
     sizes = [matched.records[matched.name(m.file_id)].signature.size for m in group.members]
     assert group.reclaimable_bytes == sum(sizes) - max(sizes)

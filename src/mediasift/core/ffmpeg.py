@@ -687,7 +687,18 @@ def parse_creation_time(value: object) -> datetime | None:
     1971 are ignored: no digital video carries such a date honestly.
     """
     text = _text(value)
-    found = None if text is None else _CREATION.fullmatch(text.strip())
+    if text is None:
+        return None
+    # ffmpeg 9 joins a tag found in several places with ";": the first real date counts.
+    for part in text.split(";"):
+        parsed = _creation(part)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _creation(text: str) -> datetime | None:
+    found = _CREATION.fullmatch(text.strip())
     if found is None:
         return None
     year, month, day, hour, minute, second, fraction, zone = found.groups()
