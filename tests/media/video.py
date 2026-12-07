@@ -1,4 +1,8 @@
-"""Short generated videos and the variants named in the test plan (ffmpeg lavfi sources).
+"""Short generated videos and the variants named in the test plan.
+
+The lavfi sources (``testsrc2``, ``mandelbrot``, ``life``) are cheap but look almost the
+same from one moment to the next; :func:`scene_video` makes videos whose content changes
+over time, for anything that has to tell moments apart.
 
 Each function takes an output path (and a source path for variants) and returns the
 output path. Mark tests with :data:`requires_ffmpeg` so they skip cleanly without it.
@@ -6,15 +10,24 @@ output path. Mark tests with :data:`requires_ffmpeg` so they skip cleanly withou
 
 from __future__ import annotations
 
+import math
+from contextlib import suppress
 from pathlib import Path
 
+import numpy as np
+from PIL import Image
+
+from tests.media.audio import melody, write_wav
 from tests.media.corrupt import truncated
 from tests.media.ffmpeg_util import requires_ffmpeg, run_ffmpeg
+from tests.media.images import scene
 
 __all__ = [
+    "CUT_OFFSET",
     "SOURCES",
     "audio_only",
     "clip_of_longer",
+    "frame_rate",
     "irregular_frame_rate",
     "make_video",
     "no_audio",
@@ -22,6 +35,8 @@ __all__ = [
     "requires_ffmpeg",
     "rotated",
     "scaled",
+    "scene_frames",
+    "scene_video",
     "tagged",
     "to_container",
     "transposed",
@@ -32,6 +47,19 @@ __all__ = [
 
 SOURCES = ("testsrc2", "mandelbrot", "life")
 _TONES = {"testsrc2": 440, "mandelbrot": 330, "life": 550}
+
+CUT_OFFSET = 0.0
+"""Seconds after each whole ``scene_seconds`` step at which :func:`scene_video` cuts.
+
+Video signatures sample every half second, and ffmpeg's ``fps`` filter (rounding to the
+nearest output time) shows for the sample at ``t`` the last frame before ``t + 0.25``. Cuts
+on whole seconds are then a quarter second away from every picture a sample shows, so a
+copy whose frames come a little earlier or later (another frame rate, dropped frames) still
+shows the same scene at every sample. Sampling that rounds the other way would need 0.25.
+"""
+
+_SCENE_MARGIN = 1.5
+"""Scenes are rendered this much larger than the video, so the view can pan and zoom."""
 
 
 def make_video(
@@ -77,6 +105,147 @@ def make_video(
     ]
     args += ["-c:a", "aac", "-b:a", "48k"] if audio else ["-an"]
     return run_ffmpeg(args, out)
+
+
+def _scene_cut(t: float, scene_seconds: float) -> tuple[int, float]:
+    """Which scene shows at ``t`` seconds and how far through it (0..1) the view has moved.
+
+    Cuts are at ``CUT_OFFSET + k * scene_seconds`` for k = 1, 2...
+    """
+    number = max(0, math.floor((t - CUT_OFFSET) / scene_seconds))
+    start = number * scene_seconds + CUT_OFFSET if number else 0.0
+    length = scene_seconds if number else scene_seconds + CUT_OFFSET
+    return number, (t - start) / length
+
+
+def _view(seed: int, number: int, size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """Start and end windows (left, top, width) of scene ``number``'s pan and zoom.
+
+    The view moves slowly (a few percent of the picture over a scene): what changes the
+    picture from one sample to the next is mostly the cuts, as in ordinary footage.
+    """
+    w, h = size
+    big_w, big_h = w * _SCENE_MARGIN, h * _SCENE_MARGIN
+    rng = np.random.Generator(np.random.PCG64([seed, number, 5]))
+    width = float(rng.uniform(0.7, 0.8)) * big_w
+    left = float(rng.uniform(0.05, 0.95) * (big_w - width))
+    top = float(rng.uniform(0.05, 0.95) * (big_h - width * h / w))
+    start = np.array([left, top, width])
+    move = rng.uniform(-0.05, 0.05, size=3) * np.array([w, h, w])
+    end = start + move
+    end[2] = min(end[2], big_w * 0.85)
+    end[0] = float(np.clip(end[0], 0, big_w - end[2]))
+    end[1] = float(np.clip(end[1], 0, big_h - end[2] * h / w))
+    return start, end
+
+
+def scene_frames(
+    seed: int,
+    *,
+    duration: float,
+    size: tuple[int, int] = (160, 120),
+    fps: int = 15,
+    scene_seconds: float = 1.0,
+    black_intro: float = 0.0,
+    fade: float = 0.0,
+) -> list[np.ndarray]:
+    """The RGB frames of :func:`scene_video`, (height, width, 3) uint8 each.
+
+    Scene ``k`` is ``images.scene`` of a seed derived from ``seed`` and ``k``, slowly panned
+    and zoomed; a new scene starts every ``scene_seconds`` (see :data:`CUT_OFFSET`). Frames
+    before ``black_intro`` are black, and the picture then fades in over ``fade`` seconds.
+    The content at a moment depends only on the time, not on ``fps``.
+    """
+    w, h = size
+    big = (round(w * _SCENE_MARGIN), round(h * _SCENE_MARGIN))
+    pictures: dict[int, Image.Image] = {}
+    frames = []
+    for index in range(max(1, round(duration * fps))):
+        t = index / fps
+        number, progress = _scene_cut(t, scene_seconds)
+        if number not in pictures:
+            pictures[number] = scene(seed * 1000 + number, big)
+        start, end = _view(seed, number, size)
+        left, top, width = (float(v) for v in start + (end - start) * progress)
+        box = (left, top, left + width, top + width * h / w)
+        frame = np.asarray(
+            pictures[number].resize(size, Image.Resampling.BILINEAR, box=box), dtype=np.float64
+        )
+        if t < black_intro:
+            frame = frame * 0.0
+        elif fade > 0 and t < black_intro + fade:
+            frame = frame * ((t - black_intro) / fade)
+        frames.append(np.clip(np.rint(frame), 0, 255).astype(np.uint8))
+    return frames
+
+
+def scene_video(
+    out: Path,
+    seed: int = 1,
+    *,
+    duration: float = 6.0,
+    size: tuple[int, int] = (160, 120),
+    fps: int = 15,
+    scene_seconds: float = 1.0,
+    black_intro: float = 0.0,
+    fade: float = 0.0,
+    audio: bool = False,
+) -> Path:
+    """H.264 video of :func:`scene_frames`; with ``audio``, an AAC melody of ``seed`` too.
+
+    Unrelated seeds give unrelated videos; the same seed at another ``fps`` gives the same
+    content sampled at other moments.
+    """
+    w, h = size
+    frames = scene_frames(
+        seed,
+        duration=duration,
+        size=size,
+        fps=fps,
+        scene_seconds=scene_seconds,
+        black_intro=black_intro,
+        fade=fade,
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    raw = out.with_name(out.name + ".frames.rgb")
+    sound = out.with_name(out.name + ".audio.wav")
+    try:
+        raw.write_bytes(b"".join(frame.tobytes() for frame in frames))
+        args = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps)]
+        args += ["-i", str(raw)]
+        if audio:
+            write_wav(sound, melody(seed, duration=math.ceil(duration)))
+            args += ["-i", str(sound), "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "48k"]
+        else:
+            args += ["-an"]
+        args += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
+        args += ["-g", str(fps), "-t", f"{len(frames) / fps:.6f}"]
+        return run_ffmpeg(args, out)
+    finally:
+        for temporary in (raw, sound):
+            with suppress(FileNotFoundError):
+                temporary.unlink()
+
+
+def frame_rate(src: Path, out: Path, fps: int = 15) -> Path:
+    """A copy at another constant frame rate (frames dropped or repeated by time)."""
+    return run_ffmpeg(
+        [
+            "-i",
+            str(src),
+            "-vf",
+            f"fps={fps}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+        ],
+        out,
+    )
 
 
 def reencode(src: Path, out: Path, *, crf: int = 32, codec: str = "libx264") -> Path:

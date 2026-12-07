@@ -847,9 +847,18 @@ def _decode_limit(path: Path, timeout: float | None, duration: float | None) -> 
     return decode_timeout(probe(path).duration)
 
 
-def _ffmpeg(path: Path, start: float, duration: float | None, *outputs: str) -> list[str]:
-    """An ffmpeg command reading the local file ``path`` (seeking first) into ``outputs``."""
+def _ffmpeg(
+    path: Path, start: float, duration: float | None, *outputs: str, threads: int | None = None
+) -> list[str]:
+    """An ffmpeg command reading the local file ``path`` (seeking first) into ``outputs``.
+
+    ``threads`` limits the decoder's threads; None leaves ffmpeg's choice (one per core).
+    """
     before, after = _window(start, duration)
+    if threads is not None:
+        if threads < 1:
+            raise ValueError("threads must be at least 1")
+        before = [*before, "-threads", str(threads)]
     return [
         str(_tool("ffmpeg")),
         "-nostdin",
@@ -874,6 +883,7 @@ def frames(
     duration: float | None = None,
     timeout: float | None = None,
     cancelled: Cancelled | None = None,
+    threads: int | None = None,
 ) -> Iterator[Frame]:
     """Pictures of the first video stream sampled ``rate`` times a second, by time.
 
@@ -881,7 +891,8 @@ def frames(
     frames do not shift the samples. The display rotation is applied, so frames are upright;
     each is scaled with an area filter to exactly ``width`` x ``height`` 8-bit gray.
     ``timeout`` defaults to :func:`decode_timeout` of ``duration``, or of the file's
-    duration (one extra ffprobe run). A short last block is dropped.
+    duration (one extra ffprobe run). A short last block is dropped. ``threads`` limits the
+    decoder's threads, for callers that run several decoders at once.
 
     Problems with the file and the tools are raised here, like :func:`probe`; ffmpeg starts
     on the first ``next()``, and decoding errors (a file without a video stream is
@@ -889,12 +900,14 @@ def frames(
     """
     if width < 1 or height < 1:
         raise ValueError("width and height must be at least 1")
+    if threads is not None and threads < 1:
+        raise ValueError("threads must be at least 1")
     filters = f"fps={_ratio(rate, 'rate')},scale={width}:{height}:flags=area,format=gray"
     _window(start, duration)  # refuses a bad window before anything is opened
     absolute = _input(path)
     limit = _decode_limit(absolute, timeout, duration)
     outputs = ("-map", "0:V:0", "-vf", filters, "-f", "rawvideo", "-pix_fmt", "gray")
-    cmd = _ffmpeg(absolute, start, duration, *outputs)
+    cmd = _ffmpeg(absolute, start, duration, *outputs, threads=threads)
     size = width * height
     blocks = _stream(
         cmd,
