@@ -1,0 +1,4 @@
+{
+  "_comment": "Clip-finding floors on a generated set (docs/PLAN.md 4): recall of planted clips with both ends of the range within 1 s, precision against copies at other speeds and unrelated videos. Lowering a number needs an entry in DECISIONS.md.",
+  "video_clip": {"recall": 0.95, "precision": 0.98}
+}
