@@ -9,6 +9,10 @@ What is written, per group:
 - the keeper: KEEP, with the engine's reason;
 - files that cannot be removed anyway (a read-only folder, or another name of the keeper's
   file): KEEP, saying why;
+- both halves of an edited copy (``match.pairs``: ``IMG_E1234`` beside ``IMG_1234``,
+  ``name-edited`` beside ``name``) when the group holds both: KEEP, "edited version of ..." and
+  "original of ...". A suggestion never removes an original in favour of its own edited copy
+  or the other way round; the user may still choose to;
 - every other available file: REMOVE ("duplicate of <keeper>"), except in bursts, where they
   stay UNDECIDED: a burst is a "pick the best" group and is never thinned out automatically;
 - members that are missing or in a disabled folder: UNDECIDED. They are never keepers.
@@ -43,6 +47,7 @@ from mediasift.db.matches import Decision, MatchesRepo
 from mediasift.db.metadata import MetadataRepo
 from mediasift.db.roots import RootsRepo
 from mediasift.jobs.context import JobContext
+from mediasift.match.pairs import PairKind, find_pairs
 
 STAGE = "choosing keepers"
 
@@ -220,18 +225,46 @@ def _decide_group(
     removable = {c.id for c in available if not c.root.read_only}
     suggestion = engine.choose(available, eligible=eligible, against=removable)
     keeper = next(c for c in available if c.id == suggestion.keeper_id)
-    keeper_name = paths.display_path(keeper.record.rel_path.name)
+    keeper_name = _name(keeper)
     decisions = [Decision(group.id, keeper.id, Choice.KEEP, DecisionSource.AUTO, suggestion.reason)]
+    halves = _edited_halves(available, keeper.id)
     for candidate in candidates:
         if candidate.id == keeper.id:
             continue
-        choice, reason = _other(group.kind, candidate, keeper, keeper_name)
+        choice, reason = _other(group.kind, candidate, keeper, keeper_name, halves)
         decisions.append(Decision(group.id, candidate.id, choice, DecisionSource.AUTO, reason))
     return decisions
 
 
+def _name(candidate: Candidate) -> str:
+    return paths.display_path(candidate.record.rel_path.name)
+
+
+def _edited_halves(available: list[Candidate], keeper_id: int) -> dict[int, str]:
+    """Why each file whose edited pair is whole in the group is kept.
+
+    The other half named is the keeper when it is one, else the first pair found.
+    """
+    by_id = {candidate.id: candidate for candidate in available}
+    reasons: dict[int, str] = {}
+    for pair in find_pairs([candidate.record for candidate in available]):
+        if pair.kind is not PairKind.EDITED:
+            continue
+        for own, other, what in (
+            (pair.first, pair.second, "original of"),
+            (pair.second, pair.first, "edited version of"),
+        ):
+            if own not in reasons or other == keeper_id:
+                reasons[own] = f"{what} {_name(by_id[other])}"
+    return reasons
+
+
 def _other(
-    kind: MatchKind, candidate: Candidate, keeper: Candidate, keeper_name: str
+    kind: MatchKind,
+    candidate: Candidate,
+    keeper: Candidate,
+    keeper_name: str,
+    halves: Mapping[int, str],
 ) -> tuple[Choice, str]:
     """The decision about a file that is not the keeper."""
     if not _available(candidate):
@@ -241,6 +274,8 @@ def _other(
         return Choice.KEEP, "in a read-only folder: it cannot be removed"
     if candidate.identity == keeper.identity:
         return Choice.KEEP, f"another name of {keeper_name} (hard link): removing it frees nothing"
+    if candidate.id in halves:
+        return Choice.KEEP, halves[candidate.id]
     if kind is MatchKind.BURST:
         return Choice.UNDECIDED, f"burst: {keeper_name} looks best, the rest is up to you"
     return Choice.REMOVE, f"duplicate of {keeper_name}"

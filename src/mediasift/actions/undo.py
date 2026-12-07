@@ -184,6 +184,33 @@ def undo(
     return _Undo(db, oplog, session, job, backends, operations).run(todo)
 
 
+def undo_operations(
+    db: Database,
+    session_id: int,
+    operation_ids: list[int],
+    *,
+    backends: BackendFactory = BACKENDS.get,
+) -> UndoReport:
+    """Undo these done removals of a session, in the order given, as an undo session of its own.
+
+    For the executor, which takes back the first half of a Live Photo when the second could
+    not be removed. It is :func:`undo` limited to chosen operations: the same code restores
+    each file, so every restore is logged ahead in an undo session linked by ``undo_of``,
+    recovered after a crash like any undo, and never overwrites (a taken place gives
+    ``name (restored N).ext``). It is never cancelled, so a cancel cannot leave a pair half
+    taken back. Operations that are not done removals of this session are left out. The
+    removal session's state is the caller's to set.
+    """
+    oplog = OperationLog(db)
+    session = oplog.repo.get_session(session_id)
+    operations = oplog.repo.operations(session.id)
+    wanted = set(operation_ids)
+    by_id = {op.id: op for op in operations if op.id in wanted}
+    todo = [by_id[op_id] for op_id in operation_ids if op_id in by_id]
+    todo = [op for op in todo if op.action is OpAction.REMOVE and op.state is OpState.DONE]
+    return _Undo(db, oplog, session, JobContext(), backends, operations).run(todo)
+
+
 def _session_to_undo(repo: OpLogRepo, session_id: int | None) -> OpSession:
     if session_id is None:
         found = repo.latest_undoable()

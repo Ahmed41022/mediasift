@@ -16,6 +16,15 @@ logged and can be undone. Anything else, a crash included, leaves ``pending`` ro
 
 Single-threaded on purpose: safety over speed.
 
+**Live Photos.** A still and the motion part planned with it (``PlanItem.goes_with``) are one
+unit. Every item of a unit is checked before any of them moves; when one fails, all of them
+are skipped (code ``pair_incomplete`` for the others, saying why). Should a move then fail
+after another half moved (a race after the checks), the halves already moved are taken back
+at once by an undo session of their own (``undo.undo_operations``), logged like any undo; a
+half that cannot be taken back needs attention, and says where it is and why. Each half stays
+an ordinary logged removal, so recovery and undo treat it as before. A cancel during the
+checks leaves the whole unit alone; once its moves have started, the unit is finished first.
+
 The removed file's index row is marked ``missing`` and kept, with its id, features and
 decisions: undo makes it ``present`` again, and a rescan of a restored file finds it unchanged.
 Matching leaves missing files out, so the next run drops it from its groups.
@@ -45,6 +54,7 @@ from mediasift.actions.oplog import (
     new_folder_name,
 )
 from mediasift.actions.plan import ActionPlan, BackendFactory, PlanItem
+from mediasift.actions.undo import undo_operations
 from mediasift.core.errors import ActionError, JobCancelled, LibraryError, SafetyError
 from mediasift.core.paths import display_path
 from mediasift.core.types import FileStatus, Root
@@ -115,18 +125,36 @@ def execute(
     job = job or JobContext()
     if not plan.items:
         return ExecutionReport(None, SessionState.DONE)
-    run = _Run(db, plan, job, backends(plan.backend))
+    run = _Run(db, plan, job, backends(plan.backend), backends)
     return run.execute()
+
+
+PAIR_CODE = "pair_incomplete"
+
+
+def units(items: Sequence[PlanItem]) -> list[list[PlanItem]]:
+    """Items that go together, in plan order: a still with its motion part, else one item."""
+    found: dict[int, list[PlanItem]] = {}
+    for item in items:
+        key = item.goes_with if item.goes_with is not None else item.file.id
+        found.setdefault(key, []).append(item)
+    return list(found.values())
 
 
 class _Run:
     def __init__(
-        self, db: Database, plan: ActionPlan, job: JobContext, backend: RemovalBackend
+        self,
+        db: Database,
+        plan: ActionPlan,
+        job: JobContext,
+        backend: RemovalBackend,
+        backends: BackendFactory,
     ) -> None:
         self._db = db
         self._plan = plan
         self._job = job
         self._backend = backend
+        self._backends = backends
         self._log = OperationLog(db)
         self._files = FilesRepo(db)
         self._roots = {root.id: root for root in RootsRepo(db).list()}
@@ -146,16 +174,17 @@ class _Run:
     def execute(self) -> ExecutionReport:
         cancelled = False
         with self._job.stage(STAGE, len(self._plan.items)) as stage:
-            for item in self._plan.items:
+            for unit in units(self._plan.items):
                 if self._job.cancelled:
                     cancelled = True
                     break
                 try:
-                    self._one(item)
+                    self._unit(unit)
                 except JobCancelled:
                     cancelled = True
                     break
-                stage.advance(current=display_path(item.file.path))
+                for item in unit:
+                    stage.advance(current=display_path(item.file.path))
         state = self._final_state(cancelled)
         counts = {s.value: len([r for r in self._results if r.state is s]) for s in OpState}
         self._log.repo.set_session_state(
@@ -179,26 +208,118 @@ class _Run:
             return SessionState.PARTIAL
         return SessionState.FAILED
 
+    # --- units of items ---
+
+    def _unit(self, unit: list[PlanItem]) -> None:
+        """Check every item, then move them one by one; a unit of one is a plain item."""
+        prepared: list[tuple[PlanItem, CheckedItem, PlannedRemoval]] = []
+        for item in unit:
+            refusal = self._try_prepare(item)
+            if isinstance(refusal, ItemResult):
+                for other in unit:
+                    if other is not item:
+                        why = _other_half(refusal.message)
+                        self._refused(other, OpState.SKIPPED, PAIR_CODE, why)
+                return
+            prepared.append((item, *refusal))
+        moved: list[tuple[PlanItem, int]] = []
+        for item, checked, planned in prepared:
+            result = self._one(item, checked, planned)
+            if result.state is OpState.DONE and result.operation_id is not None:
+                moved.append((item, result.operation_id))
+                continue
+            if len(unit) > 1:
+                self._stop_unit(unit, item, result, moved)
+            return
+
+    def _try_prepare(self, item: PlanItem) -> tuple[CheckedItem, PlannedRemoval] | ItemResult:
+        """The checked item, or the refusal that was logged for it."""
+        try:
+            return self._prepare(item)
+        except SafetyError as exc:
+            return self._refused(item, OpState.SKIPPED, exc.code, str(exc))
+        except ActionError as exc:
+            return self._refused(item, OpState.FAILED, None, str(exc))
+
+    def _stop_unit(
+        self,
+        unit: list[PlanItem],
+        failed: PlanItem,
+        result: ItemResult,
+        moved: list[tuple[PlanItem, int]],
+    ) -> None:
+        """An item of a unit did not move: the rest stays, and what moved comes back."""
+        why = result.message or result.code or result.state.value
+        reached = {item.file.id for item, _ in moved} | {failed.file.id}
+        for item in unit:
+            if item.file.id not in reached:
+                self._refused(item, OpState.SKIPPED, PAIR_CODE, _other_half(why))
+        if moved:
+            self._take_back(moved, why)
+
+    def _take_back(self, moved: list[tuple[PlanItem, int]], why: str) -> None:
+        """Undo the halves that moved, newest first, and say what became of each."""
+        items = {op_id: item for item, op_id in moved}
+        report = undo_operations(
+            self._db,
+            self._session_id,
+            [op_id for _, op_id in reversed(moved)],
+            backends=self._backends,
+        )
+        reason = _other_half(why)
+        for undone in report.results:
+            item = items[undone.removal_id]
+            if undone.state is OpState.DONE and undone.restored is not None:
+                self._freed -= item.frees
+                where = (
+                    f"; it came back as {display_path(undone.restored)}" if undone.renamed else ""
+                )
+                self._replace(
+                    ItemResult(
+                        item.file.id,
+                        item.file.path,
+                        OpState.SKIPPED,
+                        undone.removal_id,
+                        code=PAIR_CODE,
+                        message=f"put back: {reason}{where}",
+                    )
+                )
+            else:
+                stored = self._stored_at(undone.removal_id)
+                self._replace(
+                    ItemResult(
+                        item.file.id,
+                        item.file.path,
+                        OpState.NEEDS_ATTENTION,
+                        undone.removal_id,
+                        stored,
+                        PAIR_CODE,
+                        f"{reason}; this half could not be put back ({undone.message}), it is "
+                        f"at {display_path(stored) if stored is not None else '?'}",
+                    )
+                )
+
+    def _stored_at(self, op_id: int) -> Path | None:
+        return self._log.repo.get_operation(op_id).dst
+
+    def _replace(self, result: ItemResult) -> None:
+        self._results = [
+            result if (r.operation_id, r.file_id) == (result.operation_id, result.file_id) else r
+            for r in self._results
+        ]
+
     # --- one item ---
 
-    def _one(self, item: PlanItem) -> None:
-        try:
-            checked, planned = self._prepare(item)
-        except SafetyError as exc:
-            self._refused(item, OpState.SKIPPED, exc.code, str(exc))
-            return
-        except ActionError as exc:
-            self._refused(item, OpState.FAILED, None, str(exc))
-            return
+    def _one(self, item: PlanItem, checked: CheckedItem, planned: PlannedRemoval) -> ItemResult:
+        """Log the checked item ahead, move it, and settle it. Returns what happened."""
         try:
             op = self._log.log_pending(
                 self._session_id, self._new_operation(item, checked, planned)
             )
         except ActionError as exc:
-            self._results.append(
-                ItemResult(item.file.id, item.file.path, OpState.FAILED, message=str(exc))
-            )
-            return
+            result = ItemResult(item.file.id, item.file.path, OpState.FAILED, message=str(exc))
+            self._results.append(result)
+            return result
         request = RemovalRequest(planned, checked.file.signature, checked.keeper)
         try:
             stored = self._backend.remove(request)
@@ -206,15 +327,16 @@ class _Run:
             settled = self._log.settle(
                 op, OpState.NEEDS_ATTENTION, detail={WHERE: str(exc.path)}, error=str(exc)
             )
-            self._add(item, settled.id, OpState.NEEDS_ATTENTION, message=str(exc), stored=exc.path)
+            return self._add(
+                item, settled.id, OpState.NEEDS_ATTENTION, message=str(exc), stored=exc.path
+            )
         except SafetyError as exc:
             self._log.settle(op, OpState.SKIPPED, detail={CODE: exc.code}, error=str(exc))
-            self._add(item, op.id, OpState.SKIPPED, code=exc.code, message=str(exc))
+            return self._add(item, op.id, OpState.SKIPPED, code=exc.code, message=str(exc))
         except ActionError as exc:
             self._log.settle(op, OpState.FAILED, error=str(exc))
-            self._add(item, op.id, OpState.FAILED, message=str(exc))
-        else:
-            self._done(item, op.id, stored)
+            return self._add(item, op.id, OpState.FAILED, message=str(exc))
+        return self._done(item, op.id, stored)
 
     def _prepare(self, item: PlanItem) -> tuple[CheckedItem, PlannedRemoval]:
         """Check as late as possible, then plan where the file goes."""
@@ -257,7 +379,7 @@ class _Run:
             },
         )
 
-    def _done(self, item: PlanItem, op_id: int, stored: StoredFile) -> None:
+    def _done(self, item: PlanItem, op_id: int, stored: StoredFile) -> ItemResult:
         op = self._log.repo.get_operation(op_id)
 
         def mark_missing() -> None:
@@ -271,9 +393,11 @@ class _Run:
             also=mark_missing,
         )
         self._freed += item.frees
-        self._add(item, op_id, OpState.DONE, stored=stored.dst)
+        return self._add(item, op_id, OpState.DONE, stored=stored.dst)
 
-    def _refused(self, item: PlanItem, state: OpState, code: str | None, message: str) -> None:
+    def _refused(
+        self, item: PlanItem, state: OpState, code: str | None, message: str
+    ) -> ItemResult:
         """Log an item that was refused before anything was planned for it."""
         new = NewOperation(
             action=OpAction.REMOVE,
@@ -285,7 +409,7 @@ class _Run:
             detail={ROOT_ID: item.root.id, GROUP_ID: item.group_id, CODE: code},
         )
         self._log.log_settled(self._session_id, new, state, message)
-        self._add(item, None, state, code=code, message=message)
+        return self._add(item, None, state, code=code, message=message)
 
     def _add(
         self,
@@ -296,10 +420,15 @@ class _Run:
         code: str | None = None,
         message: str = "",
         stored: Path | None = None,
-    ) -> None:
-        self._results.append(
-            ItemResult(item.file.id, item.file.path, state, op_id, stored, code, message)
-        )
+    ) -> ItemResult:
+        result = ItemResult(item.file.id, item.file.path, state, op_id, stored, code, message)
+        self._results.append(result)
+        return result
+
+
+def _other_half(why: str) -> str:
+    """Why an item of a Live Photo is left alone because of another item of it."""
+    return f"the other half of this Live Photo cannot be removed: {why}"
 
 
 def item_codes(report: ExecutionReport) -> dict[int, str | None]:

@@ -144,6 +144,29 @@ class FilesRepo:
         """Known files that may be a file moved from another volume."""
         return self._records("f.size = ? AND f.mtime_ns = ?", [size, mtime_ns])
 
+    def in_folder(self, root_id: int, folder: StrPath) -> list[FileRecord]:
+        """Known files directly in one folder of a root (``.`` is the root), whatever their status.
+
+        Found by a range of the indexed key, then the folder is compared exactly: two folders
+        whose names differ only by NFC or case share keys, and subfolders share the prefix.
+        """
+        rel = Path(folder)
+        if rel.parts:
+            root = self._roots.get(root_id)
+            prefix = paths.path_key(rel, case_sensitive=root.case_sensitive) + b"/"
+            # Every key that starts with "<folder>/" sorts before "<folder>0" ("0" follows "/").
+            where = "f.root_id = ? AND f.rel_key >= ? AND f.rel_key < ?"
+            params: list[Any] = [root_id, prefix, prefix[:-1] + b"0"]
+        else:
+            where = "f.root_id = ? AND instr(f.rel_key, x'2f') = 0"
+            params = [root_id]
+        exact = paths.path_to_bytes(rel)
+        return [
+            record
+            for record in self._records(where, params)
+            if paths.path_to_bytes(record.rel_path.parent) == exact
+        ]
+
     def iter_root(self, root_id: int, *, page_size: int = PAGE_SIZE) -> Iterator[FileRecord]:
         """All known files of a root, whatever their status."""
         yield from self.iter_where("f.root_id = :root", {"root": root_id}, page_size=page_size)
