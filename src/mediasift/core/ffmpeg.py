@@ -34,7 +34,7 @@ import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from types import MappingProxyType
@@ -687,14 +687,36 @@ def parse_creation_time(value: object) -> datetime | None:
     1971 are ignored: no digital video carries such a date honestly.
     """
     text = _text(value)
-    if text is None:
+    found = None if text is None else _CREATION.fullmatch(text.strip())
+    if found is None:
         return None
+    year, month, day, hour, minute, second, fraction, zone = found.groups()
     try:
-        parsed = datetime.fromisoformat(text.replace(" ", "T", 1))
+        parsed = datetime(int(year), int(month), int(day), int(hour), int(minute), int(second))
     except ValueError:
         return None
-    parsed = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    if fraction:
+        parsed = parsed.replace(microsecond=int(fraction[:6].ljust(6, "0")))
+    parsed = parsed.replace(tzinfo=UTC) - _offset(zone)
     return None if parsed.year < _EPOCH_YEARS else parsed
+
+
+# Date, "T" or a space, time, any number of fraction digits, then "Z", "UTC", or an offset
+# with or without a colon. ffmpeg builds and cameras write all of these.
+_CREATION = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:[.,](\d+))?"
+    r"\s*(Z|UTC|[+-]\d{2}(?::?\d{2})?)?",
+    re.IGNORECASE,
+)
+
+
+def _offset(zone: str | None) -> timedelta:
+    """The offset from UTC that ``zone`` names; none (UTC) when it is missing or ``Z``."""
+    if zone is None or zone.upper() in ("Z", "UTC"):
+        return timedelta()
+    digits = zone[1:].replace(":", "")
+    minutes = int(digits[:2]) * 60 + (int(digits[2:4]) if len(digits) > 2 else 0)
+    return timedelta(minutes=minutes if zone[0] == "+" else -minutes)
 
 
 _ISO6709 = re.compile(r"\s*([+-])(\d+(?:\.\d*)?)([+-])(\d+(?:\.\d*)?)")

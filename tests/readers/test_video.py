@@ -139,8 +139,8 @@ def test_a_rotated_video_is_measured_as_shown(media: Media, reader: VideoReader)
 @needs_ffmpeg
 def test_a_live_photo_video(media: Media, reader: VideoReader) -> None:
     meta = reader.read_metadata(media.live)
-    tags = ffmpeg.probe(media.live).tags  # shown on failure: ffmpeg versions write tags differently
-    assert meta.taken_at == TAKEN and meta.taken_at.tzinfo is UTC, tags
+    written = ffmpeg.probe(media.live).tags.get("creation_time")  # ffmpeg versions differ
+    assert meta.taken_at == TAKEN and meta.taken_at.tzinfo is UTC, repr(written)
     assert meta.taken_source == "container"
     assert (meta.camera_make, meta.camera_model) == ("Apple", "iPhone 15 Pro")
     assert (meta.gps_lat, meta.gps_lon) == pytest.approx((30.0444, 31.2357))
