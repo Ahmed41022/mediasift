@@ -38,6 +38,8 @@ def plan_json(plan: PlanInfo) -> dict[str, Any]:
                 "destination": show(f.destination),
                 "frees": f.frees,
                 "kept": [show(path) for path in f.keepers],
+                "goes_with": None if f.goes_with is None else show(f.goes_with),
+                "reason": f.reason,
             }
             for f in plan.files
         ],
@@ -64,6 +66,10 @@ def print_plan(plan: PlanInfo) -> None:
         f"freeing {human_size(plan.bytes_freed)}."
     )
     for f in plan.files[:SHOWN_FILES]:
+        if f.goes_with is not None:
+            # Nobody decided this one: say whose part it is, so it is no surprise.
+            out(f"  remove {show(f.path)}  (goes with {show(f.goes_with)})")
+            continue
         kept = show(f.keepers[0]) if f.keepers else "?"
         out(f"  remove {show(f.path)}  (keeping {kept})")
     if len(plan.files) > SHOWN_FILES:

@@ -8,6 +8,7 @@ layers below can change without breaking an interface.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -36,13 +37,17 @@ from mediasift.core.errors import (
     SafetyError,
 )
 from mediasift.core.log import close_logging, set_up_logging
+from mediasift.core.plugins import Reader
 from mediasift.core.types import (
+    VIDEO_EXTENSIONS,
     Choice,
     DecisionSource,
     FileRecord,
     FileStatus,
     MatchGroup,
     MatchKind,
+    MatchMember,
+    MediaMetadata,
     MediaType,
     Root,
 )
@@ -54,12 +59,21 @@ from mediasift.db.oplog import OpLogRepo, OpSession, OpState
 from mediasift.db.roots import RootsRepo
 from mediasift.db.scans import ScanRecord, ScansRepo, ScanState
 from mediasift.jobs import CancelToken, JobContext, Progress, cancel_on_sigint
-from mediasift.keeper import default_engine
+from mediasift.keeper import bitrate_text, default_engine
 from mediasift.keeper.image_rules import ensure_quality_features
 from mediasift.match.bursts import BurstMatcher
-from mediasift.match.decisions import suggest_keepers
+from mediasift.match.clips import ClipMatcher
+from mediasift.match.decisions import (
+    clip_range,
+    clock_text,
+    json_number,
+    range_text,
+    suggest_keepers,
+)
 from mediasift.match.exact import ExactMatcher, ExactResult
+from mediasift.match.pairs import companions
 from mediasift.match.similar import SimilarImageMatcher
+from mediasift.match.video import SimilarVideoMatcher
 from mediasift.organize.dates import DateConflict, DateInfo, resolve_dates
 from mediasift.organize.importing import ImportPlan, import_plan
 from mediasift.organize.metadata import ensure_metadata
@@ -72,6 +86,8 @@ from mediasift.scan.scanner import Scanner, ScanResult
 __all__ = [
     "ActionError",
     "CancelToken",
+    "ClipSummary",
+    "CompanionInfo",
     "ConfigError",
     "ExactSummary",
     "ExitCode",
@@ -97,10 +113,19 @@ __all__ = [
     "SafetyError",
     "ScanInfo",
     "ScanSummary",
+    "SkippedInfo",
     "TypeStat",
+    "VideoInfo",
+    "VideoSummary",
+    "bitrate_text",
     "cancel_on_sigint",
+    "clock_text",
+    "ffmpeg_problem",
     "human_size",
     "load_image",
+    "load_video_frame",
+    "range_text",
+    "video_info",
 ]
 
 log = logging.getLogger(__name__)
@@ -184,7 +209,20 @@ class ExactSummary:
 
 @dataclass(frozen=True, slots=True)
 class MemberInfo:
-    """A file of a group. ``hardlink_of`` is the id of the file this is another name of."""
+    """A file of a group. ``hardlink_of`` is the id of the file this is another name of.
+
+    Members come in the stored order, by distance from the centre; one at distance 0 can come
+    before it, so ``centre`` (from the matcher's evidence) is how to find the centre, never
+    the position. Exact groups have no centre.
+
+    For videos, read from the evidence and the stored metadata (None when not known):
+    ``duration`` in seconds; ``by_sound`` when the member of a whole-video group was confirmed
+    by its sound alone (the picture differs: it is never removed automatically);
+    ``clip_range`` the ``(start, end)`` in seconds of the long video that a clip shows;
+    ``fps``, ``video_codec`` and ``bitrate`` (bits a second, the whole file). ``width`` and
+    ``height`` are as shown, for pictures and videos. ``match_note`` says in plain words how
+    the member matched (empty when there is nothing more to say than the kind of group).
+    """
 
     file_id: int
     path: Path
@@ -196,11 +234,22 @@ class MemberInfo:
     decision: str | None = None
     decided_by: str | None = None
     reason: str = ""
+    centre: bool = False
+    duration: float | None = None
+    by_sound: bool = False
+    clip_range: tuple[float, float] | None = None
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    video_codec: str | None = None
+    bitrate: int | None = None
+    match_note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class GroupInfo:
-    """A set of matching files. ``size`` is the size of one file."""
+    """A set of matching files. ``size`` is the size of one file: of the centre when the
+    group has one, as copies that only look alike differ in size."""
 
     id: int
     kind: str
@@ -247,8 +296,21 @@ class ScanInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class SkippedInfo:
+    """Present files of one media type that cannot be read now, and why (a missing program)."""
+
+    media_type: str
+    files: int
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
 class LibraryStats:
-    """The state of the library. ``exact_run_at`` is None until duplicates were searched."""
+    """The state of the library. ``exact_run_at`` is None until duplicates were searched.
+
+    ``skipped`` lists what cannot be read now: videos when ffmpeg is missing. Nothing is
+    stored for them, so they are read once the program is there.
+    """
 
     directory: Path
     files: tuple[TypeStat, ...]
@@ -258,6 +320,7 @@ class LibraryStats:
     groups: int
     reclaimable_bytes: int
     exact_run_at: str | None
+    skipped: tuple[SkippedInfo, ...] = ()
 
     @property
     def present_files(self) -> int:
@@ -284,9 +347,26 @@ class ReportSummary:
 
 # --- phases 2 and 3 -----------------------------------------------------------------
 
-KINDS = (EXACT, SIMILAR, BURST) = ("exact", "similar_image", "burst")
+KINDS = (EXACT, SIMILAR, BURST, SIMILAR_VIDEO, VIDEO_CLIP) = (
+    "exact",
+    "similar_image",
+    "burst",
+    "similar_video",
+    "video_clip",
+)
 CHOICES = ("keep", "remove", "undecided")
 BACKENDS = ("quarantine", "trash")
+VIDEO_THRESHOLD = "normal"
+"""How alike whole-video copies must be when ``find_videos`` is given no threshold: the
+matcher's "normal" preset (10 bits). A constant, not a setting: ``[similar]`` settings live in
+``core/config.py``."""
+_SEARCH_COMMANDS = {
+    EXACT: "dupes",
+    SIMILAR: "similar",
+    BURST: "bursts",
+    SIMILAR_VIDEO: "videos",
+    VIDEO_CLIP: "clips",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,6 +391,55 @@ class BurstSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class VideoSummary:
+    """What whole-video matching did.
+
+    ``videos``: videos compared; ``low_detail``: left out, as mostly black or flat;
+    ``sound_only``: members confirmed by their sound alone (never removed automatically);
+    ``unreadable``: videos that could not be decoded (stored as their problem until they
+    change). ``unavailable`` videos were not read at all because ffmpeg cannot be used, and
+    ``unavailable_reason`` says why; it is set whenever ffmpeg cannot be used, even when every
+    video had been read before. That is never an exception.
+    """
+
+    groups: int
+    reclaimable_bytes: int
+    videos: int
+    low_detail: int
+    sound_only: int
+    unreadable: int
+    unavailable: int
+    unavailable_reason: str | None = None
+
+    @property
+    def has_issues(self) -> bool:
+        """True when some videos could not be read (not when ffmpeg is missing)."""
+        return self.unreadable > 0
+
+
+@dataclass(frozen=True, slots=True)
+class ClipSummary:
+    """What clip matching did: ``clips`` found in ``groups`` long videos among ``videos``.
+
+    ``reclaimable_bytes`` is the clips' size; clips are never removed automatically.
+    ``unreadable``, ``unavailable`` and ``unavailable_reason`` mean what they mean in
+    ``VideoSummary``.
+    """
+
+    groups: int
+    clips: int
+    reclaimable_bytes: int
+    videos: int
+    unreadable: int
+    unavailable: int
+    unavailable_reason: str | None = None
+
+    @property
+    def has_issues(self) -> bool:
+        return self.unreadable > 0
+
+
+@dataclass(frozen=True, slots=True)
 class SuggestInfo:
     """Automatic decisions written. The user's own decisions are never changed."""
 
@@ -324,7 +453,11 @@ class SuggestInfo:
 
 @dataclass(frozen=True, slots=True)
 class PlanFile:
-    """A file the plan would remove, where it would go, and what is kept instead."""
+    """A file the plan would remove, where it would go, and what is kept instead.
+
+    ``goes_with`` is the Live Photo still that this motion part is removed with, and
+    ``reason`` says why a file that no decision asked to remove is in the plan.
+    """
 
     file_id: int
     group_id: int
@@ -332,6 +465,8 @@ class PlanFile:
     destination: Path
     frees: int
     keepers: tuple[Path, ...]
+    goes_with: Path | None = None
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -584,8 +719,29 @@ class GroupCount:
 
 
 @dataclass(frozen=True, slots=True)
+class CompanionInfo:
+    """The other file of a phone pair (``match.pairs``), seen from one file.
+
+    ``kind`` is ``live_photo`` or ``edited``; ``role`` is the other file's part: ``primary``
+    (a Live Photo's still), ``motion`` (its movie), ``original`` or ``edited``.
+    """
+
+    file_id: int
+    path: Path
+    kind: str
+    role: str
+
+
+@dataclass(frozen=True, slots=True)
 class FileDetails:
-    """A file and what its reader found. Unknown values are None."""
+    """A file and what its reader found. Unknown values are None.
+
+    For videos: ``duration`` in seconds, ``bitrate`` in bits a second (the whole file),
+    ``fps``, ``video_codec``, ``audio_codec`` (None too for a video without sound) and
+    ``rotation``, the clockwise degrees a player turns the picture (``width`` and ``height``
+    are as shown, after it). ``companions`` are the files it makes one moment with: a Live
+    Photo's other half, an edited copy or its original.
+    """
 
     file_id: int
     path: Path
@@ -604,6 +760,28 @@ class FileDetails:
     gps_lat: float | None = None
     gps_lon: float | None = None
     codec: str | None = None
+    duration: float | None = None
+    bitrate: int | None = None
+    fps: float | None = None
+    video_codec: str | None = None
+    audio_codec: str | None = None
+    rotation: int | None = None
+    companions: tuple[CompanionInfo, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class VideoInfo:
+    """What a player needs to know about a video. Unknown values are None.
+
+    ``width`` and ``height`` are as shown, after ``rotation`` (clockwise degrees).
+    """
+
+    duration: float | None
+    width: int | None
+    height: int | None
+    fps: float | None
+    rotation: int
+    has_audio: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -637,6 +815,70 @@ def load_image(path: str | Path, max_side: int = 512) -> ImageData:
     if image.mode != "RGB":
         image = image.convert("RGB")
     return ImageData(image.width, image.height, image.tobytes())
+
+
+def video_info(path: str | Path) -> VideoInfo:
+    """Length, size as shown, frame rate and sound of a video, for a player.
+
+    Needs no library, so any thread may call it. Raises ``ReaderError``: ``unsupported`` for
+    a file that is not a video, ``unavailable`` when ffmpeg cannot be used, and the kinds of a
+    file that cannot be read (``corrupt``, ``io``, ``timeout``).
+    """
+    file = _video_file(path)
+    found = ffmpeg.probe(file)
+    video = found.video
+    if video is None:
+        raise ReaderError(f"{file.name} has no video stream", kind="corrupt")
+    return VideoInfo(
+        duration=found.duration,
+        width=video.display_width,
+        height=video.display_height,
+        fps=video.avg_frame_rate or video.real_frame_rate,
+        rotation=video.rotation,
+        has_audio=found.audio is not None,
+    )
+
+
+def load_video_frame(path: str | Path, at: float, max_side: int = 512) -> ImageData:
+    """One upright picture of a video near ``at`` seconds, for a player.
+
+    Reduced so its longer side is at most ``max_side``. ffmpeg seeks before decoding, which
+    is fast and lands on the frame shown at or just after ``at``; past the end the first
+    picture comes back. Needs no library, so any thread may call it. Raises ``ReaderError``
+    as ``video_info`` does.
+    """
+    if max_side < 1:
+        raise ValueError("max_side must be at least 1")
+    if not math.isfinite(at) or at < 0:
+        raise ValueError("at must be zero or more seconds")
+    width, height, rgb = ffmpeg.frame_rgb(_video_file(path), at, max_side)
+    return ImageData(width, height, rgb)
+
+
+def _video_file(path: str | Path) -> Path:
+    """``path`` when it names a video and ffmpeg can be used, else the ``ReaderError``."""
+    file = Path(path)
+    if file.suffix.lower() not in VIDEO_EXTENSIONS:
+        raise ReaderError(f"{file.name} is not a video MediaSift can play", kind="unsupported")
+    problem = ffmpeg_problem()
+    if problem is not None:
+        raise ReaderError(f"{file.name} cannot be played: {problem}", kind="unavailable")
+    return file
+
+
+def ffmpeg_problem() -> str | None:
+    """Why ffmpeg cannot be used, for people; None when it can. Never raises.
+
+    ``[tools] ffmpeg`` and ``ffprobe`` in the library's ``config.toml`` choose the programs;
+    by default they are looked for on PATH.
+    """
+    if ffmpeg.available():
+        return None
+    try:
+        problem = ffmpeg.tools().problem
+    except Exception as exc:  # noqa: BLE001 - only an explanation for people
+        return str(exc) or "ffmpeg cannot be used"
+    return problem or "ffmpeg cannot be used"
 
 
 class Library:
@@ -868,15 +1110,90 @@ class Library:
         result = matcher.run(job or JobContext())
         return BurstSummary(result.groups, result.shots, result.dated)
 
+    def find_videos(
+        self, threshold: int | str | None = None, job: JobContext | None = None
+    ) -> VideoSummary:
+        """Decode videos where needed and store the groups of whole-video copies.
+
+        ``threshold`` is 0 to 32 bits a sample or "strict", "normal", "loose";
+        ``VIDEO_THRESHOLD`` by default. Without ffmpeg nothing is decoded and the summary says
+        why (``unavailable_reason``): that is not an error. Raises ``JobCancelled`` when
+        stopped; the signatures made so far are kept.
+        """
+        self._need_write()
+        job = job or JobContext()
+        try:
+            matcher = SimilarVideoMatcher(
+                self._db,
+                threshold=VIDEO_THRESHOLD if threshold is None else threshold,
+                workers=self.settings.jobs.workers,
+            )
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        result = matcher.run(job)
+        members = self._video_members(MatchKind.SIMILAR_VIDEO, job)
+        return VideoSummary(
+            groups=result.groups,
+            reclaimable_bytes=result.reclaimable_bytes,
+            videos=result.videos,
+            low_detail=result.low_detail,
+            sound_only=sum(1 for m in members if m.evidence.get("by") == "sound"),
+            unreadable=result.signatures.issue_count,
+            unavailable=result.signatures.unavailable,
+            unavailable_reason=ffmpeg_problem(),
+        )
+
+    def find_clips(self, job: JobContext | None = None) -> ClipSummary:
+        """Decode videos where needed and store the clips found inside longer videos.
+
+        Each group is a long video and the clips of it, with their time ranges. Nothing in
+        a clip group is removed automatically. Without ffmpeg nothing is decoded and the
+        summary says why. Raises ``JobCancelled`` when stopped; the signatures made so far
+        are kept.
+        """
+        self._need_write()
+        job = job or JobContext()
+        result = ClipMatcher(self._db, workers=self.settings.jobs.workers).run(job)
+        self._video_members(MatchKind.VIDEO_CLIP, job)
+        return ClipSummary(
+            groups=result.groups,
+            clips=result.clips,
+            reclaimable_bytes=result.reclaimable_bytes,
+            videos=result.videos,
+            unreadable=result.features.issue_count,
+            unavailable=result.features.unavailable,
+            unavailable_reason=ffmpeg_problem(),
+        )
+
+    def _video_members(self, kind: MatchKind, job: JobContext) -> list[MatchMember]:
+        """The members of the stored groups of ``kind``, with their metadata read.
+
+        Length, size, frame rate and codecs are what people compare videos by, and what the
+        keeper rules read; reading them here, once, saves every later view a probe.
+        """
+        members = [m for group in MatchesRepo(self._db).iter_groups(kind) for m in group.members]
+        if members and ffmpeg.available():
+            ensure_metadata(
+                self._db,
+                job,
+                _video_readers(),
+                workers=self.settings.jobs.workers,
+                only={m.file_id for m in members},
+            )
+        return members
+
     def suggest(self, kind: str = EXACT, job: JobContext | None = None) -> SuggestInfo:
         """Suggest a file to keep in every group of ``kind``, with the reason.
 
-        Writes automatic decisions only: the user's own are never changed.
+        Writes automatic decisions only: the user's own are never changed. Bursts, clips and
+        video copies confirmed only by their sound are left undecided, never removed.
         """
         self._need_write()
         match_kind = _kind(kind)
         job = job or JobContext()
-        if match_kind is not MatchKind.EXACT:
+        if match_kind in (MatchKind.SIMILAR_VIDEO, MatchKind.VIDEO_CLIP):
+            self._video_members(match_kind, job)
+        elif match_kind is not MatchKind.EXACT:
             ids = {
                 member.file_id
                 for group in MatchesRepo(self._db).iter_groups(match_kind)
@@ -1212,9 +1529,10 @@ class Library:
             status=record.status.value,
             root_id=record.root_id,
         )
+        base = replace(base, companions=self._companions(file_id))
         if meta is None:
             return base
-        return replace(
+        found = replace(
             base,
             width=meta.width,
             height=meta.height,
@@ -1227,27 +1545,54 @@ class Library:
             gps_lon=meta.gps_lon,
             codec=meta.codec,
         )
+        if record.media_type is not MediaType.VIDEO:
+            return found
+        extra = meta.extra
+        return replace(
+            found,
+            duration=_seconds(meta.duration_ms),
+            bitrate=meta.bitrate,
+            fps=json_number(extra.get("fps")),
+            video_codec=meta.codec,
+            audio_codec=_text(extra.get("audio_codec")),
+            rotation=_whole(extra.get("rotation")),
+        )
+
+    def _companions(self, file_id: int) -> tuple[CompanionInfo, ...]:
+        """The other halves of the phone pairs this file belongs to, found by name."""
+        found = companions(self._db, [file_id]).get(file_id, ())
+        records = FilesRepo(self._db).get_many(c.file_id for c in found)
+        return tuple(
+            CompanionInfo(c.file_id, records[c.file_id].path, c.kind.value, c.role.value)
+            for c in found
+            if c.file_id in records
+        )
 
     def stats(self) -> LibraryStats:
-        """Counts for the enabled roots, the last scan and the stored groups."""
+        """Counts for the enabled roots, the last scan and the stored groups.
+
+        ``skipped`` says which present files cannot be read now, and why.
+        """
         scans = ScansRepo(self._db)
         latest = scans.latest()
         matches = MatchesRepo(self._db)
         groups, reclaimable = matches.count_groups(MatchKind.EXACT)
         run = matches.latest_run(MatchKind.EXACT)
         issues = sum(scans.issue_counts(latest.id).values()) if latest else 0
+        files = tuple(
+            TypeStat(s.media_type.value, s.status.value, s.count, s.bytes)
+            for s in FilesRepo(self._db).stats()
+        )
         return LibraryStats(
             directory=self.directory,
-            files=tuple(
-                TypeStat(s.media_type.value, s.status.value, s.count, s.bytes)
-                for s in FilesRepo(self._db).stats()
-            ),
+            files=files,
             roots=self.list_roots(),
             last_scan=None if latest is None else _scan_info(latest),
             issue_count=issues,
             groups=groups,
             reclaimable_bytes=reclaimable,
             exact_run_at=None if run is None else run.created_at,
+            skipped=_skipped(files),
         )
 
     def issues(self, scan_id: int | None = None, limit: int = 1000) -> tuple[IssueInfo, ...]:
@@ -1278,7 +1623,7 @@ class Library:
         if csv is None and html is None:
             raise ValueError("give a CSV file, an HTML file or both")
         if MatchesRepo(self._db).latest_run(_kind(kind)) is None:
-            command = {EXACT: "dupes", SIMILAR: "similar", BURST: "bursts"}[kind]
+            command = _SEARCH_COMMANDS[kind]
             raise LibraryError(
                 f"these groups were not searched yet; run `mediasift {command}` first"
             )
@@ -1311,6 +1656,10 @@ class Library:
                     modified=m.mtime.isoformat(timespec="seconds"),
                     media_type=m.media_type,
                     hardlink_of=_owner_path(by_id, m),
+                    role=_role(group.kind, m),
+                    duration=m.duration,
+                    clip_start=None if m.clip_range is None else m.clip_range[0],
+                    clip_end=None if m.clip_range is None else m.clip_range[1],
                 )
                 for m in group.members
             )
@@ -1321,8 +1670,11 @@ class Library:
     def _group_infos(self, groups: list[MatchGroup]) -> list[GroupInfo]:
         ids = {member.file_id for group in groups for member in group.members}
         records = FilesRepo(self._db).get_many(ids)
+        metadata = MetadataRepo(self._db).get_many(ids) if ids else {}
         decisions = MatchesRepo(self._db).decisions_many(group.id for group in groups)
-        return [_group_info(group, records, decisions.get(group.id, {})) for group in groups]
+        return [
+            _group_info(group, records, decisions.get(group.id, {}), metadata) for group in groups
+        ]
 
 
 def _owner_path(by_id: Mapping[int, MemberInfo], member: MemberInfo) -> str:
@@ -1346,37 +1698,131 @@ def _mtime(mtime_ns: int) -> datetime:
 
 
 def _member_info(
-    file_id: int, record: FileRecord, owner: object, decision: Decision | None = None
+    kind: MatchKind,
+    member: MatchMember,
+    record: FileRecord,
+    decision: Decision | None = None,
+    meta: MediaMetadata | None = None,
 ) -> MemberInfo:
-    return MemberInfo(
-        file_id=file_id,
+    evidence = member.evidence
+    owner = evidence.get("hardlink_of")
+    centre = evidence.get("centre") is True
+    span = None if centre or kind is not MatchKind.VIDEO_CLIP else clip_range(evidence)
+    by_sound = kind is MatchKind.SIMILAR_VIDEO and evidence.get("by") == "sound"
+    base = MemberInfo(
+        file_id=member.file_id,
         path=record.path,
         size=record.signature.size,
         mtime=_mtime(record.signature.mtime_ns),
         media_type=record.media_type.value,
         root_id=record.root_id,
-        hardlink_of=owner if isinstance(owner, int) else None,
+        hardlink_of=owner if isinstance(owner, int) and not isinstance(owner, bool) else None,
         decision=None if decision is None else decision.choice.value,
         decided_by=None if decision is None else decision.source.value,
         reason="" if decision is None else decision.reason,
+        centre=centre,
+        by_sound=by_sound,
+        clip_range=span,
+        match_note=_match_note(kind, evidence, centre, by_sound, span),
     )
+    is_video = record.media_type is MediaType.VIDEO
+    if meta is None:
+        # A clip group's long video carries its length in the evidence.
+        length = json_number(evidence.get("duration")) if is_video else None
+        return replace(base, duration=length)
+    if not is_video:
+        return replace(base, width=meta.width, height=meta.height)
+    return replace(
+        base,
+        width=meta.width,
+        height=meta.height,
+        duration=_seconds(meta.duration_ms) or json_number(evidence.get("duration")),
+        fps=json_number(meta.extra.get("fps")),
+        video_codec=meta.codec,
+        bitrate=meta.bitrate,
+    )
+
+
+def _match_note(
+    kind: MatchKind,
+    evidence: Mapping[str, object],
+    centre: bool,
+    by_sound: bool,
+    span: tuple[float, float] | None,
+) -> str:
+    """How a video member matched, in plain words; empty for other kinds of group."""
+    if kind is MatchKind.VIDEO_CLIP:
+        if centre:
+            return "the full video"
+        return f"shows {range_text(*span)} of the full video" if span else "a part of the video"
+    if kind is not MatchKind.SIMILAR_VIDEO:
+        return ""
+    if centre:
+        return "the video the others were compared with"
+    if by_sound:
+        return "same sound over the whole length, but the picture differs"
+    agree = json_number(evidence.get("agree"))
+    samples = json_number(evidence.get("samples"))
+    if agree is None or samples is None:
+        return "same picture"
+    return f"same picture in {round(agree * 100)}% of {int(samples)} moments compared"
+
+
+def _role(kind: str, member: MemberInfo) -> str:
+    """A member's part in a video group, for reports; empty for other kinds."""
+    if kind == VIDEO_CLIP:
+        return "full video" if member.centre else "clip"
+    if kind != SIMILAR_VIDEO:
+        return ""
+    return "centre" if member.centre else "sound only" if member.by_sound else "copy"
 
 
 def _group_info(
     group: MatchGroup,
     records: Mapping[int, FileRecord],
     decisions: Mapping[int, Decision] | None = None,
+    metadata: Mapping[int, MediaMetadata] | None = None,
 ) -> GroupInfo:
     known = decisions or {}
+    meta = metadata or {}
     members = tuple(
-        _member_info(
-            m.file_id, records[m.file_id], m.evidence.get("hardlink_of"), known.get(m.file_id)
-        )
+        _member_info(group.kind, m, records[m.file_id], known.get(m.file_id), meta.get(m.file_id))
         for m in group.members
         if m.file_id in records
     )
-    size = members[0].size if members else 0
+    # Stored members are ordered by distance, and one at distance 0 can come first: the
+    # centre is found by its evidence, never by its place.
+    sized = next((m for m in members if m.centre), members[0] if members else None)
+    size = 0 if sized is None else sized.size
     return GroupInfo(group.id, group.kind.value, size, group.reclaimable_bytes, members)
+
+
+def _seconds(milliseconds: int | None) -> float | None:
+    return None if milliseconds is None or milliseconds <= 0 else milliseconds / 1000
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _whole(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _skipped(files: Iterable[TypeStat]) -> tuple[SkippedInfo, ...]:
+    """Present videos when ffmpeg cannot be used: nothing about them can be read."""
+    problem = ffmpeg_problem()
+    if problem is None:
+        return ()
+    video = MediaType.VIDEO.value
+    present = FileStatus.PRESENT.value
+    count = sum(s.count for s in files if s.media_type == video and s.status == present)
+    return (SkippedInfo(video, count, problem),) if count else ()
+
+
+def _video_readers() -> list[Reader]:
+    """The readers of video files: their metadata is all ``find_videos`` needs read."""
+    return [reader for reader in default_readers() if VIDEO_EXTENSIONS & set(reader.extensions)]
 
 
 def _scan_summary(result: ScanResult) -> ScanSummary:
@@ -1529,6 +1975,7 @@ def _organize_info(report: MoveReport) -> OrganizeInfo:
 
 
 def _plan_info(plan: ActionPlan) -> PlanInfo:
+    planned = {item.file.id: item.file.path for item in plan.items}
     files = tuple(
         PlanFile(
             item.file.id,
@@ -1537,6 +1984,8 @@ def _plan_info(plan: ActionPlan) -> PlanInfo:
             item.destination,
             item.frees,
             tuple(keeper.record.path for keeper in item.keepers),
+            goes_with=None if item.goes_with is None else planned.get(item.goes_with),
+            reason=item.reason,
         )
         for item in plan.items
     )

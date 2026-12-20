@@ -17,7 +17,13 @@ COLUMNS = (
     "media_type",
     "modified",
     "hardlink_of",
+    "role",
+    "duration_seconds",
+    "clip_start_seconds",
+    "clip_end_seconds",
 )
+"""The video columns come last, so a sheet built on the earlier columns keeps working; they
+are empty for pictures."""
 
 # A cell that starts like this is read as a formula by spreadsheets.
 _FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
@@ -49,7 +55,16 @@ def write_csv(path: Path, groups: Iterable[ReportGroup]) -> int:
                         member.media_type,
                         member.modified,
                         safe_cell(member.hardlink_of),
+                        member.role,
+                        _seconds(member.duration),
+                        _seconds(member.clip_start),
+                        _seconds(member.clip_end),
                     ]
                 )
                 files += 1
     return files
+
+
+def _seconds(value: float | None) -> str:
+    """Seconds to a millisecond, without a sign or an exponent a sheet could misread."""
+    return "" if value is None else f"{value:.3f}"

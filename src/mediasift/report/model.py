@@ -16,18 +16,28 @@ from typing import IO
 
 @dataclass(frozen=True, slots=True)
 class ReportMember:
-    """One file of a group. ``path`` is text fit for people (always encodable)."""
+    """One file of a group. ``path`` is text fit for people (always encodable).
+
+    For video groups: ``role`` is "centre", "copy" or "sound only" (a whole-video copy
+    confirmed by its sound alone), or "full video" and "clip"; ``duration`` and the clip's
+    ``clip_start`` and ``clip_end`` are seconds. Empty or None for other groups.
+    """
 
     path: str
     size: int
     modified: str
     media_type: str
     hardlink_of: str = ""
+    role: str = ""
+    duration: float | None = None
+    clip_start: float | None = None
+    clip_end: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ReportGroup:
-    """A set of identical files. ``size`` is the size of one file."""
+    """A set of matching files. ``size`` is the size of one file (the centre's when the
+    files differ)."""
 
     number: int
     kind: str

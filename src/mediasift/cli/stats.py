@@ -19,6 +19,7 @@ from mediasift.cli.common import (
     say,
     show,
 )
+from mediasift.cli.review import KIND_NAMES, kind_option
 
 
 def stats_json(stats: LibraryStats) -> dict[str, Any]:
@@ -42,6 +43,10 @@ def stats_json(stats: LibraryStats) -> dict[str, Any]:
         "duplicate_groups": stats.groups,
         "reclaimable_bytes": stats.reclaimable_bytes,
         "duplicates_searched_at": stats.exact_run_at,
+        "skipped": [
+            {"media_type": s.media_type, "files": s.files, "reason": s.reason}
+            for s in stats.skipped
+        ],
     }
 
 
@@ -58,6 +63,8 @@ def _print_stats(stats: LibraryStats) -> None:
         out("Last scan: never")
     else:
         out(f"Last scan: #{last.id} {last.state}, {last.started_at}, {stats.issue_count} problems")
+    for skipped in stats.skipped:
+        out(f"Not readable now: {skipped.files} {skipped.media_type} files ({skipped.reason})")
     if stats.exact_run_at is None:
         out("Duplicates: not searched yet (mediasift dupes)")
     else:
@@ -91,15 +98,10 @@ def report_json(summary: ReportSummary) -> dict[str, Any]:
 @click.command("report", cls=Leaf)
 @click.option("--csv", "csv_file", type=click.Path(dir_okay=False, path_type=Path))
 @click.option("--html", "html_file", type=click.Path(dir_okay=False, path_type=Path))
-@click.option(
-    "--kind",
-    type=click.Choice(["exact", "similar", "burst"]),
-    default="exact",
-    show_default=True,
-    help="Identical files, similar pictures or bursts.",
-)
+@kind_option
 def report(csv_file: Path | None, html_file: Path | None, kind: str) -> None:
-    """Write the groups found by the last `dupes` (or `similar`, `bursts`) to CSV or HTML.
+    """Write the groups found by the last `dupes` (or `similar`, `bursts`, `videos`, `clips`)
+    to CSV or HTML.
 
     An existing file is never overwritten.
 
@@ -108,7 +110,7 @@ def report(csv_file: Path | None, html_file: Path | None, kind: str) -> None:
     if csv_file is None and html_file is None:
         raise click.UsageError("give --csv FILE, --html FILE or both")
     with open_library(write=False) as library:
-        chosen = {"exact": "exact", "similar": "similar_image", "burst": "burst"}[kind]
+        chosen = KIND_NAMES[kind]
         summary = library.export_report(csv=csv_file, html=html_file, kind=chosen)
     if env_of().json:
         emit_json("report", report_json(summary))

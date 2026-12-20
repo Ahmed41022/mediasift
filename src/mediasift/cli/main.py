@@ -18,6 +18,7 @@ from mediasift.cli.review import bursts, review, similar
 from mediasift.cli.roots import roots
 from mediasift.cli.scan import scan
 from mediasift.cli.stats import report, stats
+from mediasift.cli.videos import clips, videos
 
 
 class MediaSiftGroup(click.Group):
@@ -75,6 +76,8 @@ cli.add_command(scan)
 cli.add_command(dupes)
 cli.add_command(similar)
 cli.add_command(bursts)
+cli.add_command(videos)
+cli.add_command(clips)
 cli.add_command(review)
 cli.add_command(apply)
 cli.add_command(undo)

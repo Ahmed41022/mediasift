@@ -17,6 +17,21 @@ What is written, per group:
   stay UNDECIDED: a burst is a "pick the best" group and is never thinned out automatically;
 - members that are missing or in a disabled folder: UNDECIDED. They are never keepers.
 
+Videos:
+
+- **Whole-video copies** (``similar_video``): a member confirmed only by its sound
+  (``evidence["by"] == "sound"``: a mirrored or filtered re-upload, or another video under the
+  same song) stays UNDECIDED, "same sound, different picture: check before removing", and is
+  never the keeper. The keeper is the best of the members whose picture was confirmed.
+- **Clips** (``video_clip``): the long video, the group's centre (``evidence["centre"]``), is
+  the keeper, whatever the engine ranks first; every clip stays UNDECIDED, "a part of <long>,
+  0:12–0:27". A clip is never removed automatically: it may be the only copy someone shared,
+  and the user decides. A clip group whose long video is unavailable, or ruled out by the user,
+  gets no automatic decision.
+
+Members are found by their evidence, never by their position: stored members come back
+ordered by distance, and a member at distance 0 can come before the centre.
+
 The user's decisions are never replaced (the repository enforces it) and steer the choice: a
 file the user keeps is the keeper, and a file the user decided anything else about is never
 picked. A group where every available file is ruled out that way gets no automatic decision.
@@ -24,6 +39,7 @@ picked. A group where every available file is ruled out that way gets no automat
 
 from __future__ import annotations
 
+import math
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import islice
@@ -51,8 +67,72 @@ from mediasift.match.pairs import PairKind, find_pairs
 
 STAGE = "choosing keepers"
 
+SOUND_ONLY_REASON = "same sound, different picture: check before removing"
+FULL_VIDEO_REASON = "the full video: the others are parts of it"
+
 # Groups handled together: one lookup of files, metadata and features, one transaction.
 _GROUPS_PER_BATCH = 200
+
+
+def clock_text(seconds: float) -> str:
+    """A time in a video as people read it: ``0:07``, ``12:30``, ``1:02:03``.
+
+    Rounded to the nearest second; ranges are good to about half a second anyway.
+    """
+    whole = max(0, round(seconds))
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02}:{secs:02}" if hours else f"{minutes}:{secs:02}"
+
+
+def range_text(start: float, end: float) -> str:
+    """A part of a video, ``0:12–0:27``."""
+    return f"{clock_text(start)}–{clock_text(end)}"
+
+
+@dataclass(frozen=True, slots=True)
+class Roles:
+    """What the evidence of a group says about its members.
+
+    ``centre`` is the member marked as the centre (None when the matcher marks none, as the
+    exact matcher does); ``sound_only`` the members of a whole-video group confirmed by their
+    sound alone; ``ranges`` each clip's ``(start, end)`` in seconds of the long video.
+    """
+
+    centre: int | None = None
+    sound_only: frozenset[int] = frozenset()
+    ranges: Mapping[int, tuple[float, float]] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, group: MatchGroup) -> Roles:
+        centre = next((m.file_id for m in group.members if m.evidence.get("centre") is True), None)
+        sound = frozenset(
+            m.file_id
+            for m in group.members
+            if group.kind is MatchKind.SIMILAR_VIDEO and m.evidence.get("by") == "sound"
+        )
+        ranges: dict[int, tuple[float, float]] = {}
+        if group.kind is MatchKind.VIDEO_CLIP:
+            for member in group.members:
+                found = clip_range(member.evidence)
+                if found is not None and member.file_id != centre:
+                    ranges[member.file_id] = found
+        return cls(centre, sound, ranges)
+
+
+def clip_range(evidence: Mapping[str, object]) -> tuple[float, float] | None:
+    """A clip's ``(start, end)`` from its evidence, or None when it does not hold one."""
+    start, end = json_number(evidence.get("start")), json_number(evidence.get("end"))
+    if start is None or end is None:
+        return None
+    return start, end
+
+
+def json_number(value: object) -> float | None:
+    """A finite number stored as JSON, or None for anything else (text, bool, NaN)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,21 +299,45 @@ def _decide_group(
 ) -> list[Decision] | None:
     """Decisions for every member, or None when no keeper can be suggested."""
     available = [c for c in candidates if _available(c)]
-    eligible = _eligible(available, own)
+    roles = Roles.of(group)
+    eligible = _keeper_ids(group.kind, available, own, roles)
     if not eligible:
         return None
-    removable = {c.id for c in available if not c.root.read_only}
+    # The reason compares the keeper with what would go: not with a sound-only member, which
+    # stays undecided.
+    removable = {c.id for c in available if not c.root.read_only and c.id not in roles.sound_only}
     suggestion = engine.choose(available, eligible=eligible, against=removable)
     keeper = next(c for c in available if c.id == suggestion.keeper_id)
     keeper_name = _name(keeper)
-    decisions = [Decision(group.id, keeper.id, Choice.KEEP, DecisionSource.AUTO, suggestion.reason)]
+    reason = FULL_VIDEO_REASON if group.kind is MatchKind.VIDEO_CLIP else suggestion.reason
+    decisions = [Decision(group.id, keeper.id, Choice.KEEP, DecisionSource.AUTO, reason)]
     halves = _edited_halves(available, keeper.id)
     for candidate in candidates:
         if candidate.id == keeper.id:
             continue
-        choice, reason = _other(group.kind, candidate, keeper, keeper_name, halves)
-        decisions.append(Decision(group.id, candidate.id, choice, DecisionSource.AUTO, reason))
+        choice, why = _other(group.kind, candidate, keeper, keeper_name, halves, roles)
+        decisions.append(Decision(group.id, candidate.id, choice, DecisionSource.AUTO, why))
     return decisions
+
+
+def _keeper_ids(
+    kind: MatchKind, available: list[Candidate], own: Mapping[int, Decision], roles: Roles
+) -> set[int]:
+    """The files that may be suggested as the keeper.
+
+    A clip group keeps its long video or nothing; a whole-video group never keeps a member
+    confirmed by sound alone, even one the user keeps (that one stays kept, by the user).
+    """
+    if kind is MatchKind.VIDEO_CLIP:
+        centre = roles.centre
+        if centre is None or all(c.id != centre for c in available):
+            return set()
+        if centre in own and own[centre].choice is not Choice.KEEP:
+            return set()
+        return {centre}
+    if kind is MatchKind.SIMILAR_VIDEO:
+        return _eligible([c for c in available if c.id not in roles.sound_only], own)
+    return _eligible(available, own)
 
 
 def _name(candidate: Candidate) -> str:
@@ -265,6 +369,7 @@ def _other(
     keeper: Candidate,
     keeper_name: str,
     halves: Mapping[int, str],
+    roles: Roles,
 ) -> tuple[Choice, str]:
     """The decision about a file that is not the keeper."""
     if not _available(candidate):
@@ -278,4 +383,10 @@ def _other(
         return Choice.KEEP, halves[candidate.id]
     if kind is MatchKind.BURST:
         return Choice.UNDECIDED, f"burst: {keeper_name} looks best, the rest is up to you"
+    if kind is MatchKind.VIDEO_CLIP:
+        span = roles.ranges.get(candidate.id)
+        where = "" if span is None else f", {range_text(*span)}"
+        return Choice.UNDECIDED, f"a part of {keeper_name}{where}"
+    if candidate.id in roles.sound_only:
+        return Choice.UNDECIDED, SOUND_ONLY_REASON
     return Choice.REMOVE, f"duplicate of {keeper_name}"

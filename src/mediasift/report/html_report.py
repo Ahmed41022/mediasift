@@ -6,7 +6,11 @@ from collections.abc import Iterable
 from html import escape
 from pathlib import Path
 
+from mediasift.match.decisions import clock_text, range_text
 from mediasift.report.model import ReportGroup, ReportMember, atomic_text, human_size
+
+# Kinds whose files are identical, so one size speaks for all of them.
+_SAME_SIZE = frozenset({"exact"})
 
 _STYLE = """
 body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:60rem;padding:0 1rem;
@@ -28,19 +32,36 @@ def _member(member: ReportMember) -> str:
     # dir="auto": an Arabic path reads right to left without reordering the page around it.
     path = f'<span dir="auto">{escape(member.path)}</span>'
     notes = [human_size(member.size), escape(member.modified)]
+    notes.extend(escape(note) for note in _video_notes(member))
     if member.hardlink_of:
         notes.append(
             f'<span class="note">hard link of <span dir="auto">{escape(member.hardlink_of)}'
             "</span>: frees no space</span>"
         )
+    if member.role == "sound only":
+        notes.append('<span class="note">same sound, different picture: check it</span>')
     return f'<li>{path} <span class="meta">{" · ".join(notes)}</span></li>'
 
 
+def _video_notes(member: ReportMember) -> list[str]:
+    """The length, the role and a clip's range, as people read them."""
+    notes = []
+    if member.duration is not None:
+        notes.append(clock_text(member.duration))
+    if member.role in ("centre", "full video"):
+        notes.append(member.role)
+    if member.clip_start is not None and member.clip_end is not None:
+        notes.append(f"clip {range_text(member.clip_start, member.clip_end)}")
+    return notes
+
+
 def _group(group: ReportGroup) -> str:
-    title = (
-        f"Group {group.number}: {len(group.members)} files of {human_size(group.size)}, "
-        f"{human_size(group.reclaimable_bytes)} can be freed"
+    files = (
+        f"{len(group.members)} files of {human_size(group.size)}"
+        if group.kind in _SAME_SIZE
+        else f"{len(group.members)} files"
     )
+    title = f"Group {group.number}: {files}, {human_size(group.reclaimable_bytes)} can be freed"
     items = "\n".join(_member(member) for member in group.members)
     return f"<section>\n<h2>{escape(title)}</h2>\n<ul>\n{items}\n</ul>\n</section>"
 

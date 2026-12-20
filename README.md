@@ -60,6 +60,47 @@ mediasift bursts                 # shots seconds apart; nothing in them is remov
 mediasift report --kind similar --html similar.html
 ```
 
+### Videos
+
+```
+mediasift videos                 # copies of whole videos: re-encoded, scaled, re-muxed, other frame rate
+mediasift videos --threshold strict
+mediasift clips                  # clips cut out of longer videos, with where they are (0:12–0:27)
+mediasift review --kind similar_video --auto --explain
+mediasift review --kind video_clip --auto
+mediasift apply --kind similar_video
+mediasift report --kind video_clip --csv clips.csv
+```
+
+Video needs **ffmpeg** (ffmpeg and ffprobe), a separate free program that MediaSift runs but
+does not include: install it from [ffmpeg.org](https://ffmpeg.org/download.html) or your
+system's packages (`winget install Gyan.FFmpeg`, `apt install ffmpeg`). It is looked for on PATH;
+to use another one, set it in the library's `config.toml`:
+
+```
+[tools]
+ffmpeg = "C:/Tools/ffmpeg/bin/ffmpeg.exe"
+ffprobe = "C:/Tools/ffmpeg/bin/ffprobe.exe"
+```
+
+Without it, `videos` and `clips` say so and find nothing (exit code 0), and `stats` lists the
+videos that could not be read; everything else works, and exact copies of videos are still
+found by `dupes`. ffmpeg only ever opens your own local files.
+
+- A **copy** shows the same video from start to end. The best one is suggested as the keeper:
+  the higher resolution, then the higher bit rate, then the longer (a copy a few frames
+  shorter was trimmed).
+- A copy marked **sound only** has the same sound over its whole length but another picture:
+  a mirrored or filtered re-upload, or a different video under the same song. It is never
+  marked for removal by itself: look at it and decide.
+- A **clip** is a part of a longer video (a piece someone cut out and shared), shown with its
+  place in the long one. The long video is kept and clips are never marked for removal by
+  themselves; `review --set` decides one.
+
+`review --explain` adds, under each file, how it matched and what is known of its quality
+(size, frame rate, codec, bit rate). `apply` lists a Live Photo's movie as "goes with" its
+still: the two halves are removed together or not at all.
+
 ### Organizing
 
 ```

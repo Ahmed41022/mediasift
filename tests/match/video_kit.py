@@ -7,7 +7,7 @@ runs in threads, as each run is mostly waiting for its own process.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from concurrent.futures import Executor, Future
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from tests.media.video import (
     scene_video,
     to_container,
     transposed,
+    trim,
 )
 
 DURATION = 4.0
@@ -85,3 +86,36 @@ def same_song(work: Path, out: Path, seeds: tuple[int, int]) -> tuple[Path, Path
         picture = scene_video(work / f"scene{seed}.mp4", seed, duration=DURATION)
         made.append(sound_video(sound, out / f"song under {seed}.mp4", picture))
     return made[0], made[1]
+
+
+# --------------------------------------------------------------------------- a small library
+
+LIBRARY_COPIES = {
+    "original": "copies/original.mp4",
+    "half_size": "copies/half.mp4",
+    "reencoded": "copies/reencoded.mp4",
+    "mirrored": "copies/mirrored.mp4",
+}
+"""A whole-video group: the original keeps (largest, highest bit rate), the half-size and
+re-encoded copies go, and the mirrored copy shares only the sound."""
+LONG, CLIP = "clips/long.mp4", "clips/clip.mp4"
+LONG_SECONDS = 10.0
+CLIP_START = 3.0
+"""A clip group: ``clip.mp4`` is ``long.mp4`` from 3 s to 7 s."""
+
+
+def small_library(folder: Path) -> dict[str, Path]:
+    """The videos of :data:`LIBRARY_COPIES`, :data:`LONG` and :data:`CLIP` in ``folder``."""
+    with ThreadPoolExecutor(6) as pool:
+        long = pool.submit(scene_video, folder / LONG, 8, duration=LONG_SECONDS, audio=True)
+        src = scene_video(folder / LIBRARY_COPIES["original"], 1, duration=DURATION, audio=True)
+        made = {
+            "half_size": pool.submit(scaled, src, folder / LIBRARY_COPIES["half_size"], 80),
+            "reencoded": pool.submit(
+                partial(reencode, crf=32), src, folder / LIBRARY_COPIES["reencoded"]
+            ),
+            "mirrored": pool.submit(mirrored, src, folder / LIBRARY_COPIES["mirrored"]),
+            "clip": pool.submit(trim, long.result(), folder / CLIP, CLIP_START, DURATION),
+        }
+        found = {name: future.result() for name, future in made.items()}
+    return {"original": src, "long": long.result(), **found}
