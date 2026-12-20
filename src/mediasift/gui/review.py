@@ -11,6 +11,10 @@ button (which presses it):
   own keys too, so they are handled once, here, and still page forward;
 - Ctrl+Z undoes the last decision made on this page, Ctrl+Shift+Z or Ctrl+Y redoes it.
 
+On the pages of videos (``VIDEO_KINDS``) the files play side by side (``VideoCompareView``)
+and Space plays or pauses them instead; Down and J still go to the next group. Every page
+has a Find button that runs the search of its kind as a job, as the Overview's buttons do.
+
 Decisions are the user's own and always win over suggestions. They run one after the other
 on the worker, each reading the group afresh, so quick key presses can never act on a stale
 picture of it. A decision that would leave a group with nothing kept is refused at once.
@@ -55,14 +59,25 @@ from mediasift.api import (
     FAILED,
     SKIPPED,
     ApplyInfo,
+    ClipSummary,
     GroupInfo,
     JobContext,
     Library,
+    PlanFile,
     PlanInfo,
     SuggestInfo,
+    VideoSummary,
 )
-from mediasift.gui.common import describe_error, human_size
-from mediasift.gui.compare import CompareView
+from mediasift.gui.common import (
+    VIDEO_KINDS,
+    describe_error,
+    find_button_text,
+    find_label,
+    find_work,
+    human_size,
+    no_ffmpeg_text,
+)
+from mediasift.gui.compare import CompareView, VideoCompareView
 from mediasift.gui.groups import GroupsPage
 from mediasift.gui.i18n import tr
 from mediasift.gui.worker import LibraryWorker
@@ -188,6 +203,19 @@ def place_text(backend: str) -> str:
     return tr("the Recycle Bin / Trash")  # the plan says "recycle_bin" or "trash"
 
 
+def goes_with_text(item: PlanFile) -> str | None:
+    """Why a file no decision asked to remove is in the plan: a Live Photo's movie goes with
+    its photo. The library's own words when it gives another reason; None for neither."""
+    if item.goes_with is not None:
+        return tr(
+            "    goes with {name}: a Live Photo's movie moves with its photo",
+            name=item.goes_with.name,
+        )
+    if item.reason:
+        return f"    {item.reason}"
+    return None
+
+
 def describe_plan(plan: PlanInfo) -> str:
     """The files, where they would go and what is left alone, for the preview."""
     lines = []
@@ -198,6 +226,8 @@ def describe_plan(plan: PlanInfo) -> str:
             )
         else:  # the bin picks its own place; the plan's destination is only a stand-in
             lines.append(tr("{path}\n    to the Recycle Bin / Trash", path=item.path))
+        if (why := goes_with_text(item)) is not None:
+            lines.append(why)
     if len(plan.files) > PREVIEW_FILES:
         lines.append(tr("and {count} more files", count=len(plan.files) - PREVIEW_FILES))
     if plan.refused_groups:
@@ -283,6 +313,42 @@ def describe_apply(info: ApplyInfo) -> str:
     return "\n".join(lines)
 
 
+def describe_found(summary: object) -> str:
+    """What a Find job found, in a sentence; for videos, also what could not be read."""
+    if isinstance(summary, VideoSummary):
+        lines = [
+            tr(
+                "{groups} groups of similar videos among {videos} videos compared.",
+                groups=summary.groups,
+                videos=summary.videos,
+            )
+        ]
+        if summary.sound_only:
+            lines.append(
+                tr(
+                    "Matched by their sound only (look at them before deciding): {count}",
+                    count=summary.sound_only,
+                )
+            )
+    elif isinstance(summary, ClipSummary):
+        lines = [
+            tr(
+                "{clips} clips found in {groups} longer videos, among {videos} videos compared.",
+                clips=summary.clips,
+                groups=summary.groups,
+                videos=summary.videos,
+            )
+        ]
+    else:
+        groups = getattr(summary, "groups", None)
+        return tr("{count} groups found.", count=groups) if isinstance(groups, int) else ""
+    if summary.unreadable:
+        lines.append(tr("Videos that could not be read: {count}", count=summary.unreadable))
+    if summary.unavailable_reason is not None:
+        lines.append(no_ffmpeg_text(summary.unavailable_reason))
+    return "\n".join(lines)
+
+
 def describe_suggestion(info: SuggestInfo) -> str:
     return tr(
         "Suggestions made for {groups} groups: keep {keep}, remove {remove}, undecided "
@@ -310,15 +376,19 @@ class ReviewPage(QWidget):
         parent: QWidget | None = None,
         *,
         groups: GroupsPage | None = None,
+        compare: CompareView | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName(f"review_{kind}")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.worker = worker
         self.kind = kind
+        self.videos = kind in VIDEO_KINDS
         self.confirm: Confirmer = ask_to_confirm
         self.groups = groups if groups is not None else GroupsPage(worker, kind)
-        self.compare = CompareView(worker)
+        if compare is None:
+            compare = VideoCompareView(worker) if self.videos else CompareView(worker)
+        self.compare = compare
         self.tally: Tally | None = None
         self._tally_generation = 0
         self._ops: deque[Callable[[], None]] = deque()
@@ -342,14 +412,21 @@ class ReviewPage(QWidget):
 
     # --- building ---
 
-    def _build(self) -> None:
-        self.hint = QLabel(
-            tr(
+    def _hint_text(self) -> str:
+        if self.videos:
+            return tr(
                 "Keys: Left/Right other file · K keep this, remove the others · Shift+K keep "
-                "this only · R remove · U undecided · Down/J/Space next group · Up/F previous "
-                "group · Ctrl+Z undo · Ctrl+Y redo"
+                "this only · R remove · U undecided · Space play/pause · Down/J next group · "
+                "Up/F previous group · Ctrl+Z undo · Ctrl+Y redo"
             )
+        return tr(
+            "Keys: Left/Right other file · K keep this, remove the others · Shift+K keep "
+            "this only · R remove · U undecided · Down/J/Space next group · Up/F previous "
+            "group · Ctrl+Z undo · Ctrl+Y redo"
         )
+
+    def _build(self) -> None:
+        self.hint = QLabel(self._hint_text())
         self.hint.setObjectName("reviewHint")
         self.hint.setWordWrap(True)
         self.summary = QLabel("")
@@ -371,6 +448,11 @@ class ReviewPage(QWidget):
             self.buttons[name] = button
             bar.addWidget(button)
         bar.addStretch(1)
+        self.find_button = QPushButton(find_button_text(self.kind))
+        self.find_button.setObjectName("reviewFind")
+        self.find_button.setToolTip(tr("Search the library again for this kind of group."))
+        self.find_button.clicked.connect(self.find_groups)
+        bar.addWidget(self.find_button)
         self.suggest_button = QPushButton(tr("Suggest"))
         self.suggest_button.setObjectName("reviewSuggest")
         self.suggest_button.setToolTip(
@@ -521,6 +603,9 @@ class ReviewPage(QWidget):
         none, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
         ctrl = Qt.KeyboardModifier.ControlModifier
         key = Qt.Key
+        space = self.next_group
+        if isinstance(self.compare, VideoCompareView):
+            space = self.compare.toggle_play  # in the video view only: the others page on
         return {
             (key.Key_Left, none): self.file_to_the_left,
             (key.Key_Right, none): self.file_to_the_right,
@@ -530,7 +615,7 @@ class ReviewPage(QWidget):
             (key.Key_U, none): self.undecide,
             (key.Key_Down, none): self.next_group,
             (key.Key_J, none): self.next_group,
-            (key.Key_Space, none): self.next_group,
+            (key.Key_Space, none): space,
             (key.Key_Up, none): self.previous_group,
             (key.Key_F, none): self.previous_group,
             (key.Key_Z, ctrl): self.undo,
@@ -734,6 +819,26 @@ class ReviewPage(QWidget):
             self._show_summary()
         self._update_buttons()
 
+    # --- finding ---
+
+    def find_groups(self) -> None:
+        """Search the library for this kind of group again, as a job; then show the result."""
+        if self.worker.busy:
+            return
+        self.worker.submit(
+            find_label(self.kind),
+            find_work(self.kind),
+            on_done=self._found,
+            on_error=self._failed_quietly,
+            quiet=False,
+        )
+
+    def _found(self, summary: object) -> None:
+        self.message.setText(describe_found(summary))
+        self._undo.clear()  # the groups were made again: earlier states describe old ones
+        self._redo.clear()
+        self.refresh()
+
     # --- suggesting ---
 
     def suggest(self) -> None:
@@ -890,6 +995,7 @@ class ReviewPage(QWidget):
 
     def _update_buttons(self, _busy: bool | None = None) -> None:
         busy = self.worker.busy
+        self.find_button.setEnabled(not busy)
         self.suggest_button.setEnabled(not busy)
         self.apply_button.setEnabled(self.can_apply())
         self.buttons["reviewUndo"].setEnabled(bool(self._undo))

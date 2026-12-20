@@ -1,4 +1,8 @@
-"""One member of the group: its picture (or why there is none), its name and its decision."""
+"""One member of the group: its picture (or why there is none), its name and its decision.
+
+A video's pane shows its poster in the picture views and its frames in the video view; the
+video view also gives it a line on its part in the group (``set_role``), such as "sound only".
+"""
 
 from __future__ import annotations
 
@@ -29,7 +33,12 @@ _STYLE = """
 #decisionBadge[decision="keep"] { background: #d7f0dc; color: #14532d; }
 #decisionBadge[decision="remove"] { background: #fbdcdc; color: #7a1010; }
 #decisionBadge[decision="undecided"] { background: #ececec; color: #333333; }
+#paneRole[warn="true"] {
+    font-weight: bold; background: #fff1c2; color: #5c3b00; padding: 2px 6px; border-radius: 3px;
+}
 """
+
+SHOWN_TYPES = frozenset({"image", "video"})  # files with a picture: a video shows a frame
 
 
 def badge_text(decision: str | None, decided_by: str | None) -> str:
@@ -46,11 +55,9 @@ def badge_text(decision: str | None, decided_by: str | None) -> str:
 
 def not_shown_text(media_type: str) -> str:
     """Why a member that is not a picture has no picture in its pane."""
-    texts = {
-        "video": tr("Videos are not shown here yet; compare the details below."),
-        "audio": tr("Sound files have no picture; compare the details below."),
-    }
-    return texts.get(media_type, tr("This file cannot be shown here."))
+    if media_type == "audio":
+        return tr("Sound files have no picture; compare the details below.")
+    return tr("This file cannot be shown here.")
 
 
 class MemberPane(QFrame):
@@ -87,6 +94,10 @@ class MemberPane(QFrame):
         self.reason = QLabel("")
         self.reason.setObjectName("decisionReason")
         self.reason.setWordWrap(True)
+        self.role = QLabel("")
+        self.role.setObjectName("paneRole")
+        self.role.setWordWrap(True)
+        self.role.hide()
 
         self.picture = PictureView()
         self.message = QLabel(tr("Loading…"))
@@ -102,13 +113,14 @@ class MemberPane(QFrame):
         layout.addWidget(self.name)
         layout.addWidget(self.folder)
         layout.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignLeading)
+        layout.addWidget(self.role)
         layout.addWidget(self.reason)
         layout.addWidget(self.stack, 1)
 
         self.picture.pressed.connect(self.pressed)
         self.picture.clicked.connect(self.clicked)
         self.set_decision(member)
-        if member.media_type != "image":
+        if member.media_type not in SHOWN_TYPES:
             self.show_message(not_shown_text(member.media_type))
 
     # --- content ---
@@ -121,6 +133,15 @@ class MemberPane(QFrame):
         self._restyle(self.badge)
         self.reason.setText(member.reason)
         self.reason.setVisible(bool(member.reason))
+
+    def set_role(self, text: str, *, warn: bool = False, detail: str = "") -> None:
+        """A line on the member's part in its group; ``warn`` makes it stand out, for a
+        member that must be looked at before deciding. ``detail`` is its tooltip."""
+        self.role.setText(text)
+        self.role.setToolTip(detail)
+        self.role.setProperty("warn", warn)
+        self._restyle(self.role)
+        self.role.setVisible(bool(text))
 
     def show_image(self, image: QImage) -> None:
         self.picture.set_image(image)

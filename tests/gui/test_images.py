@@ -90,3 +90,27 @@ def test_a_loader_deleted_while_decoding_is_safe(qtbot: QtBot, tmp_path: Path) -
     from mediasift.gui import images
 
     qtbot.waitUntil(lambda: not images._pending, timeout=WAIT_MS)  # every task let go of
+
+
+def test_while_the_window_runs_garbage_is_collected_on_its_thread_only(qtbot: QtBot) -> None:
+    """Automatic collection is off (it could run on a decoding thread); a timer on the GUI
+    thread collects instead, and everything is as it was afterwards."""
+    import gc
+    import weakref
+
+    from mediasift.gui.images import collecting_on_this_thread
+
+    class Node:
+        other: object = None
+
+    before = gc.isenabled()
+    with collecting_on_this_thread(interval_ms=10):
+        assert not gc.isenabled()
+        node = Node()
+        node.other = node  # a cycle: only the collector frees it
+        gone = weakref.ref(node)
+        del node
+        kept = [[] for _ in range(5 * gc.get_threshold()[0])]  # due for a collection
+        qtbot.waitUntil(lambda: gone() is None, timeout=WAIT_MS)
+        assert kept
+    assert gc.isenabled() == before

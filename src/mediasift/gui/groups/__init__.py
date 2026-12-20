@@ -18,8 +18,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mediasift.api import BURST, EXACT, SIMILAR, GroupCount, GroupInfo, JobContext, Library
-from mediasift.gui.common import describe_error, human_size
+from mediasift.api import (
+    BURST,
+    SIMILAR,
+    SIMILAR_VIDEO,
+    VIDEO_CLIP,
+    GroupCount,
+    GroupInfo,
+    JobContext,
+    Library,
+    ffmpeg_problem,
+)
+from mediasift.gui.common import (
+    VIDEO_KINDS,
+    describe_error,
+    find_button_text,
+    human_size,
+    no_ffmpeg_text,
+)
 from mediasift.gui.groups.model import (
     PAGE_SIZE,
     THUMBNAIL_SIDE,
@@ -36,28 +52,23 @@ __all__ = ["GroupRole", "GroupsModel", "GroupsPage", "PageSource", "WorkerPageSo
 
 
 def _not_searched(kind: str) -> str:
-    """Which Overview button finds this kind of group."""
-    if kind == BURST:
-        return tr(
-            'Not searched yet. Press "{button}" on the Overview page.', button=tr("Find bursts")
-        )
-    if kind == EXACT:
-        return tr(
-            'Not searched yet. Press "{button}" on the Overview page.',
-            button=tr("Find duplicates"),
-        )
+    """Which button finds this kind of group."""
     return tr(
-        'Not searched yet. Press "{button}" on the Overview page.',
-        button=tr("Find similar pictures"),
+        'Not searched yet. Press "{button}" on the Overview page.', button=find_button_text(kind)
     )
 
 
 def _nothing_found(kind: str) -> str:
-    if kind == BURST:
-        return tr("No bursts were found.")
-    if kind == SIMILAR:
-        return tr("No similar pictures were found.")
-    return tr("No exact duplicates were found.")
+    texts = {
+        BURST: tr("No bursts were found."),
+        SIMILAR: tr("No similar pictures were found."),
+        SIMILAR_VIDEO: tr("No similar videos were found."),
+        VIDEO_CLIP: tr("No clips of longer videos were found."),
+    }
+    return texts.get(kind, tr("No exact duplicates were found."))
+
+
+Counted = tuple[GroupCount, str | None]  # the count, and why ffmpeg cannot be used (videos)
 
 
 class GroupsPage(QWidget):
@@ -83,6 +94,7 @@ class GroupsPage(QWidget):
         self._source = source or WorkerPageSource(worker, kind, self._read_failed)
         self.model = GroupsModel(self._source, self.loader, page_size, parent=self)
         self._count: GroupCount | None = None
+        self.ffmpeg_problem: str | None = None  # why videos cannot be read, on a video page
         self._first_page_in = False
         self._restore: int | None = None
         self._advance_to: int | None = None
@@ -130,8 +142,10 @@ class GroupsPage(QWidget):
         self._announced = None
         kind = self.kind
 
-        def work(library: Library, _job: JobContext) -> GroupCount:
-            return library.count_groups(kind)
+        def work(library: Library, _job: JobContext) -> Counted:
+            # Asked once the library is open, as its config.toml may name the programs.
+            problem = ffmpeg_problem() if kind in VIDEO_KINDS else None
+            return library.count_groups(kind), problem
 
         self._worker.submit(
             tr("Counting groups"),
@@ -142,9 +156,9 @@ class GroupsPage(QWidget):
         )
         self.model.reload()
 
-    def _counted(self, count: object) -> None:
-        if isinstance(count, GroupCount):
-            self._count = count
+    def _counted(self, counted: object) -> None:
+        if isinstance(counted, tuple) and isinstance(counted[0], GroupCount):
+            self._count, self.ffmpeg_problem = counted
             self._show_header()
             self._show_state()
 
@@ -179,21 +193,30 @@ class GroupsPage(QWidget):
         if self._count is None:
             self.header.setText(tr("Reading groups"))
             return
-        self.header.setText(
-            tr(
-                "{count} groups, {size} to free",
-                count=self._count.groups,
-                size=human_size(self._count.reclaimable_bytes),
-            )
+        text = tr(
+            "{count} groups, {size} to free",
+            count=self._count.groups,
+            size=human_size(self._count.reclaimable_bytes),
         )
+        if self.ffmpeg_problem is not None and self._count.groups:
+            text += "\n" + no_ffmpeg_text(self.ffmpeg_problem)  # the list is there, unplayable
+        self.header.setText(text)
 
     def _show_state(self) -> None:
-        """The empty-state message when there is nothing to list, else the list."""
+        """The empty-state message when there is nothing to list, else the list.
+
+        Without ffmpeg a video page says so and what to do, rather than "nothing found".
+        """
         if self.model.rowCount() or not self._first_page_in or self._count is None:
             self._stack.setCurrentWidget(self.list)
             return
         searched = self._count.searched_at is not None
-        self.empty.setText(_nothing_found(self.kind) if searched else _not_searched(self.kind))
+        if self.ffmpeg_problem is not None:
+            self.empty.setText(no_ffmpeg_text(self.ffmpeg_problem))
+        elif searched:
+            self.empty.setText(_nothing_found(self.kind))
+        else:
+            self.empty.setText(_not_searched(self.kind))
         self._stack.setCurrentWidget(self.empty)
 
     # --- selection ---

@@ -13,6 +13,7 @@ from mediasift.api import ExitCode, MediaSiftError
 from mediasift.gui import i18n
 from mediasift.gui.common import describe_error
 from mediasift.gui.i18n import tr
+from mediasift.gui.images import collecting_on_this_thread
 from mediasift.gui.main_window import MainWindow, use_language
 from mediasift.gui.worker import LibraryWorker
 
@@ -65,7 +66,8 @@ def run(
     worker.open_failed.connect(open_failed)
     window.show()
     worker.start()
-    code = app.exec()
+    with collecting_on_this_thread():  # never on a decoding thread: see gui.images
+        code = app.exec()
     worker.close()
     return failure[0] if failure else int(code)
 

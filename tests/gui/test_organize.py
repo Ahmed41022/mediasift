@@ -286,11 +286,14 @@ def test_a_refused_folder_is_said_and_nothing_moves(
 # --- the window ---
 
 
-def test_the_window_has_the_page_after_the_bursts(qtbot: QtBot, worker: LibraryWorker) -> None:
+def test_the_window_has_the_page_after_the_review_pages(
+    qtbot: QtBot, worker: LibraryWorker
+) -> None:
+    """The review pages stay together, pictures then videos; Organize follows the last."""
     window = MainWindow(worker)
     qtbot.addWidget(window)
     names = [window.nav.item(row).text() for row in range(window.nav.count())]
-    assert names[-4:-2] == [tr("Bursts"), tr("Organize")]
+    assert names[-6:-2] == [tr("Bursts"), tr("Similar videos"), tr("Clips"), tr("Organize")]
     assert names[-2:] == [tr("Import"), tr("History")]
     window.show_page(ORGANIZE)
     assert window.current_page == ORGANIZE and window.stack.currentWidget() is window.organize

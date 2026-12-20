@@ -3,20 +3,45 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
 
 from mediasift.api import (
     BURST,
     EXACT,
     SIMILAR,
+    SIMILAR_VIDEO,
+    VIDEO_CLIP,
     JobCancelled,
+    JobContext,
+    Library,
     MediaSiftError,
+    MemberInfo,
     ReaderError,
+    clock_text,
     human_size,
+    range_text,
 )
-from mediasift.gui.i18n import tr
+from mediasift.gui.i18n import is_right_to_left, isolate_left_to_right, tr
 
-__all__ = ["describe_error", "human_size", "kind_title", "reader_problem", "when"]
+__all__ = [
+    "VIDEO_KINDS",
+    "centre_first",
+    "clock",
+    "describe_error",
+    "find_button_text",
+    "find_label",
+    "find_work",
+    "human_size",
+    "kind_title",
+    "no_ffmpeg_text",
+    "reader_problem",
+    "time_range",
+    "when",
+]
+
+VIDEO_KINDS = frozenset({SIMILAR_VIDEO, VIDEO_CLIP})
+"""The kinds of group whose files are videos, played in the video compare view."""
 
 log = logging.getLogger(__name__)
 
@@ -27,8 +52,90 @@ def kind_title(kind: str) -> str:
         EXACT: tr("Exact duplicates"),
         SIMILAR: tr("Similar pictures"),
         BURST: tr("Bursts"),
+        SIMILAR_VIDEO: tr("Similar videos"),
+        VIDEO_CLIP: tr("Clips"),
     }
     return titles.get(kind, kind)
+
+
+def centre_first(members: tuple[MemberInfo, ...]) -> list[MemberInfo]:
+    """The members with the one marked as the centre first, the rest in their stored order.
+
+    Stored members are ordered by distance and one at distance 0 can come before the centre,
+    so the centre is found by its mark (``MemberInfo.centre``), never by its place.
+    """
+    return sorted(members, key=lambda member: not member.centre)
+
+
+def find_button_text(kind: str) -> str:
+    """The name of the button that finds this kind of group, on the Overview and its page."""
+    names = {
+        EXACT: tr("Find duplicates"),
+        SIMILAR: tr("Find similar pictures"),
+        BURST: tr("Find bursts"),
+        SIMILAR_VIDEO: tr("Find similar videos"),
+        VIDEO_CLIP: tr("Find clips"),
+    }
+    return names.get(kind, names[EXACT])
+
+
+def find_label(kind: str) -> str:
+    """The job's name in the job panel while it finds this kind of group."""
+    labels = {
+        EXACT: tr("Finding duplicates"),
+        SIMILAR: tr("Finding similar pictures"),
+        BURST: tr("Finding bursts"),
+        SIMILAR_VIDEO: tr("Finding similar videos"),
+        VIDEO_CLIP: tr("Finding clips"),
+    }
+    return labels.get(kind, labels[EXACT])
+
+
+def find_work(kind: str) -> Callable[[Library, JobContext], object]:
+    """The job that finds groups of ``kind``; its answer is the library's summary."""
+    searches: dict[str, Callable[[Library, JobContext], object]] = {
+        EXACT: lambda library, job: library.find_exact(job),
+        SIMILAR: lambda library, job: library.find_similar(job=job),
+        BURST: lambda library, job: library.find_bursts(job),
+        SIMILAR_VIDEO: lambda library, job: library.find_videos(job=job),
+        VIDEO_CLIP: lambda library, job: library.find_clips(job),
+    }
+    return searches[kind]
+
+
+def clock(seconds: float) -> str:
+    """A time in a video (``0:07``), kept left to right inside any sentence.
+
+    Times are digits and colons: in an Arabic line the bidi algorithm would otherwise be free
+    to move the colon, and a range (``0:12–0:27``) could read backwards.
+    """
+    text = clock_text(seconds)
+    return isolate_left_to_right(text) if is_right_to_left() else text
+
+
+def time_range(start: float, end: float) -> str:
+    """A part of a video (``0:12–0:27``), kept left to right, as ``clock`` is."""
+    text = range_text(start, end)
+    return isolate_left_to_right(text) if is_right_to_left() else text
+
+
+def no_ffmpeg_text(problem: str) -> str:
+    """What a video page says when ffmpeg cannot be used, and what to do about it.
+
+    The program, the site, the setting and the file are names typed as they are, so they are
+    filled in rather than translated.
+    """
+    return tr(
+        "Videos cannot be read: {problem}. Install {program} ({site}, or your system's "
+        "packages), or set {setting} and {other} in the library's {file}, then open the "
+        "window again.",
+        problem=problem,
+        program="FFmpeg",
+        site="ffmpeg.org",
+        setting="[tools] ffmpeg",
+        other="ffprobe",
+        file="config.toml",
+    )
 
 
 def reader_problem(kind: str) -> str | None:

@@ -22,8 +22,24 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QApplication, QStyle
 
-from mediasift.api import BURST, GroupInfo, GroupPage, JobContext, Library, PageCursor
-from mediasift.gui.common import describe_error, human_size
+from mediasift.api import (
+    BURST,
+    VIDEO_CLIP,
+    GroupInfo,
+    GroupPage,
+    JobContext,
+    Library,
+    MemberInfo,
+    PageCursor,
+)
+from mediasift.gui.common import (
+    VIDEO_KINDS,
+    centre_first,
+    clock,
+    describe_error,
+    human_size,
+    time_range,
+)
 from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.images import ImageLoader, Key
 from mediasift.gui.worker import LibraryWorker
@@ -32,6 +48,8 @@ PAGE_SIZE = 200
 THUMBNAIL_SIDE = 96
 TOOLTIP_PATHS = 12
 ICON_CACHE = 512
+ROW_MEMBERS = 4  # members described on a video group's row before "and N more"
+SHOWN_TYPES = frozenset({"image", "video"})  # a video's thumbnail is its poster frame
 
 GroupRole = Qt.ItemDataRole.UserRole + 1
 
@@ -89,13 +107,40 @@ def decision_text(group: GroupInfo) -> str:
 
 
 def group_text(group: GroupInfo) -> str:
-    """Two short lines: what the group is, then what has been decided."""
+    """Two short lines: what the group is, then what has been decided; a video group adds a
+    third with each member's length, or for clips where each one is in the long video."""
     files = tr(
         "{count} files, {size} to free",
         count=len(group.members),
         size=human_size(group.reclaimable_bytes),
     )
-    return f"{files}\n{decision_text(group)}"
+    text = f"{files}\n{decision_text(group)}"
+    if group.kind in VIDEO_KINDS:
+        text += "\n" + members_text(group)
+    return text
+
+
+def member_text(kind: str, member: MemberInfo) -> str:
+    """One member of a video group in a few characters: its length, or its range in the long
+    video for a clip, with "sound only" when only its sound matched."""
+    if kind == VIDEO_CLIP and member.clip_range is not None:
+        return tr("clip {range}", range=time_range(*member.clip_range))
+    length = "—" if member.duration is None else clock(member.duration)
+    if kind == VIDEO_CLIP and member.centre:
+        return tr("full video {length}", length=length)
+    if member.by_sound:
+        return tr("{length} sound only", length=length)
+    return length
+
+
+def members_text(group: GroupInfo) -> str:
+    """The members of a video group, the centre first, cut short after ``ROW_MEMBERS``."""
+    members = centre_first(group.members)
+    parts = [member_text(group.kind, member) for member in members[:ROW_MEMBERS]]
+    hidden = len(members) - ROW_MEMBERS
+    if hidden > 0:
+        parts.append(tr("and {count} more", count=hidden))
+    return " · ".join(parts)
 
 
 def group_tooltip(group: GroupInfo) -> str:
@@ -108,10 +153,12 @@ def group_tooltip(group: GroupInfo) -> str:
 
 
 def thumbnail_member_path(group: GroupInfo) -> tuple[str, str] | None:
-    """Path and media type of the member to show: the one to keep, else the first."""
+    """Path and media type of the member to show: the one to keep, else the centre (found
+    by its mark, not its place), else the first."""
     if not group.members:
         return None
-    chosen = next((m for m in group.members if m.decision == "keep"), group.members[0])
+    centre = centre_first(group.members)[0]
+    chosen = next((m for m in group.members if m.decision == "keep"), centre)
     return str(chosen.path), chosen.media_type
 
 
@@ -254,11 +301,12 @@ class GroupsModel(QAbstractListModel):
     def _thumbnail(self, group: GroupInfo) -> QIcon:
         """The picture of one member, requested the first time a row asks for it.
 
-        Anything that is not a picture, a picture still loading and a picture that failed
-        all show the neutral icon: a broken file is not an error worth a message here.
+        A video shows its poster frame. Anything else (a sound file), a picture still loading
+        and a picture that failed all show the neutral icon: a broken file is not an error
+        worth a message here.
         """
         chosen = thumbnail_member_path(group)
-        if self._loader is None or chosen is None or chosen[1] != "image":
+        if self._loader is None or chosen is None or chosen[1] not in SHOWN_TYPES:
             return self._neutral_icon()
         key = self._loader.key(chosen[0], THUMBNAIL_SIDE)
         icon = self._icons.get(key)

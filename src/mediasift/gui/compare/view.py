@@ -42,13 +42,14 @@ from mediasift.api import (
 )
 from mediasift.gui.common import describe_error, human_size
 from mediasift.gui.compare.details import (
+    FIELDS,
     DetailsTable,
     Facts,
     compare_rows,
     facts_of_details,
     facts_of_member,
 )
-from mediasift.gui.compare.pane import MemberPane
+from mediasift.gui.compare.pane import SHOWN_TYPES, MemberPane
 from mediasift.gui.compare.viewstate import FIT, STEP, ViewState
 from mediasift.gui.i18n import tr
 from mediasift.gui.images import ImageLoader, Key
@@ -98,6 +99,7 @@ class CompareView(QWidget):
     """
 
     member_activated = Signal(int)  # file id of the pane clicked
+    fields = FIELDS  # the rows of the details table
 
     def __init__(
         self,
@@ -141,9 +143,13 @@ class CompareView(QWidget):
         self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setWidget(self.row)
         self.table = DetailsTable()
+        media = QWidget()
+        self.media_layout = QVBoxLayout(media)  # the panes, and a video view's player
+        self.media_layout.setContentsMargins(0, 0, 0, 0)
+        self.media_layout.addWidget(self.scroll_area, 1)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(self.scroll_area)
+        splitter.addWidget(media)
         splitter.addWidget(self.table)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
@@ -219,7 +225,11 @@ class CompareView(QWidget):
         pane.picture.view_changed.connect(partial(self._pane_view_changed, index))
         self.panes.append(pane)
         self.row_layout.addWidget(pane, 1)
-        if member.media_type == "image":
+        self._first_picture(index, member)
+
+    def _first_picture(self, index: int, member: MemberInfo) -> None:
+        """Ask for what the new pane shows: the picture, or a video's poster frame."""
+        if member.media_type in SHOWN_TYPES:
             self._request_picture(index, member)
 
     def _clear_panes(self) -> None:
@@ -406,4 +416,4 @@ class CompareView(QWidget):
             found = self.details[index] if index < len(self.details) else None
             facts.append(facts_of_member(member) if found is None else facts_of_details(found))
         titles = [member.path.name for member in self.members()]
-        self.table.show_rows(titles, compare_rows(facts))
+        self.table.show_rows(titles, compare_rows(facts, self.fields))

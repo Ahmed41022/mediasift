@@ -17,8 +17,26 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mediasift.api import KINDS, GroupCount, JobContext, Library, LibraryStats
-from mediasift.gui.common import human_size, kind_title, when
+from mediasift.api import (
+    BURST,
+    EXACT,
+    KINDS,
+    SIMILAR,
+    SIMILAR_VIDEO,
+    VIDEO_CLIP,
+    GroupCount,
+    JobContext,
+    Library,
+    LibraryStats,
+)
+from mediasift.gui.common import (
+    find_button_text,
+    find_label,
+    find_work,
+    human_size,
+    kind_title,
+    when,
+)
 from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.worker import LibraryWorker
 
@@ -83,9 +101,11 @@ class OverviewPage(QWidget):
         for key, text, handler in (
             ("add", tr("Add a folder…"), self.add_folder),
             ("scan", tr("Scan"), self.scan),
-            ("exact", tr("Find duplicates"), self.find_exact),
-            ("similar", tr("Find similar pictures"), self.find_similar),
-            ("bursts", tr("Find bursts"), self.find_bursts),
+            ("exact", find_button_text(EXACT), self.find_exact),
+            ("similar", find_button_text(SIMILAR), self.find_similar),
+            ("bursts", find_button_text(BURST), self.find_bursts),
+            ("videos", find_button_text(SIMILAR_VIDEO), self.find_videos),
+            ("clips", find_button_text(VIDEO_CLIP), self.find_clips),
             ("suggest", tr("Suggest what to keep"), self.suggest),
         ):
             button = QPushButton(text)
@@ -160,16 +180,24 @@ class OverviewPage(QWidget):
     def scan(self) -> None:
         self._worker.submit(tr("Scanning"), lambda library, job: library.scan(job=job))
 
+    def find_kind(self, kind: str) -> None:
+        """Find the groups of ``kind``, as a job."""
+        self._worker.submit(find_label(kind), find_work(kind))
+
     def find_exact(self) -> None:
-        self._worker.submit(tr("Finding duplicates"), lambda library, job: library.find_exact(job))
+        self.find_kind(EXACT)
 
     def find_similar(self) -> None:
-        self._worker.submit(
-            tr("Finding similar pictures"), lambda library, job: library.find_similar(job=job)
-        )
+        self.find_kind(SIMILAR)
 
     def find_bursts(self) -> None:
-        self._worker.submit(tr("Finding bursts"), lambda library, job: library.find_bursts(job))
+        self.find_kind(BURST)
+
+    def find_videos(self) -> None:
+        self.find_kind(SIMILAR_VIDEO)
+
+    def find_clips(self) -> None:
+        self.find_kind(VIDEO_CLIP)
 
     def suggest(self) -> None:
         def work(library: Library, job: JobContext) -> None:

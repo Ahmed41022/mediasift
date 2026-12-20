@@ -119,7 +119,7 @@ logged first, and the folder must be inside one of your folders. Fields: `{year}
 `{day:02}` `{hour:02}` `{minute:02}` `{second:02}` `{name}` `{ext}` `{type}` `{make}` `{model}`
 `{camera}` `{root}` `{counter:03}`. `--root N` and `--type image|video|audio` can be repeated.
 
-The window has an Organize page after Bursts with the same steps: choose the folder, edit the
+The window has an Organize page after the review pages with the same steps: choose the folder, edit the
 template (it is checked as you type), Preview, then "Organize…". The History page shows it as
 "Organizing into ..." and Undo puts the files back where they were.
 
@@ -163,6 +163,16 @@ Keys on a review page: Left/Right the other files, K keep this one and mark the 
 remove, Shift+K keep this one only, R remove, U undecided, Down/J/Space the next group, Up/F
 the previous one, Ctrl+Z / Ctrl+Y undo and redo a decision, +/- zoom. "Apply decisions…" shows
 what would move before anything moves.
+
+The Similar videos and Clips pages work the same way, with a Find button for their search.
+The videos of a group play side by side on one timeline: the same moment in every copy, and
+for a clip the long video at the clip's place beside it, with the clip's range marked on the
+timeline. Back and Forward step half a second; Space plays and pauses (Down/J go to the next
+group there). Playing shows a few pictures a second that ffmpeg decodes, without sound: the
+window's Qt has no video player. A copy that matched by its sound only is marked as such, the
+list shows each video's length and each clip's range, and the details table compares length,
+resolution, frame rate, codecs, bit rate, rotation and the file a video goes with (a Live
+Photo's photo). Without ffmpeg the pages say so and how to set it up.
 
 Global options go before the command: `--library PATH` (default: your data folder, or
 `MEDIASIFT_HOME`), `--json` (one JSON document on stdout, `"schema": "mediasift/1"`; messages

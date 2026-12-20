@@ -71,3 +71,16 @@ Status: **pending manual test**
 4. `mediasift organize --dry-run` with the default template: check 30 dates against the photos (EXIF, WhatsApp names, screenshots) and that conflicts are shown.
 5. `mediasift organize --yes`, look at the folders, then `mediasift undo`: everything is back where it was.
 6. Write the phone model, card size, file counts and anything wrong here.
+
+## G6: real WhatsApp clips, phone videos and Live Photos (phase 6)
+
+Status: **pending manual test**
+
+Needs ffmpeg (`ffmpeg -version`; or set `[tools] ffmpeg` and `ffprobe` in the library's `config.toml`).
+
+1. Put a folder of real phone videos in a library: some sent through WhatsApp (re-encoded copies of videos you also have in full), some trimmed in the phone's editor, a few screen recordings, and an iPhone Live Photo export (`IMG_1234.HEIC` + `IMG_1234.MOV`) if you have one.
+2. `mediasift scan`, then `mediasift videos` and `mediasift clips`: every WhatsApp copy is grouped with its original; every trimmed part is listed as a clip of the full video with a range within about a second of where it really is; nothing unrelated is grouped. Note any "sound only" members and whether they really are the same video.
+3. `mediasift review --kind similar_video --auto --explain` (and `--kind video_clip`): the kept copy is the full-quality original; sound-only members and clips are left for you to decide.
+4. In the window (`mediasift gui`): the Similar videos and Clips pages, play a group in step, check a clip shows the same moment as the long video, in English and in Arabic.
+5. Remove one Live Photo still through a duplicate group: its `.MOV` goes with it; `mediasift undo` brings both back.
+6. Write the phone models, the number of videos, misses, false groups and anything slow here.

@@ -1,8 +1,9 @@
 """The table under the pictures: one row per field, one column per file, differences marked.
 
-The facts of a member come first from the group itself (name, folder, size, modified, type)
-and are completed by ``Library.file_details`` when that answer arrives, so the table is
-never empty while the worker reads.
+The facts of a member come first from the group itself (name, folder, size, modified, type,
+and a video's length) and are completed by ``Library.file_details`` when that answer
+arrives, so the table is never empty while the worker reads. Pictures and videos have their
+own rows (``FIELDS`` and ``VIDEO_FIELDS``).
 
 A cell is marked when it is not the value most members share; when no value is shared by
 more members than any other (two files that disagree, say), every cell of the row is marked.
@@ -21,8 +22,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem
 
-from mediasift.api import FileDetails, MemberInfo
-from mediasift.gui.common import human_size
+from mediasift.api import CompanionInfo, FileDetails, MemberInfo, bitrate_text
+from mediasift.gui.common import clock, human_size
 from mediasift.gui.i18n import isolate_in_rtl, tr
 
 UNKNOWN = "—"
@@ -45,10 +46,28 @@ class Facts:
     camera_model: str | None = None
     gps: tuple[float, float] | None = None
     codec: str | None = None
+    duration: float | None = None
+    fps: float | None = None
+    audio_codec: str | None = None
+    has_details: bool = False  # read from the library, so a missing sound codec means none
+    bitrate: int | None = None
+    rotation: int | None = None
+    companions: tuple[CompanionInfo, ...] = ()
 
 
 def facts_of_member(member: MemberInfo) -> Facts:
-    return Facts(member.path, member.size, member.mtime, member.media_type)
+    return Facts(
+        member.path,
+        member.size,
+        member.mtime,
+        member.media_type,
+        width=member.width,
+        height=member.height,
+        codec=member.video_codec,
+        duration=member.duration,
+        fps=member.fps,
+        bitrate=member.bitrate,
+    )
 
 
 def facts_of_details(details: FileDetails) -> Facts:
@@ -65,6 +84,13 @@ def facts_of_details(details: FileDetails) -> Facts:
         camera_model=details.camera_model,
         gps=(details.gps_lat or 0.0, details.gps_lon or 0.0) if has_gps else None,
         codec=details.codec,
+        duration=details.duration,
+        fps=details.fps,
+        audio_codec=details.audio_codec,
+        has_details=True,
+        bitrate=details.bitrate,
+        rotation=details.rotation,
+        companions=details.companions,
     )
 
 
@@ -151,6 +177,66 @@ def _codec(f: Facts) -> Shown:
     return (f.codec or UNKNOWN, f.codec, "")
 
 
+def _duration(f: Facts) -> Shown:
+    if f.duration is None:
+        return (UNKNOWN, None, "")
+    # Compared to the tenth of a second: copies a few frames apart are trimmed copies.
+    return (
+        clock(f.duration),
+        round(f.duration, 1),
+        tr("{seconds} seconds", seconds=f"{f.duration:.2f}"),
+    )
+
+
+def _fps(f: Facts) -> Shown:
+    if f.fps is None:
+        return (UNKNOWN, None, "")
+    text = f"{f.fps:.3f}".rstrip("0").rstrip(".")
+    return (tr("{fps} frames a second", fps=text), text, "")
+
+
+def _audio_codec(f: Facts) -> Shown:
+    if f.audio_codec is not None:
+        return (f.audio_codec, f.audio_codec, "")
+    if f.has_details and f.media_type == "video":
+        return (tr("no sound"), "", "")
+    return (UNKNOWN, None, "")
+
+
+def _bitrate(f: Facts) -> Shown:
+    if f.bitrate is None:
+        return (UNKNOWN, None, "")
+    return (bitrate_text(f.bitrate), f.bitrate, tr("{count} bits a second", count=f"{f.bitrate:,}"))
+
+
+def _rotation(f: Facts) -> Shown:
+    if f.rotation is None:
+        return (UNKNOWN, None, "")
+    if f.rotation == 0:
+        return (tr("none"), 0, "")
+    return (tr("turned {degrees}° clockwise", degrees=f.rotation), f.rotation, "")
+
+
+def companion_text(companion: CompanionInfo) -> str:
+    """The other file of a phone pair, seen from this one: "Live Photo with IMG_0042.HEIC"."""
+    name = companion.path.name
+    if companion.kind == "live_photo":
+        return tr("Live Photo with {name}", name=name)
+    if companion.role == "original":
+        return tr("edited copy of {name}", name=name)
+    return tr("original of {name}", name=name)
+
+
+def _companions(f: Facts) -> Shown:
+    """Whose companions they are differs from file to file by nature; what is compared is
+    whether a file has any, as a Live Photo's movie is not an ordinary copy."""
+    if not f.companions:
+        return (tr("none") if f.has_details else UNKNOWN, 0 if f.has_details else None, "")
+    texts = [companion_text(c) for c in f.companions]
+    paths = "\n".join(str(c.path) for c in f.companions)
+    return ("; ".join(texts), len(f.companions), paths)
+
+
 def _type(f: Facts) -> Shown:
     names = {"image": tr("Picture"), "video": tr("Video"), "audio": tr("Sound")}
     return (names.get(f.media_type, f.media_type), f.media_type, "")
@@ -169,6 +255,22 @@ FIELDS: tuple[tuple[str, Callable[[], str], Callable[[Facts], Shown]], ...] = (
     ("type", lambda: tr("Type"), _type),
 )
 
+VIDEO_FIELDS: tuple[tuple[str, Callable[[], str], Callable[[Facts], Shown]], ...] = (
+    ("name", lambda: tr("Name"), _name),
+    ("folder", lambda: tr("Folder"), _folder),
+    ("size", lambda: tr("Size"), _size),
+    ("duration", lambda: tr("Length"), _duration),
+    ("dimensions", lambda: tr("Dimensions"), _dimensions),
+    ("fps", lambda: tr("Frame rate"), _fps),
+    ("codec", lambda: tr("Video codec"), _codec),
+    ("audio_codec", lambda: tr("Sound codec"), _audio_codec),
+    ("bitrate", lambda: tr("Bit rate"), _bitrate),
+    ("rotation", lambda: tr("Rotation"), _rotation),
+    ("companions", lambda: tr("Goes with"), _companions),
+    ("modified", lambda: tr("Modified"), _modified),
+    ("taken", lambda: tr("Taken"), _taken),
+)
+
 
 def differing(values: Sequence[Hashable]) -> tuple[bool, ...]:
     """Which values to mark: those that are not the one value most members share."""
@@ -182,9 +284,12 @@ def differing(values: Sequence[Hashable]) -> tuple[bool, ...]:
     return tuple(value != usual for value in values)
 
 
-def compare_rows(facts: Sequence[Facts]) -> tuple[Row, ...]:
+def compare_rows(
+    facts: Sequence[Facts],
+    fields: Sequence[tuple[str, Callable[[], str], Callable[[Facts], Shown]]] = FIELDS,
+) -> tuple[Row, ...]:
     rows = []
-    for field, label, show in FIELDS:
+    for field, label, show in fields:
         shown = [show(f) for f in facts]
         marks = differing([value for _, value, _ in shown])
         cells = tuple(

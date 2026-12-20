@@ -242,8 +242,9 @@ def test_a_broken_picture_or_a_video_shows_why(
     )
     view.show_group(group)
     good_pane, broken_pane, video_pane = view.panes
-    assert video_pane.message_text == not_shown_text("video")
-    assert "Videos are not shown here" in video_pane.message_text
+    # A video shows its poster frame; this one is not there, so it says why.
+    qtbot.waitUntil(lambda: video_pane.message_text.startswith("This picture cannot be shown"))
+    assert not_shown_text("audio") != not_shown_text("image")
     qtbot.waitUntil(lambda: broken_pane.message_text.startswith("This picture cannot be shown"))
     qtbot.waitUntil(lambda: good_pane.picture.has_picture, timeout=WAIT_MS)
     assert good_pane.message_text == "" and not broken_pane.picture.has_picture

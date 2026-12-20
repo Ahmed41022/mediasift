@@ -21,6 +21,10 @@ Glossary: one word for each idea, used everywhere.
     exact duplicates النسخ المطابقة
     similar pictures الصور المتشابهة
     bursts           اللقطات المتتابعة
+    video            فيديو (فيديوهات)
+    similar videos   الفيديوهات المتشابهة
+    clip             مقطع مقتطع (المقاطع المقتطعة)
+    play / pause     تشغيل / إيقاف مؤقت
     history          السجل
     overview         نظرة عامة
     job              مهمة
@@ -158,9 +162,6 @@ CATALOG: dict[str, str] = {
     "✗ Remove (suggested)": "✗ إزالة (مقترحة)",
     "✗ Remove (your choice)": "✗ إزالة (اختيارك)",
     "? Undecided": "؟ غير محسوم",
-    "Videos are not shown here yet; compare the details below.": (
-        "لا تُعرض مقاطع الفيديو هنا بعد؛ قارن التفاصيل في الأسفل."
-    ),
     "Sound files have no picture; compare the details below.": (
         "الملفات الصوتية ليس لها صورة؛ قارن التفاصيل في الأسفل."
     ),
@@ -538,4 +539,113 @@ CATALOG: dict[str, str] = {
         "إرجاع ملفات الجلسة {number} المستوردة (عددها {count})؟ تذهب النسخ إلى مجلد العزل "
         "الخاص بالمجلد الذي نُسخت إليه، ولا يُمسّ المصدر الذي استوردتَ منه."
     ),
+    # --- videos: the pages, the list, the player and the details ---
+    "Similar videos": "الفيديوهات المتشابهة",
+    "Clips": "المقاطع المقتطعة",
+    "Find similar videos": "البحث عن الفيديوهات المتشابهة",
+    "Find clips": "البحث عن المقاطع المقتطعة",
+    "Finding similar videos": "جارٍ البحث عن الفيديوهات المتشابهة",
+    "Finding clips": "جارٍ البحث عن المقاطع المقتطعة",
+    "Search the library again for this kind of group.": (
+        "البحث في المكتبة من جديد عن هذا النوع من المجموعات."
+    ),
+    "No similar videos were found.": "لم يُعثر على فيديوهات متشابهة.",
+    "No clips of longer videos were found.": "لم يُعثر على مقاطع مقتطعة من فيديوهات أطول.",
+    "Videos cannot be read: {problem}. Install {program} ({site}, or your system's "
+    "packages), or set {setting} and {other} in the library's {file}, then open the window "
+    "again.": (
+        "لا يمكن قراءة الفيديوهات: {problem}. ثبّت {program} (من {site} أو من حزم نظامك)، "
+        "أو اضبط {setting} و{other} في الملف {file} الخاص بالمكتبة، ثم افتح النافذة من جديد."
+    ),
+    "{groups} groups of similar videos among {videos} videos compared.": (
+        "مجموعات الفيديوهات المتشابهة: {groups}، من بين الفيديوهات التي قورنت: {videos}."
+    ),
+    "Matched by their sound only (look at them before deciding): {count}": (
+        "ما تطابق بصوته فقط (انظر إليه قبل أن تقرر): {count}"
+    ),
+    "{clips} clips found in {groups} longer videos, among {videos} videos compared.": (
+        "المقاطع التي عُثر عليها: {clips}، في فيديوهات أطول عددها {groups}، من بين "
+        "الفيديوهات التي قورنت: {videos}."
+    ),
+    "Videos that could not be read: {count}": "فيديوهات تعذّرت قراءتها: {count}",
+    "{count} groups found.": "المجموعات التي عُثر عليها: {count}.",
+    "Keys: Left/Right other file · K keep this, remove the others · Shift+K keep this only · "
+    "R remove · U undecided · Space play/pause · Down/J next group · Up/F previous group · "
+    "Ctrl+Z undo · Ctrl+Y redo": (
+        "المفاتيح: "
+        + key("←/→")
+        + " ملف آخر · "
+        + key("K")
+        + " إبقاء هذا وإزالة الباقي · "
+        + key("Shift+K")
+        + " إبقاء هذا فقط · "
+        + key("R")
+        + " إزالة · "
+        + key("U")
+        + " غير محسوم · المسافة: تشغيل أو إيقاف مؤقت · "
+        + key("↓")
+        + " أو "
+        + key("J")
+        + ": المجموعة التالية · "
+        + key("↑")
+        + " أو "
+        + key("F")
+        + ": المجموعة السابقة · "
+        + key("Ctrl+Z")
+        + " تراجع · "
+        + key("Ctrl+Y")
+        + " إعادة"
+    ),
+    "clip {range}": "مقطع {range}",
+    "full video {length}": "الفيديو الكامل {length}",
+    "{length} sound only": "{length} بالصوت فقط",
+    "The full video ({length})": "الفيديو الكامل ({length})",
+    "A clip: {range} of the full video": "مقطع: {range} من الفيديو الكامل",
+    "A clip of the full video": "مقطع من الفيديو الكامل",
+    "Sound only: the same sound from start to end, but another picture. It is never removed "
+    "automatically: look at it before deciding.": (
+        "بالصوت فقط: الصوت نفسه من البداية إلى النهاية، لكن الصورة مختلفة. لا يُزال تلقائيًا "
+        "أبدًا: انظر إليه قبل أن تقرر."
+    ),
+    "The video the others were compared with": "الفيديو الذي قورنت به الفيديوهات الأخرى",
+    "A copy: the same picture": "نسخة: الصورة نفسها",
+    "Back": "رجوع",
+    "Forward": "تقدّم",
+    "Play": "تشغيل",
+    "Pause": "إيقاف مؤقت",
+    "Half a second back": "نصف ثانية إلى الوراء",
+    "Half a second forward": "نصف ثانية إلى الأمام",
+    "Play or pause (Space). Pictures only, a few a second, without sound.": (
+        "تشغيل أو إيقاف مؤقت (المسافة). صور فقط، بضع صور في الثانية، بلا صوت."
+    ),
+    "Not in this clip, which shows {range} of the full video.": (
+        "خارج هذا المقطع، فهو يعرض {range} من الفيديو الكامل."
+    ),
+    "This video cannot be played: {reason}": "لا يمكن تشغيل هذا الفيديو: {reason}",
+    "Length": "المدة",
+    "Frame rate": "معدل الإطارات",
+    "Video codec": "ترميز الصورة",
+    "Sound codec": "ترميز الصوت",
+    "Bit rate": "معدل البت",
+    "Rotation": "التدوير",
+    "Goes with": "يرافق",
+    "{seconds} seconds": "الثواني: {seconds}",
+    "{fps} frames a second": "إطارات في الثانية: {fps}",
+    "{count} bits a second": "بت في الثانية: {count}",
+    "no sound": "بلا صوت",
+    "none": "لا شيء",
+    "turned {degrees}° clockwise": "مُدار {degrees}° باتجاه عقارب الساعة",
+    "Live Photo with {name}": "صورة حية مع {name}",
+    "edited copy of {name}": "نسخة معدّلة من {name}",
+    "original of {name}": "الأصل لـ {name}",
+    "    goes with {name}: a Live Photo's movie moves with its photo": (
+        "    يرافق {name}: فيديو الصورة الحية ينتقل مع صورتها"
+    ),
+    # --- the stages of finding videos ---
+    "Looking at the pictures of each video": "النظر في صور كل فيديو",
+    "Loading what is known of the videos": "تحميل ما هو معروف عن الفيديوهات",
+    "Listening to the sound of each video": "الاستماع إلى صوت كل فيديو",
+    "Comparing videos": "مقارنة الفيديوهات",
+    "Comparing the sound of videos": "مقارنة أصوات الفيديوهات",
+    "Reading the details of the files": "قراءة تفاصيل الملفات",
 }

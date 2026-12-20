@@ -18,9 +18,13 @@ from mediasift.gui.i18n import ar
 from mediasift.gui.i18n.bidi import FSI, LRI, PDI, RLM
 from mediasift.gui.jobs import stage_title
 from mediasift.gui.review import result_state_title
+from mediasift.hashing import audio_fp
 from mediasift.hashing import images as image_hashing
+from mediasift.hashing import video as video_hashing
 from mediasift.keeper import image_rules
-from mediasift.match import bursts, decisions, exact, similar
+from mediasift.match import bursts, clips, decisions, exact, similar
+from mediasift.match import video as video_matching
+from mediasift.organize import metadata
 from mediasift.scan import scanner
 from tests.gui.rtl_support import gui_tr_calls, latin_left, placeholders, tr_calls
 
@@ -148,6 +152,15 @@ STAGES = [
     decisions.STAGE,
     executor.STAGE,
     undo.STAGE,
+    video_hashing.STAGE_VIDEOS,
+    video_hashing.STAGE_LOAD,
+    audio_fp.STAGE_AUDIO,
+    video_matching.STAGE_PICTURES,
+    video_matching.STAGE_SOUND,
+    video_matching.STAGE_GROUPS,
+    clips.STAGE_CLIPS,
+    clips.STAGE_GROUPS,
+    metadata.STAGE_METADATA,
 ]
 
 

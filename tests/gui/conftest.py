@@ -26,6 +26,25 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.gui)
 
 
+@pytest.fixture(scope="package", autouse=True)
+def garbage_collected_on_the_gui_thread() -> Iterator[None]:
+    """No automatic garbage collection while the window tests run: only on this thread.
+
+    A test's widgets are owned by Python and can end up in reference cycles once the test
+    lets go of them. Collected on a decoding thread (which allocates enough to trigger the
+    collector, while ffmpeg reads a video), such a widget is deleted there, outside the GUI
+    thread: Python crashed on Linux. ``widgets_really_deleted`` collects after each test, on
+    this thread; the window does the same (``images.collecting_on_this_thread``).
+    """
+    import gc
+
+    was_enabled = gc.isenabled()
+    gc.disable()
+    yield
+    if was_enabled:
+        gc.enable()
+
+
 @pytest.fixture(autouse=True)
 def widgets_really_deleted() -> Iterator[None]:
     """After each test, delete the widgets it left for later, then collect the garbage.
