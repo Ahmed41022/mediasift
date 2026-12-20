@@ -85,7 +85,12 @@ def test_videos_json_lists_the_copies_with_their_roles(cli_run: Cli, scanned: Pa
     arabic = files[ARABIC]
     assert (arabic["width"], arabic["height"], arabic["clip_range"]) == (80, 60, None)
     assert arabic["duration"] == pytest.approx(4.0, abs=0.2)
-    assert arabic["match"].startswith("same picture in")
+    # Which copy is the centre depends on near-equal distances (ffmpeg builds differ): both
+    # texts are right, each for its role.
+    if arabic["centre"]:
+        assert arabic["match"] == "the video the others were compared with"
+    else:
+        assert arabic["match"].startswith("same picture in")
 
 
 @needs_ffmpeg
@@ -137,7 +142,8 @@ def test_review_explains_and_apply_then_undo_puts_everything_back(
     cli_run.run("videos")
     result = cli_run.run("review", "--kind", "similar_video", "--auto", "--explain")
     lines = result.stdout.splitlines()
-    original = next(i for i, line in enumerate(lines) if "original.mp4" in line)
+    # The member's own line, not another's "duplicate of original.mp4".
+    original = next(i for i, line in enumerate(lines) if re.search(r"[/\\]original\.mp4  ", line))
     assert lines[original].lstrip().startswith("KEEP")
     assert "kept: " in lines[original]
     assert "h264" in lines[original + 1] and "fps" in lines[original + 1]
