@@ -302,6 +302,7 @@ def test_the_window_has_the_page_after_the_review_pages(
         tr("Same tags"),
         tr("Organize"),
         tr("Tags"),
+        tr("Rules"),
         tr("Import"),
         tr("History"),
     ]

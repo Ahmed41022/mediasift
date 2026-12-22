@@ -90,6 +90,12 @@ The changes are in `rules.json` beside `config.toml`. Folders placed there win o
 ones for every kind. If `rules.json` is damaged, or from a newer version, nothing is suggested and
 the message says what to do.
 
+The window has the same on its Rules page. What you change there is a draft: "Try" shows which
+groups would keep another file, "Save" stores it, and you are asked before the window closes on a
+draft that is not saved. A folder you choose there counts with everything below it. In a name you
+type, `*` and `?` stand for any text and any one letter, and `[` is an ordinary character.
+On the review pages the button "Why?" (key W) shows what the rules say about each file of a group.
+
 ### Videos
 
 ```

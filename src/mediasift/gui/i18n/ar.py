@@ -930,4 +930,227 @@ CATALOG: dict[str, str] = {
         "الملف في التخزين السحابي فقط، وليس على هذا القرص"
     ),
     "FFmpeg cannot be used": "لا يمكن استخدام برنامج قراءة الصوت والفيديو",
+    # --- the Rules page ---
+    "Rules": "القواعد",
+    "Rules suggest which file of a group to keep. Your own decisions always win, and no rule "
+    "can change what protects files.": (
+        "تقترح القواعد الملف الذي يُبقى عليه من كل مجموعة. قراراتك تغلبها دائمًا، ولا تستطيع "
+        "قاعدة تغيير ما يحمي الملفات."
+    ),
+    "Kind of group:": "نوع المجموعة:",
+    "In order: each before everything after it": "بالترتيب: كل قاعدة تسبق كل ما بعدها",
+    "Weighed together": "تُوزن معًا",
+    "● Changed": "● مغيَّرة",
+    "Warning: {cost}": "تنبيه: {cost}",
+    "🔒 Cannot be changed: {why}.": "🔒 لا يمكن تغييرها: {why}.",
+    "Off": "متوقفة",
+    "Low": "ضعيفة",
+    "Normal": "عادية",
+    "High": "قوية",
+    "First": "أولًا",
+    "Keep first": "يُبقى عليها أولًا",
+    "Give up first": "يُستغنى عنها أولًا",
+    "A folder name, such as {example}": "اسم مجلد، مثل {example}",
+    "Add": "أضف",
+    "Choose a folder…": "اختر مجلدًا…",
+    "Choose a folder": "اختر مجلدًا",
+    "Remove from the list": "أزِل من القائمة",
+    "My folders come first": "مجلداتي أولًا",
+    "The two lists then count before quality: a poorer copy in a good folder can be kept "
+    "instead of the better one.": (
+        "تسبق القائمتان الجودةَ حينئذ: فقد يُبقى على نسخة أضعف في مجلد جيد بدل الأفضل."
+    ),
+    "Taken off both lists: {names}": "أُخرجت من القائمتين: {names}",
+    "This is not the name of a folder: {name}": "هذا ليس اسم مجلد: {name}",
+    "Folders": "المجلدات",
+    "What would change": "ما الذي سيتغير",
+    "Press Try to see what would change. Nothing is saved.": (
+        "اضغط «جرّب» لترى ما سيتغير. لا يُحفظ شيء."
+    ),
+    "built in": "مضمَّن في البرنامج",
+    "from {file}": "من {file}",
+    "added by you": "أضفته أنت",
+    "{folder} ({source})": "{folder} (المصدر: {source})",
+    "{folder} and everything below it ({source})": "{folder} وكل ما تحته (المصدر: {source})",
+    "Try": "جرّب",
+    "Save": "احفظ",
+    "Discard changes": "تجاهل التغييرات",
+    "Back to the built-in rules": "العودة إلى القواعد المضمَّنة",
+    "Back to the built-in rules.": "العودة إلى القواعد المضمَّنة.",
+    "Changes not tried and not saved.": "تغييرات لم تُجرَّب ولم تُحفظ.",
+    "Changes tried, but not saved.": "تغييرات جُرِّبت ولم تُحفظ.",
+    "No unsaved changes.": "لا توجد تغييرات غير محفوظة.",
+    "Also not saved: {kinds}.": "غير محفوظ أيضًا: {kinds}.",
+    "Saved. Decisions have not changed yet: suggest again to use it.": (
+        "حُفظت. لم تتغير القرارات بعد: أعد الاقتراح للعمل بها."
+    ),
+    "Suggest again": "أعد الاقتراح",
+    "Suggested again. To keep: {keep}. To remove: {remove}. Undecided: {undecided}. Your own "
+    "decisions were not changed.": (
+        "أُعيد الاقتراح. للإبقاء: {keep}. للإزالة: {remove}. غير محسوم: {undecided}. لم تتغير "
+        "قراراتك."
+    ),
+    "Reading the rules": "قراءة القواعد",
+    "Trying the rules": "تجربة القواعد",
+    "Saving the rules": "حفظ القواعد",
+    "Go back to the built-in rules for every kind…": ("العودة إلى القواعد المضمَّنة لكل الأنواع…"),
+    "Go back to the built-in rules for every kind of group? A copy of the damaged file is "
+    "kept beside it.": (
+        "العودة إلى القواعد المضمَّنة لكل أنواع المجموعات؟ تُحفظ نسخة من الملف التالف بجانبه."
+    ),
+    "Changes to the rules are not saved ({kinds}). Close without saving?": (
+        "تغييرات القواعد غير محفوظة ({kinds}). هل تغلق دون حفظ؟"
+    ),
+    # --- what a preview says ---
+    "Groups that would keep another file: {count}": "مجموعات سيُبقى فيها على ملف آخر: {count}",
+    "Groups looked at: {count}": "المجموعات التي فُحصت: {count}",
+    "Groups that keep the same files but mark others for removal: {count}": (
+        "مجموعات تُبقي على الملفات نفسها وتُعلِّم غيرها للإزالة: {count}"
+    ),
+    "Groups that stay as you decided them: {count}": "مجموعات تبقى كما قررتها أنت: {count}",
+    "Groups with no suggestion yet: {count}": "مجموعات لا اقتراح فيها بعد: {count}",
+    "Examples shown: {shown} of {count}": "الأمثلة المعروضة: {shown} من {count}",
+    "Group {number}": "المجموعة {number}",
+    "Kept now:": "المُبقى عليه الآن:",
+    "Kept then:": "المُبقى عليه بعدئذ:",
+    "Why: {reason}": "السبب: {reason}",
+    "nothing else": "لا شيء غيره",
+    # --- why a rule cannot be changed, and what is special about a kind ---
+    "a file there cannot be removed anyway, so it has to be the one that stays": (
+        "لا يمكن إزالة ملف هناك على أي حال، فلا بد أن يكون هو الباقي"
+    ),
+    "the other files are parts of the longest video": "الملفات الأخرى أجزاء من أطول فيديو",
+    "These files hold the same data, so only their place, name and date can tell them apart.": (
+        "هذه الملفات تحمل البيانات نفسها، فلا يفرق بينها إلا المكان والاسم والتاريخ."
+    ),
+    "The rules only say which shot looks best: nothing in a burst is ever marked for removal "
+    "by itself.": (
+        "تحدد القواعد أي لقطة تبدو الأفضل فقط: لا يُعلَّم شيء من اللقطات المتتابعة للإزالة من "
+        "تلقاء نفسه."
+    ),
+    "The full video is always kept and every clip is left for you to decide, so no rule can "
+    "change anything here.": (
+        "يُبقى دائمًا على الفيديو الكامل ويُترك كل مقطع مقتطع لقرارك، فلا تغير أي قاعدة شيئًا هنا."
+    ),
+    "Only the tags of these files are alike: every one is left for you to decide, so no rule "
+    "can change anything here.": (
+        "لا تتشابه في هذه الملفات إلا وسومها: يُترك كل منها لقرارك، فلا تغير أي قاعدة شيئًا هنا."
+    ),
+    # --- the rules: sentences and what turning one off can cost (titles: ar_reasons) ---
+    "A file in a read-only folder is kept first.": (
+        "يُبقى أولًا على الملف الذي في مجلد للقراءة فقط."
+    ),
+    "A file in a folder of copies, such as a chat app's or {downloads}, is given up first.": (
+        "يُستغنى أولًا عن الملف الذي في مجلد نسخ، كمجلد تطبيق محادثة أو {downloads}."
+    ),
+    "A file in a folder where originals live, such as {camera} or {pictures}, is kept first.": (
+        "يُبقى أولًا على الملف الذي في مجلد للأصول، مثل {camera} أو {pictures}."
+    ),
+    "A file in the library folder with the higher rank is kept first.": (
+        "يُبقى أولًا على الملف الذي في مجلد المكتبة الأعلى رتبة."
+    ),
+    "A file that has other names (hard links) is kept first: removing one frees nothing.": (
+        "يُبقى أولًا على الملف الذي له أسماء أخرى (روابط صلبة): إزالة أحدها لا تحرر مساحة."
+    ),
+    "A name given by a camera, a recorder or an app comes before one that marks a copy.": (
+        "الاسم الذي تعطيه كاميرا أو مسجل أو تطبيق يسبق الاسم الذي يدل على نسخة."
+    ),
+    "The file taken first, or else changed first, is kept.": (
+        "يُبقى على الملف الملتقط أولًا، وإلا فالمعدَّل أولًا."
+    ),
+    "A file near the top of its folder is kept before a buried one.": (
+        "الملف القريب من أعلى مجلده يُبقى عليه قبل الملف المدفون في مجلدات فرعية."
+    ),
+    "A picture that is clearly better in one thing and worse in nothing is kept, wherever it "
+    "lies.": ("يُبقى على الصورة الأفضل بوضوح في أمر وغير الأسوأ في أي أمر، أينما كانت."),
+    "A good folder, name and date together can then win over the better picture.": (
+        "قد يغلب حينئذ مجلد جيد واسم وتاريخ معًا الصورةَ الأفضل."
+    ),
+    "The picture with more pixels is kept.": "يُبقى على الصورة الأكثر بكسلات.",
+    "The less compressed {format} is kept.": "يُبقى على ملف {format} الأقل ضغطًا.",
+    "The sharper picture is kept.": "يُبقى على الصورة الأكثر حدة.",
+    "The picture that still has its date, camera and place is kept.": (
+        "يُبقى على الصورة التي لا تزال تحمل تاريخها وكاميرتها ومكانها."
+    ),
+    "The {format} that stores more for each pixel is kept.": (
+        "يُبقى على ملف {format} الذي يخزن أكثر لكل بكسل."
+    ),
+    "The picture with fewer burnt-out and pitch-black parts is kept.": (
+        "يُبقى على الصورة الأقل أجزاءً محترقة البياض أو حالكة السواد."
+    ),
+    "Camera raw, {formats} come before {others}.": (
+        "ملفات الكاميرا الخام وصيغ {formats} تسبق {others}."
+    ),
+    "A video with its sound comes before a silent copy.": (
+        "الفيديو الذي فيه صوته يسبق النسخة الصامتة."
+    ),
+    "A silent copy can then be kept; one with sound is still left for you to decide.": (
+        "قد يُبقى حينئذ على نسخة صامتة، وتظل النسخة ذات الصوت متروكة لقرارك."
+    ),
+    "The larger picture is kept, unless it was only blown up from a smaller one.": (
+        "يُبقى على الصورة الأكبر، ما لم تكن مجرد تكبير لصورة أصغر."
+    ),
+    "A copy scaled down for sharing can then be kept instead of the full-size original.": (
+        "قد يُبقى حينئذ على نسخة مصغرة للمشاركة بدل الأصل بحجمه الكامل."
+    ),
+    "A video with twice the pictures a second is kept.": (
+        "يُبقى على الفيديو الذي فيه ضعف عدد الصور في الثانية."
+    ),
+    "A copy that lost half of its motion can then be kept.": (
+        "قد يُبقى حينئذ على نسخة فقدت نصف حركتها."
+    ),
+    "A video with {hdr} or 10-bit colour comes before a copy made for older screens.": (
+        "الفيديو بألوان {hdr} أو 10 بت يسبق النسخة المصنوعة للشاشات الأقدم."
+    ),
+    "A copy that lost its {hdr} colour, which cannot be brought back, can then be kept.": (
+        "قد يُبقى حينئذ على نسخة فقدت ألوان {hdr} التي لا يمكن استرجاعها."
+    ),
+    "The video with clearly more bits a second is kept, made comparable across codecs.": (
+        "يُبقى على الفيديو ذي معدل البت الأعلى بوضوح، بعد جعل صيغ الترميز قابلة للمقارنة."
+    ),
+    "A copy squeezed hard by a chat app can then be kept instead of the original.": (
+        "قد يُبقى حينئذ على نسخة ضغطها تطبيق محادثة ضغطًا شديدًا بدل الأصل."
+    ),
+    "The video that still has its camera, place and date is kept.": (
+        "يُبقى على الفيديو الذي لا يزال يحمل كاميرته ومكانه وتاريخه."
+    ),
+    "The copy that is kept may then no longer say when and where it was taken.": (
+        "قد لا تذكر النسخة المُبقى عليها حينئذ متى وأين صُوِّرت."
+    ),
+    "A video that is longer by half a second or more is kept.": (
+        "يُبقى على الفيديو الأطول بنصف ثانية أو أكثر."
+    ),
+    "A copy with a piece cut off, up to a second, can then be kept.": (
+        "قد يُبقى حينئذ على نسخة قُطع منها جزء لا يزيد على ثانية."
+    ),
+    "When quality is otherwise equal, the larger picture is kept.": (
+        "عند تساوي الجودة فيما عدا ذلك يُبقى على الصورة الأكبر."
+    ),
+    "Which of two such files is kept is then left to folders, names and dates.": (
+        "يُترك حينئذ اختيار أحد الملفين المتقاربين للمجلدات والأسماء والتواريخ."
+    ),
+    "When quality is otherwise equal, the higher bit rate is kept.": (
+        "عند تساوي الجودة فيما عدا ذلك يُبقى على معدل البت الأعلى."
+    ),
+    "The longer video is kept, to a tenth of a second.": (
+        "يُبقى على الفيديو الأطول، بدقة عُشر ثانية."
+    ),
+    "A lossless file ({formats}) comes before a compressed one.": (
+        "الملف بلا فقد ({formats}) يسبق الملف المضغوط."
+    ),
+    "An {format} can then be kept instead of the lossless original.": (
+        "قد يُبقى حينئذ على ملف {format} بدل الأصل بلا فقد."
+    ),
+    "The copy that kept more of the sound is kept: its bit rate, made comparable across "
+    "codecs, and what is heard in it.": (
+        "يُبقى على النسخة التي احتفظت بقدر أكبر من الصوت: بمعدل البت بعد جعل صيغ الترميز قابلة "
+        "للمقارنة، وبما يُسمع فيها."
+    ),
+    "A copy with a poorer sound can then be kept.": "قد يُبقى حينئذ على نسخة صوتها أضعف.",
+    "The copy with more usable tags and a cover is kept.": (
+        "يُبقى على النسخة ذات الوسوم المفيدة الأكثر والغلاف."
+    ),
+    "A copy that no longer says what it is can then be kept.": (
+        "قد يُبقى حينئذ على نسخة لم تعد تذكر ما هي."
+    ),
 }

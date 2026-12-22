@@ -80,6 +80,7 @@ def _pages(window: MainWindow) -> list[QWidget]:
         window.overview,
         *window.reviews.values(),
         window.organize,
+        window.rules,
         window.history,
         window.jobs,
         window.nav,

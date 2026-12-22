@@ -34,6 +34,7 @@ from mediasift.gui.jobs import JobPanel
 from mediasift.gui.organize import OrganizePage
 from mediasift.gui.overview import OverviewPage
 from mediasift.gui.review import ReviewPage
+from mediasift.gui.rules import RulesPage, RulesState
 from mediasift.gui.sound import wait_for_sounds
 from mediasift.gui.tags import TagsPage
 from mediasift.gui.worker import LibraryWorker
@@ -41,6 +42,7 @@ from mediasift.gui.worker import LibraryWorker
 OVERVIEW = "overview"
 ORGANIZE = "organize"
 TAGS = "tags"
+RULES = "rules"
 IMPORT = "import"
 HISTORY = "history"
 
@@ -115,6 +117,7 @@ class MainWindow(QMainWindow):
         self.worker = worker
         self._open_error: BaseException | None = None
         self._retired: list[QWidget] = []
+        self.rules_state = RulesState()  # drafts outlive a change of language
         self._make_language_menu()
         self._build(OVERVIEW)
 
@@ -131,6 +134,7 @@ class MainWindow(QMainWindow):
         self.reviews = {kind: ReviewPage(self.worker, kind) for kind in KINDS}
         self.organize = OrganizePage(self.worker)
         self.tags = TagsPage(self.worker)
+        self.rules = RulesPage(self.worker, self.rules_state)
         self.importing = ImportPage(self.worker)
         self.history = HistoryPage(self.worker)
         self.pages: dict[str, QWidget] = {
@@ -138,6 +142,7 @@ class MainWindow(QMainWindow):
             **self.reviews,
             ORGANIZE: self.organize,
             TAGS: self.tags,
+            RULES: self.rules,
             IMPORT: self.importing,
             HISTORY: self.history,
         }
@@ -145,6 +150,7 @@ class MainWindow(QMainWindow):
             OVERVIEW: tr("Overview"),
             ORGANIZE: tr("Organize"),
             TAGS: tr("Tags"),
+            RULES: tr("Rules"),
             IMPORT: tr("Import"),
             HISTORY: tr("History"),
         }
@@ -322,6 +328,9 @@ class MainWindow(QMainWindow):
             self.show_error(tr("{subject}: {detail}", subject=label, detail=describe_error(error)))
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if not self.rules.may_close():
+            event.ignore()
+            return
         for page in self.reviews.values():
             if isinstance(page.compare, AudioCompareView):
                 page.compare.let_go()  # the library closes only after a running job
