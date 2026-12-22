@@ -31,11 +31,15 @@ class Library:
         return RootsRepo(self.db).add(folder)
 
     def index(self, root: Root) -> dict[str, FileRecord]:
-        """Index the media files below a root as they are now, by relative path text."""
+        """Index the media files below a root as they are now, by relative path text.
+
+        In name order, so that ids do not depend on how the file system lists a folder.
+        """
         top = paths.fs_path(root.path)
         found = []
-        for folder, _, names in os.walk(top):
-            for name in names:
+        for folder, dirs, names in os.walk(top):
+            dirs.sort()
+            for name in sorted(names):
                 full = os.path.join(folder, name)
                 st = os.lstat(full)
                 media = media_type_for(name)
