@@ -11,8 +11,14 @@ import pytest
 
 from mediasift.core import ffmpeg
 from mediasift.core.plugins import Registry
-from mediasift.core.types import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, media_type_for
+from mediasift.core.types import (
+    AUDIO_EXTENSIONS,
+    IMAGE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    media_type_for,
+)
 from mediasift.readers import (
+    AudioReader,
     HeifReader,
     PillowReader,
     RawReader,
@@ -30,11 +36,17 @@ def _tools_on_path() -> Iterator[None]:
     ffmpeg.configure()
 
 
-def test_default_readers_are_pillow_heif_raw_video_in_that_order() -> None:
+def test_default_readers_are_pillow_heif_raw_video_audio_in_that_order() -> None:
     readers = default_readers()
-    assert [r.name for r in readers] == ["pillow", "heif", "raw", "video"]
-    assert [type(r) for r in readers] == [PillowReader, HeifReader, RawReader, VideoReader]
-    assert len(readers) == 4
+    assert [r.name for r in readers] == ["pillow", "heif", "raw", "video", "audio"]
+    assert [type(r) for r in readers] == [
+        PillowReader,
+        HeifReader,
+        RawReader,
+        VideoReader,
+        AudioReader,
+    ]
+    assert len(readers) == 5
     assert readers.get("heif").extensions == {".heic", ".heif", ".hif"}
 
 
@@ -43,12 +55,12 @@ def test_each_call_gives_a_new_registry() -> None:
     assert isinstance(default_readers(), Registry)
 
 
-def test_readers_cover_exactly_the_image_and_video_extensions() -> None:
+def test_readers_cover_exactly_the_media_extensions() -> None:
     seen: set[str] = set()
     for reader in default_readers():
         assert not (seen & reader.extensions), f"{reader.name} overlaps an earlier reader"
         seen |= reader.extensions
-    assert seen == IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+    assert seen == IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 
 
 @pytest.mark.parametrize(
@@ -70,7 +82,8 @@ def test_readers_cover_exactly_the_image_and_video_extensions() -> None:
         ("x.mp4", "video"),
         ("CLIP.MOV", "video"),
         ("x.webm", "video"),
-        ("x.mp3", None),
+        ("x.mp3", "audio"),
+        ("VOICE.M4A", "audio"),
         ("x.txt", None),
         ("noextension", None),
         ("trailing.", None),
@@ -89,7 +102,7 @@ def test_reader_for_goes_by_extension(name: str, expected: str | None) -> None:
 def test_every_image_extension_agrees_with_the_core_types() -> None:
     for ext in IMAGE_EXTENSIONS:
         assert media_type_for(f"x{ext}") is not None
-    assert reader_for("x.mp3") is None and media_type_for("x.mp3") is not None
+    assert reader_for("x.txt") is None and media_type_for("x.txt") is None
 
 
 def test_an_unavailable_reader_is_still_returned(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,12 +117,13 @@ def test_unavailable_extensions_follow_the_libraries(
 ) -> None:
     assert ".jpg" not in unavailable_extensions()
     ffmpeg.configure(str(tmp_path / "ffmpeg.exe"), str(tmp_path / "ffprobe.exe"))
-    assert unavailable_extensions() == VIDEO_EXTENSIONS
+    without_ffmpeg = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
+    assert unavailable_extensions() == without_ffmpeg
     monkeypatch.setitem(sys.modules, "pi_heif", None)
     monkeypatch.setitem(sys.modules, "pillow_heif", None)
-    assert unavailable_extensions() == HeifReader.extensions | VIDEO_EXTENSIONS
+    assert unavailable_extensions() == HeifReader.extensions | without_ffmpeg
     monkeypatch.setitem(sys.modules, "rawpy", None)
-    expected = HeifReader.extensions | RawReader.extensions | VIDEO_EXTENSIONS
+    expected = HeifReader.extensions | RawReader.extensions | without_ffmpeg
     assert unavailable_extensions() == expected
 
 

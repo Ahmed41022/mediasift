@@ -6,18 +6,29 @@ edits and bitrate variants use ffmpeg and should be guarded with :data:`requires
 
 from __future__ import annotations
 
+import base64
+import struct
+import subprocess
 import wave
+from functools import cache
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
-from tests.media.ffmpeg_util import requires_ffmpeg, run_ffmpeg, run_ffmpeg_with_tags
+from tests.media.ffmpeg_util import (
+    FFMPEG,
+    requires_ffmpeg,
+    run_ffmpeg,
+    run_ffmpeg_with_tags,
+)
 
 __all__ = [
     "RATE",
     "add_silence",
     "encode",
+    "encoder_for",
+    "encoders",
     "melody",
     "noise",
     "read_wav",
@@ -30,6 +41,7 @@ __all__ = [
     "strip_tags",
     "tone",
     "trim_samples",
+    "with_cover",
     "write_wav",
 ]
 
@@ -44,7 +56,19 @@ _CODECS: dict[str, list[str]] = {
     ".m4a": ["-c:a", "aac"],
     ".opus": ["-c:a", "libopus"],
     ".wav": ["-c:a", "pcm_s16le"],
+    ".m4b": ["-c:a", "aac"],
+    ".aac": ["-c:a", "aac"],
+    ".oga": ["-c:a", "flac"],
+    ".wma": ["-c:a", "wmav2"],
+    ".amr": ["-c:a", "libopencore_amrnb", "-ar", "8000", "-ac", "1"],
+    ".aif": ["-c:a", "pcm_s16be"],
+    ".aiff": ["-c:a", "pcm_s16be"],
+    ".mka": ["-c:a", "libvorbis"],
+    ".wv": ["-c:a", "wavpack"],
 }
+
+# These muxers write ID3 tags only when asked.
+_TAG_OPTIONS = {suffix: ["-write_id3v2", "1"] for suffix in (".aif", ".aiff", ".aac")}
 
 
 def tone(freq: float = 440.0, duration: float = 1.5, rate: int = RATE) -> Samples:
@@ -167,7 +191,46 @@ def resampled(src: Path, out: Path, rate: int) -> Path:
 
 def retag(src: Path, out: Path, tags: dict[str, str]) -> Path:
     """Copy the audio and write new tags (title, artist, album ...)."""
-    return run_ffmpeg_with_tags(["-i", str(src), "-c", "copy"], out, tags)
+    options = _TAG_OPTIONS.get(out.suffix.lower(), [])
+    return run_ffmpeg_with_tags(["-i", str(src), "-c", "copy", *options], out, tags)
+
+
+def encoder_for(suffix: str) -> str | None:
+    """The ffmpeg encoder :func:`encode` uses for ``suffix``; None when it has none."""
+    args = _CODECS.get(suffix)
+    return None if args is None else args[1]
+
+
+@cache
+def encoders() -> frozenset[str]:
+    """The names of the audio encoders the installed ffmpeg has."""
+    assert FFMPEG is not None
+    listed = subprocess.run(
+        [FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True, check=True
+    ).stdout
+    return frozenset(parts[1] for parts in map(str.split, listed.splitlines()) if len(parts) > 1)
+
+
+def with_cover(src: Path, picture: Path, out: Path) -> Path:
+    """``src`` with ``picture`` (PNG or JPEG) stored in it as its cover.
+
+    Ogg has no picture streams: its covers are a FLAC picture block in a text tag.
+    """
+    suffix = out.suffix.lower()
+    if suffix in (".ogg", ".oga", ".opus"):
+        mime = b"image/png" if picture.suffix.lower() == ".png" else b"image/jpeg"
+        data = picture.read_bytes()
+        block = struct.pack(">II", 3, len(mime)) + mime
+        block += struct.pack(">IIIII", 0, 0, 0, 0, 0) + struct.pack(">I", len(data)) + data
+        tag = base64.b64encode(block).decode("ascii")
+        return retag(src, out, {"METADATA_BLOCK_PICTURE": tag})
+    if suffix == ".mka":
+        mime_type = "image/png" if picture.suffix.lower() == ".png" else "image/jpeg"
+        args = ["-i", str(src), "-attach", str(picture), "-c", "copy"]
+        args += ["-metadata:s:t", f"mimetype={mime_type}", "-metadata:s:t", "filename=cover.png"]
+        return run_ffmpeg(args, out)
+    args = ["-i", str(src), "-i", str(picture), "-map", "0:a", "-map", "1:v", "-c", "copy"]
+    return run_ffmpeg([*args, "-disposition:v", "attached_pic", *_TAG_OPTIONS.get(suffix, [])], out)
 
 
 def strip_tags(src: Path, out: Path) -> Path:

@@ -63,6 +63,9 @@ STDERR_LIMIT = 4096
 PROBE_OUTPUT_LIMIT = 16 * 1024 * 1024
 """Largest ffprobe answer accepted. Real files give a few kilobytes."""
 
+PICTURE_LIMIT = 32 * 1024 * 1024
+"""Largest cover picture taken out of a sound file. Real covers are a few megabytes at most."""
+
 AUDIO_CHUNK_SECONDS = 1.0
 """Length of each block :func:`audio` yields."""
 
@@ -84,6 +87,9 @@ INPUT_FORMATS = (
     "ogg",  # ogg, oga, opus
     "wav",
     "amr",
+    "aiff",  # aif, aiff
+    "wv",  # WavPack
+    "ape",  # Monkey's Audio
 )
 """Containers ffmpeg may open: the formats of the extensions MediaSift reads.
 
@@ -495,18 +501,28 @@ class VideoStream:
 
 @dataclass(frozen=True, slots=True)
 class AudioStream:
-    """The first audio stream."""
+    """The first audio stream.
+
+    ``tags`` (lower-case keys) are the stream's own: Ogg and Opus keep a file's tags there.
+    """
 
     index: int
     codec: str | None
     sample_rate: int | None
     channels: int | None
     duration: float | None
+    bit_rate: int | None = None
+    tags: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True, slots=True)
 class Probe:
-    """What ffprobe says about a file. ``tags`` has lower-case keys; the container wins."""
+    """What ffprobe says about a file. ``tags`` has lower-case keys; the container wins.
+
+    ``container_tags`` are the container's alone, without those of other streams: a cover
+    picture has a ``title`` and a ``comment`` of its own, which are not the file's.
+    ``cover`` is the stream index of the first attached picture.
+    """
 
     duration: float | None
     format_names: tuple[str, ...]
@@ -515,6 +531,8 @@ class Probe:
     video: VideoStream | None
     audio: AudioStream | None
     tags: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    container_tags: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    cover: int | None = None
 
     @property
     def creation_time(self) -> datetime | None:
@@ -584,11 +602,8 @@ def parse_probe(data: Mapping[str, Any]) -> Probe:
     """Build a :class:`Probe` from ffprobe's JSON. Never trusts a value: bad ones become None."""
     fmt = _mapping(data.get("format"))
     streams = [s for s in _sequence(data.get("streams")) if isinstance(s, Mapping)]
-    videos = [
-        s
-        for s in streams
-        if s.get("codec_type") == "video" and not _mapping(s.get("disposition")).get("attached_pic")
-    ]
+    videos = [s for s in streams if s.get("codec_type") == "video" and not _attached(s)]
+    covers = [s for s in streams if s.get("codec_type") == "video" and _attached(s)]
     audios = [s for s in streams if s.get("codec_type") == "audio"]
     durations = [d for d in (_positive_float(s.get("duration")) for s in streams) if d]
     duration = _positive_float(fmt.get("duration")) or (max(durations) if durations else None)
@@ -605,7 +620,13 @@ def parse_probe(data: Mapping[str, Any]) -> Probe:
         video=_video(videos[0], duration) if videos else None,
         audio=_audio(audios[0]) if audios else None,
         tags=MappingProxyType(tags),
+        container_tags=MappingProxyType(_tags(fmt)),
+        cover=_int(covers[0].get("index")) if covers else None,
     )
+
+
+def _attached(stream: Mapping[str, Any]) -> bool:
+    return bool(_mapping(stream.get("disposition")).get("attached_pic"))
 
 
 def _video(stream: Mapping[str, Any], duration: float | None) -> VideoStream:
@@ -640,6 +661,8 @@ def _audio(stream: Mapping[str, Any]) -> AudioStream:
         sample_rate=_positive_int(stream.get("sample_rate")),
         channels=_positive_int(stream.get("channels")),
         duration=_positive_float(stream.get("duration")),
+        bit_rate=_positive_int(stream.get("bit_rate")),
+        tags=MappingProxyType(_tags(stream)),
     )
 
 
@@ -1014,6 +1037,26 @@ def _one_frame(
         limit=size,
     )
     return output if len(output) == size else None
+
+
+def attached_picture(
+    path: Path, index: int, timeout: float = FRAME_TIMEOUT, *, cancelled: Cancelled | None = None
+) -> bytes:
+    """The bytes of the attached picture in stream ``index``, exactly as stored in the file.
+
+    Copied, not decoded: the caller decodes them with its own limits. More than
+    :data:`PICTURE_LIMIT` bytes is ``corrupt``; other errors as for :func:`probe`.
+    """
+    absolute = _input(path)
+    outputs = ("-map", f"0:{index:d}", "-c", "copy", "-frames:v", "1", "-f", "image2pipe")
+    return _run(
+        _ffmpeg(absolute, 0.0, None, *outputs),
+        timeout=timeout,
+        cancelled=cancelled,
+        what="reading the cover picture",
+        failed=_failure(absolute, "the file has no such stream"),
+        limit=PICTURE_LIMIT,
+    )
 
 
 def audio(

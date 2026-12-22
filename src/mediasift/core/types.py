@@ -62,7 +62,8 @@ IMAGE_EXTENSIONS = frozenset(
 )
 VIDEO_EXTENSIONS = frozenset({".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm", ".3gp", ".3g2"})
 AUDIO_EXTENSIONS = frozenset(
-    {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".wma", ".amr"}
+    {".mp3", ".flac", ".m4a", ".m4b", ".aac", ".ogg", ".oga", ".opus", ".wav", ".wma", ".amr"}
+    | {".aif", ".aiff", ".mka", ".wv", ".ape"}
 )
 
 
