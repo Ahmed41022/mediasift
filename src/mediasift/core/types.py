@@ -35,6 +35,9 @@ class MatchKind(StrEnum):
     BURST = "burst"
     SIMILAR_VIDEO = "similar_video"
     VIDEO_CLIP = "video_clip"
+    SIMILAR_AUDIO = "similar_audio"
+    VOICE_NOTE = "voice_note"
+    AUDIO_TAGS = "audio_tags"
 
 
 class Choice(StrEnum):
@@ -129,6 +132,8 @@ class MediaMetadata:
     """Facts read from a file. Unknown values are None.
 
     ``duration_ms`` and ``bitrate`` (bits a second, the whole file) are for video and audio.
+    ``artist``, ``album``, ``title`` and ``track`` are a sound file's tags as written in it
+    (``track`` may be "3", "03" or "3/12"); its other tags are in ``extra``.
     """
 
     width: int | None = None
@@ -144,6 +149,10 @@ class MediaMetadata:
     extra: Mapping[str, Any] = field(default_factory=dict)
     duration_ms: int | None = None
     bitrate: int | None = None
+    artist: str | None = None
+    album: str | None = None
+    title: str | None = None
+    track: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

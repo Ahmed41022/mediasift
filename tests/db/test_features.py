@@ -200,6 +200,21 @@ def test_metadata_round_trip(db: Database, add_files: AddFiles) -> None:
     assert repo.get(a.id) == naive
 
 
+def test_metadata_keeps_the_tags_of_a_sound_file(db: Database, add_files: AddFiles) -> None:
+    [a] = add_files("a.mp3")
+    tagged = MediaMetadata(
+        artist="فيروز",
+        album="وحدن",
+        title="حبيتك بالصيف",
+        track="3/9",
+        duration_ms=185_000,
+        extra={"album_artist": "فيروز", "genre": "طرب"},
+    )
+    repo = MetadataRepo(db)
+    repo.put_many([meta(a, tagged)])
+    assert repo.get(a.id) == tagged
+
+
 def test_metadata_tolerates_what_files_contain(db: Database, add_files: AddFiles) -> None:
     (a,) = add_files("a.jpg")
     repo = MetadataRepo(db)
