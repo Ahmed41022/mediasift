@@ -123,3 +123,25 @@ def test_hashes_tell_sounds_apart_and_refuse_what_has_none(song: Path, tmp_path:
 
 def test_chapters_of_a_file_without_any(song: Path) -> None:
     assert ffmpeg.chapters(song) == ()
+
+
+SOUND, COVER = "ab" * 32, "cd" * 32
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        f"0,a,SHA256={SOUND}\n1,v,SHA256={COVER}\n",
+        f"0,a,SHA256={SOUND}\r\n1,v,SHA256={COVER}\r\n",
+        "#software: Lavf63.1.100\n#extradata 0,                              34, "
+        + "ef" * 32
+        + "\n"
+        "#tb 0: 1/44100\n#media_type 0: audio\n#codec_id 0: flac\n#sample_rate 0: 44100\n"
+        "#channel_layout_name 0: mono\n#tb 1: 1/90000\n#media_type 1: video\n#codec_id 1: png\n"
+        "#dimensions 1: 32x32\n#sar 1: 0/1\n#stream#, size, hash\n"
+        f"0,       10871, {SOUND}\n1,          81, {COVER}, S=1,       12, {SOUND}\n",
+    ],
+    ids=["older ffmpeg", "with Windows line ends", "ffmpeg 9"],
+)
+def test_the_hashes_of_old_and_new_ffmpeg_are_read(answer: str) -> None:
+    assert ffmpeg._listed_hashes(answer) == (("a", SOUND), ("v", COVER))

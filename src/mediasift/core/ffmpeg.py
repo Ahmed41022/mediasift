@@ -1115,6 +1115,8 @@ COPY_BYTES_PER_SECOND = 1_000_000
 _FULL_MESSAGES = re.compile(r"no space left|not enough space|quota exceeded", re.IGNORECASE)
 _BRAND = re.compile(r"[A-Za-z0-9 ]{4}")
 _STREAM_HASH = re.compile(r"\d+,([av]),SHA256=([0-9a-f]{64})")
+_STREAM_KIND = re.compile(r"#media_type (\d+): (audio|video)")
+_NUMBERED_HASH = re.compile(r"(\d+), +\d+, ([0-9a-f]{64})(?:,.*)?")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1248,14 +1250,26 @@ def stream_hashes(path: Path, *, cancelled: Cancelled | None = None) -> tuple[tu
         failed=_failure(absolute, "the file has no audio stream"),
         limit=PROBE_OUTPUT_LIMIT,
     )
-    found = tuple(
-        (match[1], match[2])
-        for match in map(_STREAM_HASH.fullmatch, answer.decode("ascii", "replace").split())
-        if match is not None
-    )
+    found = _listed_hashes(answer.decode("ascii", "replace"))
     if not any(kind == "a" for kind, _digest in found):
         raise ReaderError("ffmpeg gave no hash of the sound", kind="corrupt")
     return found
+
+
+def _listed_hashes(answer: str) -> tuple[tuple[str, str], ...]:
+    """The kind and hash of each stream. In older versions a line has both ("0,a,SHA256=..."); newer
+    versions name the kinds first ("#media_type 0: audio"), then number the hashes ("0, 81, ...").
+    """
+    kinds: dict[str, str] = {}
+    found = []
+    for line in map(str.strip, answer.splitlines()):
+        if match := _STREAM_HASH.fullmatch(line):
+            found.append((match[1], match[2]))
+        elif match := _STREAM_KIND.fullmatch(line):
+            kinds[match[1]] = match[2][0]
+        elif (match := _NUMBERED_HASH.fullmatch(line)) and match[1] in kinds:
+            found.append((kinds[match[1]], match[2]))
+    return tuple(found)
 
 
 @dataclass(frozen=True, slots=True)
