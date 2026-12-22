@@ -84,3 +84,18 @@ Needs ffmpeg (`ffmpeg -version`; or set `[tools] ffmpeg` and `ffprobe` in the li
 4. In the window (`mediasift gui`): the Similar videos and Clips pages, play a group in step, check a clip shows the same moment as the long video, in English and in Arabic.
 5. Remove one Live Photo still through a duplicate group: its `.MOV` goes with it; `mediasift undo` brings both back.
 6. Write the phone models, the number of videos, misses, false groups and anything slow here.
+
+## G7: a real music folder and real voice notes (phase 7)
+
+Status: **pending manual test**
+
+Needs ffmpeg. Use a **copy** of a part of your music (50 to 200 songs) and of some voice notes, not the originals.
+
+1. Put in the copy: songs you have in several formats or bit rates, a live and a studio version of one song, an instrumental or karaoke version beside the full song, albums with an Arabic artist, a few old MP3s whose Arabic names look garbled, WhatsApp voice notes (some forwarded twice), and an `.ape` file if you have one (reading it was never tried on a real file).
+2. `mediasift scan`, then `mediasift audio`: every copy is grouped with its original whatever the format; live and studio versions, and different songs, are not. Different voice notes of one person are never in a group together. The hints by tags may hold other versions: that is what they are for.
+3. `mediasift review --kind audio --auto --explain`, then the same with `--kind voice` and `--kind tags`: the full song in the best quality is kept; a trimmed one never replaces it; instrumentals, close calls and everything under `tags` are left for you.
+4. In the window (`mediasift gui`): open Similar sounds, play a group and switch between the files with the number keys while it plays. The switch keeps the place in the song, takes effect at once, and there are no clicks or gaps that disturb. Pause, jump in the waveform, change the page while it plays, close the window while it plays. Then remove a file that was just playing. Do this in English and in Arabic, and once with headphones plugged in or out while it plays.
+5. `mediasift tags`, then `mediasift tags --fix`: the proposed Arabic names are right. Add `--yes`, play the songs in your usual player, and look at their covers, comments and lyrics. Note how many files were refused and why.
+6. `mediasift undo`: the old tags are back, and so are the dates of the files.
+7. `mediasift music "<folder>"`: the plan makes sense, with one folder for each album. Add `--yes`, look at the result, then `mediasift undo`.
+8. Write the number of songs, misses, wrong groups, refused files, the sound card or headphones used, and anything slow here.

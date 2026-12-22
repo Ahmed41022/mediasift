@@ -338,7 +338,8 @@ def test_everything_else_in_a_real_tag_is_kept(world: SongWorld, version: int) -
     data = id3(FRAMES, version, padding=500) + sound
     path = world.put("a.mp3", data)
     before = ffmpeg.probe(path).container_tags
-    assert before["comment"] and before["genre"] == "Rock"
+    assert any(name.startswith("comment") for name in before)  # "comment-eng" from ffmpeg 9 on
+    assert before["genre"] == "Rock"
     tagged = fixed(world, "a.mp3", data, artist=ARABIC, date="1967")
     new = text_frame("TPE1", ARABIC, 1 if version == 3 else 3)
     year = text_frame("TYER", "1967", 0) if version == 3 else text_frame("TDRC", "1967", 3)
