@@ -356,8 +356,25 @@ def compare(a: Fingerprint, b: Fingerprint, *, max_offset: float | None) -> Audi
     if not a.has_sound or not b.has_sound:
         return None
     low, high = _shift_range(len(a), len(b), max_offset)
+    return _best_of(a, b, _candidate_shifts(a, b, low, high))
+
+
+def compare_at(a: Fingerprint, b: Fingerprint, shifts: Iterable[int]) -> AudioMatch | None:
+    """:func:`compare` at the given shifts only, in hops (``a[i]`` against ``b[i + shift]``).
+
+    For a caller that already knows where the two may line up, such as an index over many
+    fingerprints: a comparison costs a few passes over the shorter one instead of a search.
+    Try the neighbours of a shift too, as a copy may start between two hops.
+    """
+    if not a.has_sound or not b.has_sound:
+        return None
+    return _best_of(a, b, shifts)
+
+
+def _best_of(a: Fingerprint, b: Fingerprint, shifts: Iterable[int]) -> AudioMatch | None:
+    """The match at the shift whose agreement is least likely by chance (see ``compare``)."""
     best: tuple[float, int, int, int] | None = None
-    for shift in _candidate_shifts(a, b, low, high):
+    for shift in shifts:
         found = _errors_at(a, b, shift)
         if found is None:
             continue

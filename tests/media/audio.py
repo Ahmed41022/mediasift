@@ -274,3 +274,82 @@ def sound_video(
     audio = ["-c:a", codec] + (["-b:a", bitrate] if bitrate is not None else [])
     args = [*video, "-i", str(sound), "-map", "0:v:0", "-map", "1:a:0", *encode_video, *audio]
     return run_ffmpeg([*args, "-shortest"], out)
+
+
+# --------------------------------------------------------------------------- speech
+
+__all__ += ["sentence", "speech"]
+
+_VOWELS = (
+    (730, 1090, 2440),
+    (270, 2290, 3010),
+    (300, 870, 2240),
+    (530, 1840, 2480),
+    (570, 840, 2410),
+    (660, 1720, 2410),
+    (490, 1350, 1690),
+    (440, 1020, 2240),
+)
+"""First three formants in Hz of eight vowels of an adult (Peterson and Barney's averages)."""
+
+
+def sentence(seed: int, words: int = 8) -> list[int]:
+    """Word numbers of a sentence, for :func:`speech`: each number is always the same word."""
+    rng = np.random.Generator(np.random.PCG64(seed + 40_000))
+    return [int(word) for word in rng.integers(0, 100_000, words)]
+
+
+def speech(words: list[int], *, speaker: int = 0, take: int = 0, rate: int = RATE) -> Samples:
+    """Speech-like sound: ``words`` said by one ``speaker``, about 0.4 s each.
+
+    Voice pulses with a pitch that moves through every syllable, shaped by the formants of a
+    vowel that glide to the next one, a burst of noise as consonant, pauses between words:
+    the rhythm and spectrum of speech, not its sense. The pulses are written as harmonics
+    whose levels follow the formants, which is what filtering a pulse train gives.
+
+    A word sounds the same wherever it is used, so two sentences can share most of theirs.
+    ``take`` is the time it was said: another take has the same words with other timing and
+    pitch, as when a person repeats a sentence. Both are the hard negatives of the matchers.
+    Real voice recordings cannot be in the tests; they are checked by hand at gate G7.
+    """
+    voice = np.random.Generator(np.random.PCG64(speaker + 50_000))
+    pitch = float(voice.uniform(95, 230))
+    size = float(voice.uniform(0.92, 1.15))  # of the vocal tract: scales every formant
+    said = np.random.Generator(np.random.PCG64([60_000, take, *words]))
+    pieces: list[NDArray[np.float64]] = []
+    for word in words:
+        rng = np.random.Generator(np.random.PCG64(word + 70_000))
+        for _ in range(int(rng.integers(1, 4))):
+            stretch = 1.0 if take == 0 else float(said.uniform(0.8, 1.25))
+            lift = 1.0 if take == 0 else float(said.uniform(0.88, 1.14))
+            pieces.append(_syllable(rng, pitch * lift, size, stretch, rate))
+        pause = float(rng.choice([0.03, 0.06, 0.18])) * (
+            1.0 if take == 0 else float(said.uniform(0.6, 1.6))
+        )
+        pieces.append(np.zeros(int(pause * rate)))
+    out = np.concatenate(pieces) if pieces else np.zeros(0)
+    return (0.6 * out / max(1e-9, float(np.abs(out).max(initial=0.0)))).astype(np.float32)
+
+
+def _syllable(
+    rng: np.random.Generator, pitch: float, size: float, stretch: float, rate: int
+) -> NDArray[np.float64]:
+    """A consonant (noise) and a vowel gliding to another, 0.11 to 0.27 s long."""
+    burst_length = int(float(rng.uniform(0.02, 0.06)) * stretch * rate)
+    burst = np.diff(rng.uniform(-1, 1, burst_length + 1)) * np.hanning(burst_length)
+    count = int(float(rng.uniform(0.09, 0.21)) * stretch * rate)
+    at = np.linspace(0.0, 1.0, count)
+    start, end = (np.array(_VOWELS[int(rng.integers(0, len(_VOWELS)))]) * size for _ in range(2))
+    rise = float(rng.uniform(-0.18, 0.18))
+    frequency = pitch * float(rng.uniform(0.85, 1.2)) * (1 + rise * (at - 0.5))
+    phase = 2 * np.pi * np.cumsum(frequency) / rate
+    vowel = np.zeros(count)
+    for harmonic in range(1, int(3400 / pitch) + 1):
+        hz = harmonic * frequency
+        level = np.zeros(count)
+        for formant, (low, high) in enumerate(zip(start, end, strict=True)):
+            centre = low + (high - low) * at
+            level += 0.6**formant / (1 + ((hz - centre) / 90.0) ** 2)
+        vowel += level * np.sin(harmonic * phase)
+    vowel *= np.minimum(1.0, 6 * np.minimum(at, 1 - at)) * float(rng.uniform(0.6, 1.0))
+    return np.concatenate([0.25 * burst, vowel])

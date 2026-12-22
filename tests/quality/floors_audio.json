@@ -1,0 +1,6 @@
+{
+  "_comment": "Same-recording matching floors on a generated set (docs/PLAN.md 7.2): 6 originals x 15 copies, one melody in five formats, 29 negatives, most of them made from the originals (another key, tempo or beat, no tune, an excerpt, a shared intro). Measured 1.000 everywhere with ffmpeg 7.1 (Windows) and 6.1 (Linux). With 6 originals a recall of 0.95 means every copy. Lowering a number needs an entry in DECISIONS.md.",
+  "similar_audio": {"precision": 1.0, "recall": 0.95, "candidate_recall": 0.95},
+  "_voice_note": "6 voice notes of 3 speakers x 6 copies (7 with an AMR encoder), 18 notes of the same speakers with most or all of the same words. Measured 1.000 everywhere, as above.",
+  "voice_note": {"precision": 1.0, "recall": 0.95}
+}
