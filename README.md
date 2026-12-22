@@ -226,12 +226,12 @@ Sound files have three pages, filled by one search: Similar sounds, Voice notes,
 The last one holds only hints (the same artist and title, another sound), and nothing there is
 ever marked for removal by itself. The files of a group have their waveforms under each other
 on one timeline, placed so that the same moment of the recording is at the same place. Space
-plays and pauses, 1 to 9 (or Left/Right) switch to another file at the same moment, and a click
-on a waveform moves there. What needs a pair of ears before deciding is said beside the player,
-and each file's peak level is shown, as the louder of two copies easily seems the better one.
-Playing goes through Windows itself, or on Linux through `pw-play`, `paplay` or `aplay`,
-whichever is there first; without one the waveforms and the position still work and a line says
-why nothing is heard.
+plays and pauses, 1 to 9 (or Left/Right) switch to another file at the same moment without a
+gap, and a click on a waveform moves there. What needs a pair of ears before deciding is said
+beside the player, and each file's peak level is shown, as the louder of two copies easily
+seems the better one. Playing goes through Windows itself, or on Linux through `pw-play`,
+`paplay` or `aplay`, whichever is there first; without one the waveforms and the position still
+work and a line says why nothing is heard.
 
 Organize has a choice between photos and videos (by date) and music (by tags, with a template of
 its own). It says how many folders keep covers or lyrics behind, and leaves files without tags

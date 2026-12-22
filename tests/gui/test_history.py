@@ -7,6 +7,7 @@ import os
 import sys
 from collections import Counter
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,13 +15,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget
 from pytestqt.qtbot import QtBot
 
-from mediasift.api import EXACT, Library
+from mediasift.api import EXACT, Library, SessionInfo
 from mediasift.gui.common import human_size
 from mediasift.gui.history import HistoryPage
 from mediasift.gui.worker import LibraryWorker
 from tests.gui.conftest import WAIT_MS
 from tests.media.tree import Expected, build_tree
 
+WHEN = datetime(2024, 1, 1, tzinfo=UTC)
 Snapshot = dict[str, tuple[str, int]]
 
 
@@ -297,6 +299,52 @@ def test_browsing_and_refreshing_never_change_files(
     qtbot.wait(50)
     assert snapshot(root, skip_quarantine=False) == everything
     assert len(page.sessions) == 1
+
+
+def _sessions(*numbers: int) -> tuple[SessionInfo, ...]:
+    """Removals as the library lists them, the newest first."""
+    return tuple(
+        SessionInfo(n, "remove", "done", WHEN, WHEN, {"counts": {"done": n}})
+        for n in sorted(numbers, reverse=True)
+    )
+
+
+def test_a_new_session_is_selected_whatever_was_selected_before(
+    looking: tuple[HistoryPage, Removed, Expected],
+) -> None:
+    """Undo must be for what was done last, not for the older session of the row before."""
+    page = looking[0]
+    page._show(_sessions(1, 2, 3))
+    page.table.selectRow(2)
+    selected = page.selected_session()
+    assert selected is not None and selected.id == 1
+    page._show(_sessions(1, 2, 3, 4))
+    selected = page.selected_session()
+    assert selected is not None and selected.id == 4 and page.table.currentRow() == 0
+    assert page.undo_button.isEnabled() and "Session 4" in page.details.toPlainText()
+
+
+def test_a_refresh_without_a_new_session_keeps_the_chosen_row(
+    looking: tuple[HistoryPage, Removed, Expected],
+) -> None:
+    page = looking[0]
+    page._show(_sessions(1, 2, 3))
+    page.table.selectRow(1)
+    page._show(_sessions(1, 2, 3))
+    selected = page.selected_session()
+    assert selected is not None and selected.id == 2
+
+
+def test_a_failed_undo_is_told_even_when_there_is_a_newer_session(
+    looking: tuple[HistoryPage, Removed, Expected], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = looking[0]
+    page._show(_sessions(1, 2))
+    monkeypatch.setattr(page, "refresh", lambda: page._show(_sessions(1, 2, 3)))
+    page._undo_failed(1, OSError("the disk is gone"))
+    selected = page.selected_session()
+    assert selected is not None and selected.id == 1
+    assert "the disk is gone" in page.details.toPlainText()
 
 
 def test_nothing_removed_yet_shows_the_empty_state(qtbot: QtBot, worker: LibraryWorker) -> None:

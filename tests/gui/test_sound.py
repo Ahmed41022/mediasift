@@ -5,11 +5,13 @@ from __future__ import annotations
 import ctypes
 import stat
 import sys
+import threading
 import time
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from mediasift.api import ReaderError
@@ -32,7 +34,17 @@ from mediasift.gui.sound import (
     WaveTime,
     wait_for_sounds,
 )
-from tests.gui.sound_support import CHANNELS, FRAME, RATE, FakeOutput, FakeSource, moments
+from tests.gui.sound_support import (
+    CHANNELS,
+    FRAME,
+    RATE,
+    START_BITS,
+    ExactSource,
+    FakeOutput,
+    FakeSource,
+    Loudspeaker,
+    moments,
+)
 
 BLOCK = bytes(RATE // 10 * FRAME)
 SONG = Path("song.mp3")
@@ -186,6 +198,200 @@ def test_waiting_for_the_files_stops_what_nobody_stopped() -> None:
     assert wait_for_sounds(5) and run.over.is_set()
 
 
+# --- switching ---------------------------------------------------------------------------
+
+LENGTHS = {"one.mp3": 9.0, "two.mp3": 9.0, "short.mp3": 1.5}
+STARTS = {"two.mp3": 0.337}
+"""``two.mp3`` lacks the first 0.337 s of the recording."""
+
+
+def part_of(name: str, position: float, total: float = 9.0) -> Part:
+    """What the view asks for: this file from a moment of the recording on."""
+    own = position - STARTS.get(name, 0.0)
+    return Part(Path(name), max(0.0, own), max(0.0, -own), total - position, begin=position)
+
+
+class Listening:
+    """A player on a ``Loudspeaker``, and checks of what was heard."""
+
+    def __init__(self, delay: float = 0.0, breaks_at_cut: bool = False) -> None:
+        self.source = ExactSource(LENGTHS, STARTS, delay)
+        self.made: list[Loudspeaker] = []
+
+        def make() -> Loudspeaker:
+            self.made.append(Loudspeaker(breaks_at_cut and not self.made))
+            return self.made[-1]
+
+        self.player = Player(make, self.source)
+        _players.append(self.player)
+        self.run = self.player.play(part_of("one.mp3", 0.5))
+        self.seen: list[tuple[float, float]] = []  # (when, position)
+        self.taken_over()
+        self.seen.clear()  # the position waits for the very first sound, and for no other
+
+    def listen(self, true: Callable[[], bool]) -> None:
+        """Wait, and look at the position as the window does, only more often."""
+
+        def look() -> bool:
+            self.seen.append((time.monotonic(), self.run.position))
+            return true()
+
+        until(look)
+
+    def listen_for(self, seconds: float) -> None:
+        end = self.run.position + seconds
+        self.listen(lambda: self.run.position >= end)
+
+    def switch(self, name: str) -> None:
+        self.run = self.player.switch(part_of(name, self.run.position))
+
+    def taken_over(self) -> None:
+        self.listen(lambda: self.run.channel.heard is self.run)
+
+    def files(self) -> list[int]:
+        """The files that were heard, in turn."""
+        numbers = self.made[0].frames >> START_BITS
+        return [int(numbers[0]), *(int(n) for n in numbers[1:][np.diff(numbers) != 0])]
+
+    def check(self) -> None:
+        """Every frame of the recording once and in order, without a gap; and the position
+        went on with the clock: it neither jumped back nor stood still. A switch asked for
+        between two frames may be one frame out (0.00002 s)."""
+        [output] = self.made
+        moments = (output.frames & ((1 << START_BITS) - 1)).astype(np.int64)
+        out = moments - round(0.5 * RATE) - np.arange(moments.size)
+        assert abs(out).max() <= output.cuts and out[0] == 0
+        assert max(output.gaps, default=0.0) <= 0.02
+        when, position = np.array(self.seen).T
+        assert np.diff(position).min() >= 0
+        assert np.ptp(position - when) < 0.1
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.3])
+def test_a_switch_leaves_no_gap_and_no_moment_out(delay: float) -> None:
+    """Also with a decoder that takes its time, and with files that begin at other moments."""
+    listening = Listening(delay)
+    listening.listen_for(0.25)
+    for name in ("two.mp3", "one.mp3"):
+        asked = time.monotonic()
+        listening.switch(name)
+        listening.taken_over()
+        assert time.monotonic() - asked < delay + 0.2
+        assert listening.run.skipped >= delay * 0.9  # the old one was heard meanwhile
+        listening.listen_for(0.25)
+    listening.player.stop()
+    assert wait_for_sounds()
+    assert listening.files() == [1, 2, 1]
+    listening.check()
+    assert listening.source.closed == 3 and listening.made[0].stopped == 1
+
+
+def test_a_switch_where_the_other_file_has_ended() -> None:
+    """The short file ends at 1.5 s; the other one goes on from where silence has got to."""
+    listening = Listening()
+    listening.listen_for(0.2)
+    listening.switch("short.mp3")
+    listening.taken_over()
+    listening.listen(lambda: listening.run.position > 1.7)
+    listening.switch("one.mp3")
+    listening.taken_over()
+    listening.listen_for(0.2)
+    listening.player.stop()
+    assert wait_for_sounds()
+    assert listening.files() == [1, 3, 0, 1]
+    [output] = listening.made
+    assert max(output.gaps, default=0.0) <= 0.02
+    frames, silent = output.frames, output.frames == 0
+    heard = np.flatnonzero(~silent)
+    moments = (frames & ((1 << START_BITS) - 1)).astype(np.int64)
+    # Each frame that is not silence is where it belongs, before the silence and after it.
+    assert abs(moments[heard] - heard - round(0.5 * RATE)).max() <= output.cuts
+
+
+def test_switching_at_the_very_end_finishes() -> None:
+    source = ExactSource({"one.mp3": 0.4, "two.mp3": 0.4}, delay=0.3)
+    player = Player(Loudspeaker, source)
+    _players.append(player)
+    first = player.play(Part(Path("one.mp3"), 0, 0, 0.4))
+    until(lambda: first.position > 0.2)
+    second = player.switch(Part(Path("two.mp3"), 0.2, 0, 0.2, begin=0.2))
+    assert second.over.wait(10) and first.over.wait(10)
+    assert first.finished and second.finished and second.error is None
+    assert second.position == pytest.approx(0.4, abs=0.02)
+
+
+def test_quick_switching_ends_with_the_last_file_and_leaves_nothing_behind() -> None:
+    before = threading.active_count()
+    listening = Listening(delay=0.05)
+    listening.listen_for(0.1)
+    for name in ("two.mp3", "one.mp3", "short.mp3", "one.mp3", "two.mp3"):
+        listening.switch(name)
+        listening.listen_for(0.02)
+    listening.taken_over()
+    listening.listen_for(0.2)
+    assert listening.source.closed == len(listening.source.opened) - 1  # but the one heard
+    listening.player.stop()
+    assert wait_for_sounds()
+    assert listening.files() == [1, 2]
+    listening.check()
+    assert listening.source.closed == len(listening.source.opened)
+    until(lambda: threading.active_count() <= before)
+
+
+def test_stopping_during_a_switch_silences_the_old_one_at_once() -> None:
+    listening = Listening(delay=0.3)
+    listening.listen_for(0.1)
+    first = listening.run
+    listening.switch("two.mp3")
+    asked = time.monotonic()
+    listening.player.stop()
+    assert first.over.wait(5) and time.monotonic() - asked < 0.15
+    assert listening.made[0].stopped == 1
+    assert wait_for_sounds() and listening.files() == [1]
+
+
+def test_an_output_that_breaks_while_switching_is_told_and_nothing_is_lost() -> None:
+    listening = Listening(breaks_at_cut=True)
+    listening.listen_for(0.2)
+    listening.switch("two.mp3")
+    listening.taken_over()
+    listening.listen_for(0.2)
+    assert listening.run.problem is not None and listening.run.problem.kind == BROKEN
+    assert listening.made[0].stopped == 1
+    listening.switch("one.mp3")  # plugged in again: a switch tries the real output once more
+    listening.taken_over()
+    listening.listen_for(0.2)
+    assert listening.run.problem is None and len(listening.made) == 2
+    moment = int(listening.made[1].frames[0]) & ((1 << START_BITS) - 1)
+    assert moment / RATE == pytest.approx(listening.run.part.begin, abs=0.05)
+    assert np.diff([position for _, position in listening.seen]).min() >= 0
+
+
+def test_a_file_that_cannot_be_decoded_ends_the_old_one_too() -> None:
+    def source(path: Path, *rest: Any) -> Generator[bytes, None, None]:
+        if path.name == "broken.mp3":
+            raise ReaderError("no sound in it", kind="invalid")
+        yield from FakeSource({"song.mp3": 60})(path, *rest)
+
+    output = FakeOutput()
+    player = Player(lambda: output, source)
+    _players.append(player)
+    first = player.play(Part(SONG, 0, 0, 60))
+    until(lambda: output.written > 0)
+    second = player.switch(Part(Path("broken.mp3"), 0, 0, 60))
+    assert second.over.wait(5) and isinstance(second.error, ReaderError)
+    assert first.over.wait(5) and output.stopped == 1 and first.error is None
+
+
+def test_a_program_that_plays_keeps_what_it_was_given_when_cut() -> None:
+    """It cannot give it back: the next sound comes after it, without a gap."""
+    clock = Clock()
+    output = PipeOutput(clock)
+    output._count(BLOCK)
+    clock.now += 0.15
+    assert output.cut() == pytest.approx(0.1) and output.played_seconds() == pytest.approx(0.05)
+
+
 # --- by the clock -----------------------------------------------------------------------
 
 
@@ -293,6 +499,7 @@ class FakeWinmm:
         return self._answer("waveOutGetPosition")
 
     def waveOutReset(self, _handle: Any) -> int:
+        self.position = 0  # as its documentation says
         while self.queue:
             self.finish()
         return self._answer("waveOutReset")
@@ -333,6 +540,30 @@ def test_waveout_plays_16_bit_stereo_in_a_few_buffers() -> None:
     assert winmm.calls.count("waveOutUnprepareHeader") == 5  # each buffer once
     output.stop()
     assert winmm.calls.count("waveOutClose") == 1
+
+
+def test_a_cut_throws_away_what_waits_and_the_device_stays_open() -> None:
+    winmm = FakeWinmm()
+    output = WaveOut(lambda: winmm)
+    output.start(RATE, CHANNELS)
+    for _ in range(3):
+        assert output.write(BLOCK)
+    winmm.finish()
+    winmm.position = len(BLOCK) + 1764
+    assert output.cut() == pytest.approx(0.11)
+    assert winmm.queue == [] and winmm.calls.count("waveOutUnprepareHeader") == 3
+    assert output.played_seconds() == pytest.approx(0.11)
+    assert output.write(BLOCK) and len(winmm.queue) == 1  # nothing is before it
+    winmm.position = 1764
+    assert output.played_seconds() == pytest.approx(0.12)  # the count goes on
+    assert output.cut() == pytest.approx(0.12)
+    output.stop()
+    assert winmm.calls.count("waveOutOpen") == winmm.calls.count("waveOutClose") == 1
+    refusing = WaveOut(lambda: FakeWinmm(refuse="waveOutReset"))
+    refusing.start(RATE, CHANNELS)
+    with pytest.raises(SoundError):
+        refusing.cut()
+    refusing.stop()
 
 
 @pytest.mark.parametrize(("unit", "value"), [(1, 500), (2, 22050), (4, 88200)])
@@ -414,7 +645,8 @@ def test_the_first_program_that_is_there_is_told_what_comes(
         "--format=s16le",
     ]
     assert only("aplay").command(44100, 2) == [
-        "/usr/bin/aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", "44100", "-c", "2", "-",
+        "/usr/bin/aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", "44100", "-c", "2",
+        "--buffer-time=100000", "-",
     ]  # fmt: skip
     monkeypatch.setattr(sound, "_takes_raw", lambda *_: True)
     assert only("pw-play", "aplay").command(44100, 2)[-1] == "-"
@@ -455,6 +687,31 @@ def test_the_program_gets_every_sample_in_order(
     assert run.over.wait(20) and run.finished and run.problem is None
     data = Path(program + ".pcm").read_bytes()
     assert moments(data) == [(0, 0)] + [(1, n) for n in range(6)] + [(0, 0)]
+
+
+@linux
+def test_a_switch_keeps_the_program_and_leaves_nothing_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = _program(tmp_path, KEEPS)
+    monkeypatch.setattr(sound, "_PROGRAMS", (("player", ()),))
+    source, made = ExactSource(LENGTHS, STARTS), []
+
+    def make() -> PipeOutput:
+        made.append(PipeOutput(which=lambda _name: program))
+        return made[-1]
+
+    player = Player(make, source)
+    _players.append(player)
+    first = player.play(part_of("one.mp3", 0.5, total=1.5))
+    until(lambda: first.position > 0.7)
+    second = player.switch(part_of("two.mp3", first.position, total=1.5))
+    assert second.over.wait(20) and second.finished and second.problem is None
+    frames = np.frombuffer(Path(program + ".pcm").read_bytes(), "<u4")
+    moments = (frames & ((1 << START_BITS) - 1)).astype(np.int64)
+    assert set((frames >> START_BITS).tolist()) == {1, 2} and len(made) == 1
+    assert abs(moments - round(0.5 * RATE) - np.arange(moments.size)).max() <= 1
+    assert moments.size == pytest.approx(RATE, abs=2)
 
 
 @linux

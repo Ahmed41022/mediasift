@@ -138,6 +138,7 @@ def test_music_is_moved_and_put_back_from_the_history(
     with qtbot.waitSignal(history.refreshed, timeout=WAIT_MS):
         history.refresh()
     [session] = history.sessions
+    assert history.selected_session() == session
     assert what_it_was(session) == f"Music organized into {media / 'Music'}"
     history.undo()
     qtbot.waitUntil(lambda: len(history.sessions) == 2, timeout=WAIT_MS)

@@ -13,6 +13,7 @@ import shutil
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -20,6 +21,7 @@ import pytest
 from mediasift import api
 from mediasift.api import AUDIO_KINDS, AUDIO_TAGS, SIMILAR_AUDIO, VOICE_NOTE, GroupInfo, Library
 from mediasift.core import ffmpeg
+from mediasift.core.types import FileRecord, FileSignature, MatchKind, MatchMember, MediaType
 from mediasift.match.decisions import CLOSE_CALL_REASON, MORE_SOUND_REASON, TAG_HINT_REASON
 from tests.actions.move_kit import everything_below, files_below
 from tests.media.audio import requires_ffmpeg
@@ -171,6 +173,28 @@ def test_the_note_says_how_each_member_matched(searched: Searched) -> None:
     assert note.match_note == "the same voice note"
     for hint in group_with(searched, AUDIO_TAGS, STUDIO).values():
         assert hint.match_note == "same artist and title in the tags, sound not compared"
+
+
+def test_members_carry_the_offset_of_the_evidence(fresh: Searched) -> None:
+    [other] = [m for m in group_with(fresh, SIMILAR_AUDIO, FULL).values() if not m.centre]
+    sign = 1 if other.path.name == Path(FULL).name else -1
+    assert other.offset is not None and other.offset * sign == pytest.approx(CUT, abs=0.03)
+    [centre] = [m for m in group_with(fresh, SIMILAR_AUDIO, FULL).values() if m.centre]
+    assert centre.offset is None
+    assert {m.offset for m in group_with(fresh, AUDIO_TAGS, STUDIO).values()} == {None}
+
+
+@pytest.mark.parametrize("kind", [MatchKind.SIMILAR_AUDIO, MatchKind.VOICE_NOTE])
+def test_the_offset_is_given_to_the_millisecond(kind: MatchKind) -> None:
+    given = _member(kind, {"offset": 1.337, "ber": 0.0, "coverage": 1.0, "centre_coverage": 1.0})
+    assert given.offset == 1.337 and "starts 1.3 s later" in given.match_note
+    assert _member(MatchKind.SIMILAR_VIDEO, {"by": "picture", "offset": -0.5}).offset == -0.5
+    assert _member(kind, {"centre": True}).offset is None
+
+
+def _member(kind: MatchKind, evidence: dict[str, Any]) -> api.MemberInfo:
+    record = FileRecord(1, 1, Path("a.mp3"), Path("a.mp3"), MediaType.AUDIO, FileSignature(1, 1))
+    return api._member_info(kind, MatchMember(1, 0.0, evidence), record)
 
 
 # --------------------------------------------------------------------------- suggestions

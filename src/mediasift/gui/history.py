@@ -405,11 +405,9 @@ class HistoryPage(QWidget):
     def _show(self, sessions: object) -> None:
         if not isinstance(sessions, tuple):
             return
-        previous = self._wanted
+        wanted, self._wanted = self._wanted, None
+        known = max((s.id for s in self.sessions), default=0)
         current = self.selected_session()
-        if previous is None and current is not None:
-            previous = current.id
-        self._wanted = None
         self.sessions = tuple(s for s in sessions if isinstance(s, SessionInfo))
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.sessions))
@@ -419,7 +417,10 @@ class HistoryPage(QWidget):
         self._show_content(bool(self.sessions))
         ids = [s.id for s in self.sessions]
         if ids:
-            self.table.setCurrentCell(ids.index(previous) if previous in ids else 0, 0)
+            if wanted is None:  # Undo is for what was done last
+                newest = max(ids)
+                wanted = newest if current is None or newest > known else current.id
+            self.table.setCurrentCell(ids.index(wanted) if wanted in ids else 0, 0)
         self._selected()
         self.refreshed.emit()
 

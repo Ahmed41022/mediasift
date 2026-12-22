@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Generator
 from pathlib import Path
+from typing import Any
 
-from mediasift.gui.sound import SoundError
+import numpy as np
+
+from mediasift.gui.sound import SilentOutput, SoundError
 
 RATE, CHANNELS = 44100, 2
 FRAME = 2 * CHANNELS
@@ -20,12 +24,13 @@ class FakeOutput:
 
     def __init__(self, *, by_itself: bool = False, fails: str = "", present: bool = True) -> None:
         self.by_itself = by_itself
-        self.fails = fails  # "start" or "write"
+        self.fails = fails  # "start", "write" or "cut"
         self.present = present
         self.heard = 0.0
         self.blocks: list[bytes] = []
         self.started = 0
         self.stopped = 0
+        self.cuts = 0
         self.threads: set[str] = set()
 
     @property
@@ -64,6 +69,16 @@ class FakeOutput:
         self._note()
         return self.written if self.by_itself else min(self.heard, self.written)
 
+    def cut(self) -> float:
+        self._note()
+        assert self.started and not self.stopped, "cut after it was closed"
+        if self.fails == "cut":
+            raise SoundError("broken", "the pretended device was unplugged")
+        heard = self.played_seconds()
+        self.blocks = [self.data[: round(heard * RATE) * FRAME]]
+        self.cuts += 1
+        return heard
+
     def stop(self) -> None:
         self._note()
         self.stopped += 1
@@ -92,6 +107,78 @@ class FakeSource:
                 tenth += 1
         finally:
             self.closed += 1
+
+
+START_BITS = 26
+
+
+class ExactSource:
+    """Like ``FakeSource``, but each frame is a number of its own: which file it is of, and
+    the how manyeth *of the recording* it is. ``starts``: the moment of the recording at which
+    each file begins. ``delay``: seconds a decoder takes to start."""
+
+    def __init__(
+        self, lengths: dict[str, float], starts: dict[str, float] | None = None, delay: float = 0
+    ) -> None:
+        self.lengths, self.starts, self.delay = lengths, starts or {}, delay
+        self.opened: list[str] = []
+        self.closed = 0
+
+    def __call__(
+        self, path: Path, start: float, rate: int, channels: int
+    ) -> Generator[bytes, None, None]:
+        assert (rate, channels) == (RATE, CHANNELS)
+        name = path.name
+        self.opened.append(name)
+        try:
+            time.sleep(self.delay)
+            first = round((self.starts.get(name, 0.0) + start) * RATE)
+            end = round((self.starts.get(name, 0.0) + self.lengths[name]) * RATE)
+            number = (list(self.lengths).index(name) + 1) << START_BITS
+            for at in range(first, end, RATE // 10):
+                frames = np.arange(at, min(at + RATE // 10, end), dtype="<u4")
+                yield (frames + number).astype("<u4").tobytes()
+        finally:
+            self.closed += 1
+
+
+class Loudspeaker(SilentOutput):
+    """Plays by the clock and keeps what somebody in front of it would have heard: ``frames``.
+    ``gaps``: seconds of silence between two sounds because the second came too late."""
+
+    def __init__(self, breaks_at_cut: bool = False) -> None:
+        super().__init__(time.perf_counter)  # Windows' monotonic clock ticks every 16 ms
+        self.breaks_at_cut = breaks_at_cut
+        self.gaps: list[float] = []
+        self.stopped = self.cuts = 0
+        self._sound = b""
+
+    @property
+    def frames(self) -> np.ndarray[Any, np.dtype[np.uint32]]:
+        return np.frombuffer(self._sound, "<u4")
+
+    def write(self, block: bytes) -> bool:
+        late = self._elapsed() - self._taken
+        if not super().write(block):
+            return False
+        if self._sound and late > 0:
+            self.gaps.append(late)
+        self._sound += block
+        return True
+
+    def cut(self) -> float:
+        if self.breaks_at_cut:
+            raise SoundError("broken", "unplugged while switching")
+        heard = super().cut()
+        self._sound = self._sound[: round(heard * RATE) * FRAME]
+        self.cuts += 1
+        return heard
+
+    def stop(self) -> None:
+        if self._begun is not None:
+            self._sound = self._sound[: round(self.played_seconds() * RATE) * FRAME]
+        self.stopped += 1
+        super().stop()
 
 
 def moments(data: bytes) -> list[tuple[int, int]]:

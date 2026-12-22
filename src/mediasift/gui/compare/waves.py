@@ -16,7 +16,6 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from mediasift.api import MemberInfo, Waveform
 from mediasift.gui.common import clock
-from mediasift.gui.soundtext import read_match
 
 LANE_HEIGHT = 64
 RULER_HEIGHT = 20
@@ -44,7 +43,7 @@ def place(members: Sequence[MemberInfo], durations: Sequence[float | None]) -> l
     that file. So a file that begins with 2 s the others lack starts 2 s before them; the
     timeline begins where the first file begins.
     """
-    offsets = [read_match(member).offset for member in members]
+    offsets = [member.offset or 0.0 for member in members]
     base = max([0.0, *offsets])
     return [
         Placed(base - offset, duration) for offset, duration in zip(offsets, durations, strict=True)

@@ -125,8 +125,6 @@ class AudioCompareView(CompareView):
         self.length = 0.0
         self.position = 0.0
         self._run: Run | None = None
-        self._part: Part | None = None
-        self._played_from = 0.0  # where on the timeline the run began
         self._dragged = False  # the sound rests while the position is dragged
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_MS)
@@ -289,15 +287,16 @@ class AudioCompareView(CompareView):
         self._fit_panes()  # a reason came or went
 
     def set_current(self, index: int) -> None:
-        """Choose file ``index``. While playing, the sound switches to it at this moment."""
+        """Choose file ``index``. While playing, the sound goes over to it without a gap."""
         before = self.current_index
         super().set_current(index)
         if self.current_index == before or not self.lanes:
             return  # the first call comes before the lanes
         self._mark_current()
         self.track_area.ensureWidgetVisible(self.lanes[index], 0, 0)
-        if self.playing:
-            self._start()
+        if self._run is not None:
+            self._show_position(self._run.position)  # a little further than shown last
+            self._run = self.player.switch(self._part_from(self.position))
 
     def _mark_current(self) -> None:
         for index, lane in enumerate(self.lanes):
@@ -470,9 +469,7 @@ class AudioCompareView(CompareView):
 
     def _start(self) -> None:
         """Play from the position, whatever played before."""
-        self._part = self._part_from(self.position)
-        self._played_from = self.position
-        self._run = self.player.play(self._part)
+        self._run = self.player.play(self._part_from(self.position))
         self._timer.start()
 
     def _part_from(self, position: float) -> Part:
@@ -482,9 +479,9 @@ class AudioCompareView(CompareView):
         placed, path = self.placed[index], self.members()[index].path
         total = self.length - position
         if placed.duration is not None and position >= placed.end:
-            return Part(path, at=0.0, lead=total, total=total)
+            return Part(path, at=0.0, lead=total, total=total, begin=position)
         own = position - placed.start
-        return Part(path, at=max(0.0, own), lead=max(0.0, -own), total=total)
+        return Part(path, max(0.0, own), max(0.0, -own), total, begin=position)
 
     def _silence(self) -> None:
         self._timer.stop()
@@ -496,15 +493,15 @@ class AudioCompareView(CompareView):
         run = self._run
         if run is None:
             return
-        self._show_position(self._played_from + run.played)
+        self._show_position(run.position)
         if run.problem is not None:
             self._say(silence_text(run.problem.kind))
         if run.over.is_set():
             if run.error is not None:
                 reason = describe_error(run.error)
                 self._say(tr("This file cannot be played: {reason}", reason=reason))
-            elif run.finished and self._part is not None:
-                self._show_position(self._played_from + self._part.total)
+            elif run.finished:
+                self._show_position(run.part.begin + run.part.total)
             self.pause()
         elif run.problem is None:
             self.sound_note.hide()

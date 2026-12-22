@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -34,20 +35,22 @@ def noted(kind: MatchKind = MatchKind.SIMILAR_AUDIO, **evidence: object) -> Memb
     """A member with the note the library itself writes for ``evidence``."""
     whole = {"ber": 0.02, "coverage": 1.0, "centre_coverage": 1.0, "offset": 0.0}
     note = api._sound_note(kind, whole | evidence, centre=False)
-    return member(match_note=note)
+    offset = evidence.get("offset", 0.0)
+    assert isinstance(offset, float)
+    return member(match_note=note, offset=offset)
 
 
-@pytest.mark.parametrize("offset", [1.2, -0.7, 12.34, 0.1])
-def test_the_offset_is_read_from_the_librarys_note(offset: float) -> None:
-    assert read_match(noted(offset=offset)).offset == pytest.approx(offset, abs=0.05)
+@pytest.mark.parametrize("offset", [1.337, -0.7, 12.34, 0.1, 0.099, 0.04, 0.0, -0.1])
+def test_an_offset_is_told_as_the_library_tells_it(offset: float) -> None:
+    """And one nobody hears is not told at all."""
+    one = noted(offset=offset)
+    told = re.findall(r"starts .* s (?:later|earlier)", one.match_note)
+    assert re.findall(r"starts .* s (?:later|earlier)", match_text(SIMILAR_AUDIO, one)[0]) == told
+    assert bool(told) == (abs(offset) >= 0.1)
 
 
-def test_an_offset_nobody_hears_is_none() -> None:
-    assert read_match(noted(offset=0.04)).offset == 0.0
-
-
-def test_the_centre_has_no_offset_whatever_its_note() -> None:
-    assert read_match(member(centre=True, match_note="starts 3.0 s later")) == SoundMatch()
+def test_nothing_is_read_from_the_note_of_the_centre() -> None:
+    assert read_match(member(centre=True, match_note="nearly the same sound")) == SoundMatch()
 
 
 def test_what_is_missing_on_either_side_is_read_too() -> None:

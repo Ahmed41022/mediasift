@@ -64,8 +64,8 @@ def three(**late: Any) -> GroupInfo:
         1000,
         2000,
         (
-            member(2, "late.mp3", match_note="the same recording, starts 2.0 s later", **late),
-            member(3, "early.mp3", match_note="the same recording, starts 1.5 s earlier"),
+            member(2, "late.mp3", match_note="the same recording", offset=2.0, **late),
+            member(3, "early.mp3", match_note="the same recording", offset=-1.5),
             member(1, "centre.mp3", centre=True, match_note="the recording the others …"),
         ),
     )
@@ -149,6 +149,11 @@ def test_the_same_moment_of_the_recording_is_at_the_same_place() -> None:
     assert {p.start + own for p, own in zip(placed, (4.0, 6.0, 2.5), strict=True)} == {6.0}
 
 
+def test_a_file_is_placed_to_the_millisecond() -> None:
+    members = [member(1, "centre.mp3", centre=True), member(2, "late.mp3", offset=1.337)]
+    assert [p.start for p in place(members, [10.0, 12.0])] == [1.337, 0.0]
+
+
 def test_unknown_lengths_do_not_break_the_timeline() -> None:
     assert timeline_length(place([member(1, "a.mp3")], [None])) == 0.0
     assert timeline_length([]) == 0.0
@@ -195,7 +200,9 @@ def test_switching_goes_on_at_the_same_moment_of_the_recording(
     assert view.playing
     qtbot.waitUntil(lambda: len(source.opened) == 2, timeout=WAIT_MS)
     assert source.opened[1] == ("late.mp3", pytest.approx(5.3))  # not 3.3
-    qtbot.waitUntil(lambda: first.stopped == 1, timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: first.cuts == 1 and first.written >= 0.6, timeout=WAIT_MS)
+    assert moments(first.data)[:5] == [(1, 30), (1, 31), (1, 32), (2, 53), (2, 54)]
+    assert view.position == pytest.approx(5.3) and first.stopped == 0
     view.set_current(2)
     qtbot.waitUntil(lambda: len(source.opened) == 3, timeout=WAIT_MS)
     assert source.opened[2] == ("early.mp3", pytest.approx(1.8))
@@ -304,6 +311,27 @@ def test_a_file_that_cannot_be_decoded_stops_the_play_and_says_why(
     qtbot.waitUntil(lambda: not view.playing, timeout=WAIT_MS)
     assert view.sound_note.text() == "This file cannot be played: no sound in it"
     assert view.play_button.text() == "Play"
+
+
+def test_switching_to_a_file_that_cannot_be_decoded_stops_and_says_why(
+    qtbot: QtBot, view: AudioCompareView, no_sound_device: list[FakeOutput]
+) -> None:
+    good = FakeSource(LENGTHS)
+
+    def source(path: Path, *rest: Any) -> Generator[bytes, None, None]:
+        if path.name == "late.mp3":
+            raise ReaderError("no sound in it", kind="invalid")
+        yield from good(path, *rest)
+
+    shown(qtbot, view, three())
+    view.player = Player(source=source)
+    view.seek(3.0)
+    view.play()
+    qtbot.waitUntil(lambda: bool(no_sound_device) and no_sound_device[0].written > 0)
+    view.set_current(1)
+    qtbot.waitUntil(lambda: not view.playing, timeout=WAIT_MS)
+    assert view.sound_note.text() == "This file cannot be played: no sound in it"
+    assert wait_for_sounds() and good.closed == 1 and no_sound_device[0].stopped == 1
 
 
 # --- notes ---
@@ -433,7 +461,7 @@ def test_the_same_place_is_the_same_sound_in_two_real_files(qtbot: QtBot, page: 
     names = [m.path.name for m in view.members()]
     placed = dict(zip(names, view.placed, strict=True))
     full, cut = Path(FULL).name, Path(TRIMMED).name
-    assert placed[cut].start - placed[full].start == pytest.approx(CUT, abs=0.1)
+    assert placed[cut].start - placed[full].start == pytest.approx(CUT, abs=0.03)
     paths = {m.path.name: m.path for m in view.members()}
     one = _samples(paths[full], 5.0 - placed[full].start, 2.0)
     slack = 800  # a tenth of a second at 8 kHz: the note's precision, and the codec's delay
@@ -456,7 +484,7 @@ def test_keys_play_switch_and_decide(
     assert view.playing and page.groups.current_group() is not None
     press(qtbot, page, Qt.Key.Key_2, wait=False)
     assert view.current_index == 1 and view.playing
-    qtbot.waitUntil(lambda: len(no_sound_device) == 2, timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: view._run is not None and view._run.channel.heard is view._run)
     press(qtbot, page, Qt.Key.Key_Left, wait=False)
     assert view.current_index == 0 and view.playing
     press(qtbot, page, Qt.Key.Key_9, wait=False)  # there is no ninth file
@@ -466,7 +494,7 @@ def test_keys_play_switch_and_decide(
     after = stored(qtbot, page.worker, group.id)
     assert {m.decision for m in after.members} == {"keep", "remove"}
     press(qtbot, page, Qt.Key.Key_Space, wait=False)
-    assert not view.playing
+    assert not view.playing and len(no_sound_device) == 1  # the output was kept open
 
 
 @pytest.mark.ffmpeg

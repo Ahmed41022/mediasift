@@ -258,6 +258,9 @@ class MemberInfo:
     ``fps``, ``video_codec`` and ``bitrate`` (bits a second, the whole file). ``width`` and
     ``height`` are as shown, for pictures and videos. ``match_note`` says in plain words how
     the member matched (empty when there is nothing more to say than the kind of group).
+    ``offset``, for sound files and whole videos, is what to add to a time in the centre, in
+    seconds, to find the same moment in this file; None where the evidence has none (the
+    centre itself, tag hints, clips, and videos matched by their sound alone).
 
     For sound files, from the stored metadata: ``duration`` and ``bitrate`` as for videos,
     ``audio_codec``, ``sample_rate`` in Hz, ``channels``, ``lossless``, ``has_cover``, and
@@ -293,6 +296,7 @@ class MemberInfo:
     channels: int | None = None
     lossless: bool | None = None
     has_cover: bool | None = None
+    offset: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2240,6 +2244,7 @@ def _member_info(
         by_sound=by_sound,
         clip_range=span,
         match_note=_match_note(kind, evidence, centre, by_sound, span),
+        offset=json_number(evidence.get("offset")),
     )
     is_video = record.media_type is MediaType.VIDEO
     is_sound = record.media_type is MediaType.AUDIO
