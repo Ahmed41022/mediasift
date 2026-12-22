@@ -18,6 +18,7 @@ from mediasift.cli.music import music, tags
 from mediasift.cli.organize import dates, organize
 from mediasift.cli.review import bursts, review, similar
 from mediasift.cli.roots import roots
+from mediasift.cli.rules import rules
 from mediasift.cli.scan import scan
 from mediasift.cli.stats import report, stats
 from mediasift.cli.videos import clips, videos
@@ -82,6 +83,7 @@ cli.add_command(videos)
 cli.add_command(clips)
 cli.add_command(audio)
 cli.add_command(review)
+cli.add_command(rules)
 cli.add_command(apply)
 cli.add_command(undo)
 cli.add_command(history)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import click
@@ -15,10 +16,12 @@ from mediasift.api import (
     VOICE_NOTE,
     BurstSummary,
     ExitCode,
+    FileExplanation,
     GroupInfo,
     JobCancelled,
     Library,
     MemberInfo,
+    RuleEffect,
     SimilarSummary,
     SuggestInfo,
     bitrate_text,
@@ -52,6 +55,9 @@ KIND_NAMES = {
 }
 VIDEO_KINDS = frozenset({SIMILAR_VIDEO, VIDEO_CLIP})
 TAG_HINT = "maybe the same song, by its tags only"
+RULES_CHANGED = (
+    "The rules, the files or your decisions changed since this was suggested: --auto suggests anew."
+)
 MARKS = {"keep": "KEEP  ", "remove": "remove", "undecided": "?     ", None: "      "}
 
 
@@ -81,8 +87,13 @@ def first_groups(library: Library, kind: str, limit: int | None) -> tuple[list[G
         after = page.next
 
 
-def group_json(number: int, group: GroupInfo) -> dict[str, Any]:
-    """A group as JSON. Video and sound groups add what tells their members apart."""
+Explained = Mapping[int, FileExplanation]
+"""What ``review --explain`` knows of the files of a group, by file id."""
+
+
+def group_json(number: int, group: GroupInfo, why: Explained | None = None) -> dict[str, Any]:
+    """A group as JSON. Video and sound groups add what tells their members apart, and ``why``
+    what the rules say about each file."""
     extra = {**dict.fromkeys(VIDEO_KINDS, video_json), **dict.fromkeys(AUDIO_KINDS, audio_json)}
     facts = extra.get(group.kind)
     return {
@@ -102,9 +113,19 @@ def group_json(number: int, group: GroupInfo) -> dict[str, Any]:
                 "decided_by": m.decided_by,
                 "reason": m.reason,
                 **(facts(m) if facts else {}),
+                **({"rules": rules_json(why[m.file_id])} if why and m.file_id in why else {}),
             }
             for m in group.members
         ],
+    }
+
+
+def rules_json(found: FileExplanation) -> dict[str, Any]:
+    return {
+        "keeper": found.keeper,
+        "compared_with": found.compared_with,
+        "outdated": found.outdated,
+        "apart": [fields_of(rule) for rule in found.rules],
     }
 
 
@@ -196,7 +217,38 @@ def explain(member: MemberInfo) -> str:
     return "; ".join(facts)
 
 
-def print_group(number: int, group: GroupInfo, *, explained: bool = False) -> None:
+def rule_lines(found: FileExplanation) -> list[str]:
+    """Every rule that tells a file from the kept one, and the kept one from the best of the
+    others: what decided, what agrees with it, and what speaks for the other file."""
+    if found.compared_with is None:
+        return []
+    this, other = "this file", f"[{found.compared_with}]"
+    kept, given_up = (this, other) if found.keeper else (other, this)
+    for_kept = [rule for rule in found.rules if rule.ahead is found.keeper]
+    decided = said(rule for rule in for_kept if rule.decided)
+    also = said((rule for rule in for_kept if not rule.decided), decided)
+    against = said(rule for rule in found.rules if rule.ahead is not found.keeper)
+    lines = []
+    if decided:
+        lines.append(f"{kept} is ranked above {given_up} by: {decided}")
+    if also:
+        lines.append(f"{'also for' if decided else 'for'} {kept}: {also}")
+    if against:
+        lines.append(f"for {given_up}: {against}")
+    return lines or [f"no rule tells {this} from {other}"]
+
+
+def said(rules: Iterable[RuleEffect], before: str = "") -> str:
+    """The reasons of rules, each once: two rules may say the same, or one what several do."""
+    told: list[str] = []
+    for rule in rules:
+        reason = rule.reason or rule.title
+        if f", {reason}, " not in f", {', '.join([before, *told])}, ":
+            told.append(reason)
+    return ", ".join(told)
+
+
+def print_group(number: int, group: GroupInfo, explained: Explained | None = None) -> None:
     freed = f"{human_size(group.reclaimable_bytes)} can be freed"
     out(
         f"Group {number} (#{group.id}): {len(group.members)} files, "
@@ -208,8 +260,14 @@ def print_group(number: int, group: GroupInfo, *, explained: bool = False) -> No
         why = f"  {m.reason}{who}" if m.reason or who else ""
         marks = audio_marks(m) if group.kind in AUDIO_KINDS else video_marks(group.kind, m)
         out(f"  {mark} [{m.file_id}] {show(m.path)}  {human_size(m.size)}{marks}{why}")
-        if explained and (facts := explain(m)):
+        if explained is None:
+            continue
+        if facts := explain(m):
             out(f"           {facts}")
+        for line in rule_lines(explained[m.file_id]) if m.file_id in explained else ():
+            out(f"           {line}")
+    if explained and any(found.outdated for found in explained.values()):
+        out(f"  {RULES_CHANGED}")
 
 
 def list_groups(
@@ -223,17 +281,20 @@ def list_groups(
 ) -> None:
     with open_library(write=False) as library:
         groups, more = first_groups(library, kind, None if show_all else limit)
+        why: dict[int, Explained] = {}
+        if explained:
+            why = {g.id: {f.file_id: f for f in library.explain_group(g.id)} for g in groups}
     if env_of().json:
         payload = {
             **extra,
             "shown": len(groups),
             "more": more,
-            "groups": [group_json(n, g) for n, g in enumerate(groups, start=1)],
+            "groups": [group_json(n, g, why.get(g.id)) for n, g in enumerate(groups, start=1)],
         }
         emit_json(command, payload)
         return
     for number, group in enumerate(groups, start=1):
-        print_group(number, group, explained=explained)
+        print_group(number, group, why.get(group.id))
     if more:
         say(f"More groups exist; use --all to list them (showing {len(groups)}).")
 
@@ -334,7 +395,8 @@ def bursts(limit: int, show_all: bool) -> None:
     "--explain",
     "explained",
     is_flag=True,
-    help="Under each file, how it matched and what is known of its quality.",
+    help="Under each file, how it matched, what is known of its quality, and every rule that "
+    "tells it from the kept file.",
 )
 def review(
     kind: str,

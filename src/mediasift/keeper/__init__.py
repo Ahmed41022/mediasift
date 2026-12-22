@@ -1,7 +1,7 @@
 """Suggesting which file to keep.
 
-``default_engine`` gives the built-in rule set for a kind of group. Rule sets the user can
-edit come later; they will build a ``KeeperEngine`` from the same rules with other weights.
+``built_in_engine`` holds the built-in rules of a kind of group; ``default_engine`` gives them
+with what the user changed about them (``ruleset``).
 
 The rules of each media live in ``image_rules``, ``video_rules`` and ``audio_rules``, those every
 kind shares in ``rules``. What may be removed at all is not decided here but in
@@ -40,6 +40,7 @@ from mediasift.keeper.rules import (
     ShallowPathRule,
     folder_rules,
 )
+from mediasift.keeper.ruleset import RuleChanges, RuleSet, RuleStore
 from mediasift.keeper.values import bitrate_text
 from mediasift.keeper.video_rules import (
     H264_EQUIVALENT,
@@ -69,6 +70,9 @@ __all__ = [
     "LargerPictureRule",
     "LosslessRule",
     "MoreBitsRule",
+    "RuleChanges",
+    "RuleSet",
+    "RuleStore",
     "SoundQualityRule",
     "SoundTagsRule",
     "SoundTrackRule",
@@ -77,6 +81,7 @@ __all__ = [
     "VideoResolutionRule",
     "VoiceNameRule",
     "bitrate_text",
+    "built_in_engine",
     "codec_text",
     "default_engine",
     "ensure_detail_features",
@@ -85,7 +90,16 @@ __all__ = [
 VIDEO_KINDS = frozenset({MatchKind.SIMILAR_VIDEO, MatchKind.VIDEO_CLIP})
 
 
-def default_engine(kind: MatchKind, settings: KeeperSettings | None = None) -> KeeperEngine:
+def default_engine(
+    kind: MatchKind,
+    settings: KeeperSettings | None = None,
+    changes: RuleChanges | None = None,
+) -> KeeperEngine:
+    """The rules for a kind of group: the built-in ones, with what the user changed."""
+    return RuleSet(kind, built_in_engine, settings, changes).engine()
+
+
+def built_in_engine(kind: MatchKind, settings: KeeperSettings | None = None) -> KeeperEngine:
     """The built-in rules for a kind of group.
 
     Exact copies have the same content, so only where they are and what they are called

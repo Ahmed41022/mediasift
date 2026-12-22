@@ -63,12 +63,27 @@ from mediasift.db.scans import ScanRecord, ScansRepo, ScanState
 from mediasift.jobs import CancelToken, JobContext, Progress, cancel_on_sigint
 from mediasift.keeper import (
     bitrate_text,
+    built_in_engine,
     codec_text,
-    default_engine,
     ensure_detail_features,
 )
 from mediasift.keeper.audio_rules import ensure_sound_quality
 from mediasift.keeper.image_rules import ensure_quality_features
+from mediasift.keeper.ruleset import (
+    FileExplanation,
+    FolderInfo,
+    KeptFile,
+    RuleChanges,
+    RuleEffect,
+    RuleExample,
+    RuleInfo,
+    RulePreview,
+    RuleSet,
+    RuleSetInfo,
+    RuleStore,
+    explain,
+    preview,
+)
 from mediasift.match.audio import SimilarAudioMatcher
 from mediasift.match.bursts import BurstMatcher
 from mediasift.match.clips import ClipMatcher
@@ -121,6 +136,8 @@ __all__ = [
     "ExactSummary",
     "ExitCode",
     "FileDetails",
+    "FileExplanation",
+    "FolderInfo",
     "GroupCount",
     "GroupInfo",
     "GroupPage",
@@ -128,6 +145,7 @@ __all__ = [
     "IssueInfo",
     "JobCancelled",
     "JobContext",
+    "KeptFile",
     "Library",
     "LibraryBusy",
     "LibraryError",
@@ -139,6 +157,12 @@ __all__ = [
     "ReaderError",
     "ReportSummary",
     "RootInfo",
+    "RuleChanges",
+    "RuleEffect",
+    "RuleExample",
+    "RuleInfo",
+    "RulePreview",
+    "RuleSetInfo",
     "SafetyError",
     "ScanInfo",
     "ScanSummary",
@@ -1563,8 +1587,23 @@ class Library:
         """
         self._need_write()
         match_kind = _kind(kind)
+        # First, so that a damaged rules.json stops this before anything is measured.
+        engine = self._rules(match_kind).engine()
         job = job or JobContext()
-        if kind in (SIMILAR_VIDEO, VIDEO_CLIP, *AUDIO_KINDS):
+        self._measure(match_kind, job)
+        summary = suggest_keepers(self._db, match_kind, job, engine=engine)
+        return SuggestInfo(
+            kind,
+            summary.groups,
+            summary.skipped,
+            summary.keep,
+            summary.remove,
+            summary.undecided,
+        )
+
+    def _measure(self, match_kind: MatchKind, job: JobContext) -> None:
+        """Read and measure, once, what the keeper rules compare in the groups of a kind."""
+        if match_kind.value in (SIMILAR_VIDEO, VIDEO_CLIP, *AUDIO_KINDS):
             self._read_members(match_kind, job)
             workers = self.settings.jobs.workers
             if match_kind is MatchKind.SIMILAR_VIDEO:
@@ -1580,16 +1619,84 @@ class Library:
             ensure_quality_features(
                 self._db, job, sorted(ids), reader_for, workers=self.settings.jobs.workers
             )
-        engine = default_engine(match_kind, self.settings.keeper)
-        summary = suggest_keepers(self._db, match_kind, job, engine=engine)
-        return SuggestInfo(
-            kind,
-            summary.groups,
-            summary.skipped,
-            summary.keep,
-            summary.remove,
-            summary.undecided,
-        )
+
+    # --- the rules that suggest ---
+
+    def _rule_store(self) -> RuleStore:
+        return RuleStore(self.directory, built_in_engine)
+
+    def _rules(self, kind: MatchKind, *, built_in: bool = False) -> RuleSet:
+        """The rules in force; ``built_in`` leaves out what the user changed, unread."""
+        stored = None if built_in else self._rule_store().load().get(kind)
+        return RuleSet(kind, built_in_engine, self.settings.keeper, stored)
+
+    def keeper_rules(self, kind: str = EXACT) -> RuleSetInfo:
+        """The rules that suggest a file to keep in groups of ``kind``, in the order in force.
+
+        Raises ``ConfigError`` when ``rules.json`` cannot be used, as ``suggest`` does.
+        """
+        return self._rules(_kind(kind)).info()
+
+    def set_keeper_rules(
+        self, kind: str, changes: RuleChanges, *, from_built_in: bool = False
+    ) -> RuleSetInfo:
+        """Change the rules of ``kind``: all of ``changes``, or nothing and a ``ConfigError``.
+
+        What ``changes`` does not mention stays as it is, or goes back to the built-in rules with
+        ``from_built_in``. No decision changes by this: ``suggest`` has to be run again.
+        """
+        self._need_write()
+        match_kind = _kind(kind)
+        store = self._rule_store()
+        sets = store.load(without=match_kind if from_built_in else None)
+        wanted = RuleSet(
+            match_kind, built_in_engine, self.settings.keeper, sets.get(match_kind)
+        ).changed_by(changes)
+        store.save({**sets, match_kind: wanted.changes})
+        return wanted.info()
+
+    def reset_keeper_rules(self, kind: str | None = None) -> None:
+        """Go back to the built-in rules, for one kind of group or for all.
+
+        For all it also helps when ``rules.json`` is damaged (a copy of it is kept), but never
+        writes over one from a newer version. ``config.toml`` is not touched.
+        """
+        self._need_write()
+        self._rule_store().reset(None if kind is None else _kind(kind))
+
+    def preview_keeper_rules(
+        self,
+        kind: str,
+        changes: RuleChanges | None = None,
+        job: JobContext | None = None,
+        *,
+        from_built_in: bool = False,
+    ) -> RulePreview:
+        """What ``suggest`` would change if ``changes`` were set. Nothing is decided or saved.
+
+        ``changes`` and ``from_built_in`` mean what they mean in ``set_keeper_rules``; without
+        changes it says what running ``suggest`` again would do. Files not measured yet are
+        measured first, as ``suggest`` does, which can take long: ``job`` shows the progress and
+        can cancel it. What was measured is kept for the next time.
+        """
+        self._need_write()
+        match_kind = _kind(kind)
+        rules = self._rules(match_kind, built_in=from_built_in)
+        engine = rules.changed_by(changes or RuleChanges()).engine()
+        job = job or JobContext()
+        self._measure(match_kind, job)
+        return preview(self._db, match_kind, engine, job)
+
+    def explain_group(self, group_id: int) -> tuple[FileExplanation, ...]:
+        """Every file of a group with what the rules in force say about it.
+
+        Decisions and their reasons are the stored ones. Only what is already measured is used.
+        Raises ``LibraryError`` for an unknown group.
+        """
+        group = MatchesRepo(self._db).get_group(group_id)
+        return explain(self._db, group, self._rules(group.kind).engine())
+
+    # --- decisions ---
 
     def decide(self, group_id: int, file_id: int, choice: str, reason: str = "") -> None:
         """Record the user's decision about one file of a group. It wins over suggestions."""

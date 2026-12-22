@@ -339,26 +339,28 @@ def suggest_keepers(
     roots = {root.id: root for root in RootsRepo(db).list()}
     total, _ = MatchesRepo(db).count_groups(kind)
     with job.stage(STAGE, total) as stage:
-        for batch in _batches(MatchesRepo(db).iter_groups(kind)):
+        for batch in batches(MatchesRepo(db).iter_groups(kind)):
             job.raise_if_cancelled()
-            decisions = _decide_batch(db, batch, roots, engine, summary)
+            decisions = decide_batch(db, batch, roots, engine, summary)
             summary.stored += MatchesRepo(db).set_decisions(decisions)
             stage.advance(len(batch))
     return summary
 
 
-def _batches(groups: Iterator[MatchGroup]) -> Iterator[list[MatchGroup]]:
+def batches(groups: Iterator[MatchGroup]) -> Iterator[list[MatchGroup]]:
+    """Groups a page at a time: their files are looked up together."""
     while batch := list(islice(groups, _GROUPS_PER_BATCH)):
         yield batch
 
 
-def _decide_batch(
+def decide_batch(
     db: Database,
     groups: list[MatchGroup],
     roots: Mapping[int, Root],
     engine: Chooser,
     summary: SuggestSummary,
 ) -> list[Decision]:
+    """The automatic decisions for these groups, counted in ``summary``. Stores nothing."""
     ids = [member.file_id for group in groups for member in group.members]
     records = FilesRepo(db).get_many(ids)
     metadata = MetadataRepo(db).get_many(ids)
@@ -381,7 +383,7 @@ def _decide_batch(
             for file_id, d in user.get(group.id, {}).items()
             if d.source is DecisionSource.USER
         }
-        found = _decide_group(group, candidates, own, engine)
+        found = decide_group(group, candidates, own, engine)
         if found is None:
             summary.skipped += 1
             continue
@@ -398,7 +400,8 @@ def _decide_batch(
     return decisions
 
 
-def _available(candidate: Candidate) -> bool:
+def is_available(candidate: Candidate) -> bool:
+    """Present, and in a folder that is switched on: only such a file is kept or removed."""
     return candidate.record.status is FileStatus.PRESENT and candidate.root.enabled
 
 
@@ -408,7 +411,7 @@ def _eligible(available: list[Candidate], own: Mapping[int, Decision]) -> set[in
     return kept or {c.id for c in available if c.id not in own}
 
 
-def _decide_group(
+def decide_group(
     group: MatchGroup,
     candidates: list[Candidate],
     own: Mapping[int, Decision],
@@ -421,7 +424,7 @@ def _decide_group(
             Decision(group.id, c.id, Choice.UNDECIDED, DecisionSource.AUTO, TAG_HINT_REASON)
             for c in candidates
         ]
-    available = [c for c in candidates if _available(c)]
+    available = [c for c in candidates if is_available(c)]
     roles = Roles.of(group)
     eligible = _keeper_ids(group.kind, available, own, roles)
     if not eligible:
@@ -605,7 +608,7 @@ def _other(
     roles: Roles,
 ) -> tuple[Choice, str]:
     """The decision about a file that is not the keeper."""
-    if not _available(candidate):
+    if not is_available(candidate):
         what = "disabled" if not candidate.root.enabled else candidate.record.status.value
         return Choice.UNDECIDED, f"not available ({what})"
     if candidate.root.read_only:

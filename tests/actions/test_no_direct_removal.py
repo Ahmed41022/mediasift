@@ -44,6 +44,8 @@ BANNED = ANY_OWNER | MODULE_ONLY | FOREIGN
 # (file, function, name): how often. Each entry was reviewed; keep this list short.
 ALLOWED = Counter(
     {
+        # The user's rules.json, replaced in one step by the complete new file beside it.
+        ("keeper/ruleset.py", "_write", "replace"): 1,
         # The no-replace rename of Windows; the target is checked before and after.
         ("actions/fsops.py", "_rename_no_replace", "rename"): 1,
         ("actions/fsops.py", "_libc_renameat2", "renameat2"): 1,

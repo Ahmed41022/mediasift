@@ -37,6 +37,7 @@ __all__ = [
     "PluginRule",
     "Ranked",
     "Rule",
+    "RuleLead",
 ]
 
 MAX_REASONS = 3
@@ -113,13 +114,15 @@ class KeeperChoice:
 
     ``margin`` is how clearly the keeper won, 0..1: 1 when a hard rule decided, the soft
     lead over the runner-up as a share of all soft weight otherwise, 0 for a tie broken by
-    id.
+    id. ``rival_id`` is the file the reasons and the margin compare the keeper with, None when
+    no file ranks below it.
     """
 
     keeper: Candidate
     ranking: tuple[Ranked, ...]
     reasons: tuple[str, ...]
     margin: float
+    rival_id: int | None = None
 
     @property
     def keeper_id(self) -> int:
@@ -130,6 +133,26 @@ class KeeperChoice:
         if not self.reasons:
             return TIE_REASON
         return "kept: " + ", ".join(self.reasons)
+
+
+@dataclass(frozen=True, slots=True)
+class RuleLead:
+    """How one rule tells a file from another file of its group.
+
+    ``ahead``: the rule prefers the first file; ``reason`` is always the wording of the file it
+    prefers, as a rule words what speaks for a file (it may be empty). ``hard``: the rule comes
+    before everything after it. ``counted``, 0..1, is how much the rule had to say: 1 for the
+    first hard rule that tells the two apart, as nothing after it counts; 0 for every rule after
+    that one; else the lead as a share of all soft weight, as in ``KeeperChoice.margin``.
+    ``decided``: it is on the winning side, and counted.
+    """
+
+    name: str
+    ahead: bool
+    hard: bool
+    counted: float
+    decided: bool
+    reason: str
 
 
 class KeeperEngine:
@@ -204,8 +227,36 @@ class KeeperEngine:
         if not rivals:
             return KeeperChoice(best.candidate, ranking, (), 1.0)
         return KeeperChoice(
-            best.candidate, ranking, self._reasons(best, rivals[0]), self._margin(best, rivals[0])
+            best.candidate,
+            ranking,
+            self._reasons(best, rivals[0]),
+            self._margin(best, rivals[0]),
+            rivals[0].file_id,
         )
+
+    def compare(self, one: Ranked, other: Ranked) -> tuple[RuleLead, ...]:
+        """Every rule that tells two files of one ranking apart: the hard rules in their order,
+        then the soft ones, the greatest difference first."""
+        found: list[RuleLead] = []
+        for i, rule in enumerate(self.hard):
+            if one.hard[i] != other.hard[i]:
+                ahead, first = one.hard[i] > other.hard[i], not found
+                reason = (one if ahead else other).scores[rule.name].reason
+                found.append(RuleLead(rule.name, ahead, True, float(first), first, reason))
+        settled = bool(found)
+        soft: list[tuple[float, RuleLead]] = []
+        for rule, weight in self.rules:
+            lead = one.spread[rule.name] - other.spread[rule.name]
+            if abs(lead) <= _EPSILON or weight <= 0:
+                continue
+            ahead = lead > 0
+            wins = not settled and one.soft != other.soft and ahead is (one.soft > other.soft)
+            points = weight * abs(lead)
+            counted = 0.0 if settled else points / self._total_weight
+            reason = (one if ahead else other).scores[rule.name].reason
+            soft.append((points, RuleLead(rule.name, ahead, False, counted, wins, reason)))
+        soft.sort(key=lambda item: -item[0])
+        return (*found, *(lead for _, lead in soft))
 
     def _reasons(self, best: Ranked, rival: Ranked) -> tuple[str, ...]:
         found: list[str] = []
