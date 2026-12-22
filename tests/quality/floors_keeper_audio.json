@@ -1,0 +1,6 @@
+{
+  "_comment": "Share of groups in which the planted best sound file is suggested to keep (docs/PLAN.md phase 8). Measured with the rules before task 8.2: files 0.225, honest 0.933, metadata 0.262 (the sets hold the faults that task was about); after it: 1.0 each, also on 60 groups of files with another seed.",
+  "files": 0.98,
+  "honest": 0.98,
+  "metadata": 0.98
+}

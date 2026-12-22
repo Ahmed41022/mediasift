@@ -122,8 +122,9 @@ These need ffmpeg too (see Videos). `audio` lists three kinds of group:
 - **Copies of one recording** (`--kind audio`), whatever the format, bit rate or tags. The file
   suggested to keep is a full one first; among those, lossless before lossy, then the better
   sound quality (128 kbit/s of Opus counts as more than 160 of MP3), then the fuller tags and a
-  cover. A lossless file made from an MP3 looks like any other lossless file: MediaSift cannot
-  tell yet.
+  cover. A few seconds of each file are listened to, once: a FLAC made from a poor MP3 loses its
+  place when another copy has the sound it lacks. A lossless file is still never marked for
+  removal in favour of a lossy one by itself.
 - **Copies of voice notes** (`--kind voice`): the original name and the older date win.
 - **Hints from tags** (`--kind tags`): the same artist and title, but not found to be copies by
   their sound (a concert, another version). Nothing in them is ever marked for removal by

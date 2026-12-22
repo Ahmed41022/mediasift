@@ -118,6 +118,7 @@ CATALOG: dict[str, str] = {
     "Comparing pictures": "مقارنة الصور",
     "Measuring picture quality": "قياس جودة الصور",
     "Looking for enlarged videos": "البحث عن الفيديوهات المكبَّرة",
+    "Measuring sound quality": "قياس جودة الصوت",
     "Choosing the files to keep": "اختيار الملفات التي يُبقى عليها",
     "Moving the files": "نقل الملفات",
     "Bringing the files back": "إرجاع الملفات",

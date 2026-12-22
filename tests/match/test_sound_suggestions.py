@@ -40,6 +40,7 @@ from mediasift.match.decisions import (
     CLOSE_CALL_REASON,
     COMPARED_REASON,
     FULL_SOUND_REASON,
+    LOSSLESS_REASON,
     MAYBE_MORE_SOUND_REASON,
     MORE_SOUND_REASON,
     TAG_HINT_REASON,
@@ -149,9 +150,12 @@ def test_a_better_trimmed_copy_never_replaces_the_full_song(
     world.store(kind, members)
     found = world.suggest()
     assert found["full.mp3"] == (KEEP, FULL_SOUND_REASON)
-    # The song has all of its sound, so the limit lets it go.
-    assert found["trimmed.flac"] == (REMOVE, "duplicate of full.mp3")
-    assert world.planned() == {"trimmed.flac"}
+    if kind is VOICE:  # the song has all of its sound, so the limit lets it go
+        assert found["trimmed.flac"] == (REMOVE, "duplicate of full.mp3")
+        assert world.planned() == {"trimmed.flac"}
+    else:  # but music that is lossless never goes for a lossy file
+        assert found["trimmed.flac"] == (UNDECIDED, LOSSLESS_REASON)
+        assert world.planned() == set()
 
 
 @SOUND
@@ -218,13 +222,37 @@ def test_the_best_of_the_full_songs_is_kept_whichever_is_the_centre(world: World
     )
     found = choices(world.suggest())
     # Against the short centre nobody can say that the two full songs end alike.
-    assert found == {"full high.mp3": KEEP, "full low.mp3": UNDECIDED, "cut.flac": REMOVE}
+    assert found == {"full high.mp3": KEEP, "full low.mp3": UNDECIDED, "cut.flac": UNDECIDED}
     world.store(
         AUDIO,
         {"full low.mp3": CENTRE, "full high.mp3": like(), "cut.flac": like(centre=0.85)},
     )
     found = choices(world.suggest())
-    assert found == {"full high.mp3": KEEP, "full low.mp3": REMOVE, "cut.flac": REMOVE}
+    assert found == {"full high.mp3": KEEP, "full low.mp3": REMOVE, "cut.flac": UNDECIDED}
+
+
+def test_a_lossless_file_goes_only_for_another_lossless_one(world: World) -> None:
+    files = {"kept.mp3": lossy(320), "real.flac": flac(), "phone.wav": flac(rate=16000)}
+    world.files(files)
+    world.store(AUDIO, {"kept.mp3": CENTRE, "real.flac": like(), "phone.wav": like()})
+    world.decide("kept.mp3", KEEP)  # even when the user keeps the lossy one
+    found = world.suggest()
+    assert found["real.flac"] == (UNDECIDED, LOSSLESS_REASON)
+    assert found["phone.wav"] == (REMOVE, "duplicate of kept.mp3")
+    assert world.planned() == {"phone.wav"}
+
+
+def test_of_two_lossless_files_one_may_go(world: World) -> None:
+    world.files({"a.flac": flac(), "b.flac": flac(), "c.mp3": lossy(128)})
+    world.store(AUDIO, {"a.flac": CENTRE, "b.flac": like(), "c.mp3": like()})
+    assert sorted(choices(world.suggest()).values()) == [KEEP, REMOVE, REMOVE]
+
+
+def test_a_lossless_file_stays_when_nothing_is_known_of_the_kept_one(world: World) -> None:
+    world.files({"unread.mp3": None, "real.flac": flac()})
+    world.store(AUDIO, {"unread.mp3": CENTRE, "real.flac": like()})
+    world.decide("unread.mp3", KEEP)
+    assert world.suggest()["real.flac"] == (UNDECIDED, LOSSLESS_REASON)
 
 
 def test_noise_in_the_shares_does_not_make_a_poor_copy_the_longer_one(world: World) -> None:

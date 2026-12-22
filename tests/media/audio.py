@@ -354,3 +354,90 @@ def _syllable(
         vowel += level * np.sin(harmonic * phase)
     vowel *= np.minimum(1.0, 6 * np.minimum(at, 1 - at)) * float(rng.uniform(0.6, 1.0))
     return np.concatenate([0.25 * burst, vowel])
+
+
+# --------------------------------------------------------------------------- full-range music
+
+__all__ += ["CD_RATE", "lowpassed", "recording", "write_pcm"]
+
+CD_RATE = 44100
+
+
+def recording(
+    seed: int,
+    seconds: float = 6.0,
+    *,
+    air: float = -50.0,
+    width: float = 0.4,
+    rate: int = CD_RATE,
+) -> Samples:
+    """A stereo recording with sound up to the top, one column per channel.
+
+    The other sounds here have next to nothing above 5 kHz, or white noise, which no music
+    has. This is a tune with many overtones over cymbal-like noise that comes and goes with
+    the beat and falls with the frequency as the average spectrum of music does. ``air``: the
+    level of that noise at 16 kHz in dB below its level at 1 kHz: -50 for ordinary music, -35
+    for bright, -75 for dark. ``width``: how different the two channels are, 0 for the same.
+    """
+    rng = np.random.Generator(np.random.PCG64(seed + 90_000))
+    count = int(seconds * rate)
+    middle = 0.5 * _overtones(rng, count, rate) + 0.25 * _cymbals(rng, count, rate, air)
+    side = width * (0.2 * _overtones(rng, count, rate) + 0.25 * _cymbals(rng, count, rate, air))
+    both = np.stack([middle + side, middle - side], axis=1)
+    return (0.7 * both / max(1e-9, float(np.abs(both).max()))).astype(np.float32)
+
+
+def _overtones(rng: np.random.Generator, count: int, rate: int) -> NDArray[np.float64]:
+    """Notes of a plucked string: overtones to the top, the high ones weaker and gone sooner."""
+    out = np.zeros(count)
+    scale = np.array([0, 2, 4, 7, 9]) + int(rng.integers(0, 12))
+    at = 0
+    while at < count:
+        length = int(float(rng.choice([0.25, 0.4, 0.5])) * rate)
+        pitch = 220.0 * 2 ** (int(rng.choice(scale)) / 12)
+        t = np.arange(min(length, count - at)) / rate
+        # Ends smoothly: a step at the start or the end of a note is a click over all pitches.
+        shape = np.minimum(1.0, np.minimum(t, t[-1] - t) / 0.01)
+        shape = 0.5 - 0.5 * np.cos(np.pi * shape)
+        for number in range(1, int(0.49 * rate / pitch) + 1):
+            decay = np.exp(-(3 + number) * t)
+            out[at : at + t.size] += (
+                shape * np.sin(2 * np.pi * pitch * number * t) * decay / number**1.6
+            )
+        at += length
+    return out
+
+
+def _cymbals(rng: np.random.Generator, count: int, rate: int, air: float) -> NDArray[np.float64]:
+    """Noise that falls by ``air`` dB from 1 to 16 kHz, louder on some beats than on others."""
+    beats = np.zeros(count)
+    step = rate // 4
+    for start in range(0, count, step):
+        size = min(step, count - start)
+        fall = np.exp(-np.arange(size) / (float(rng.uniform(0.03, 0.12)) * rate))
+        beats[start : start + size] = 0.05 + float(rng.uniform(0.2, 1.0)) * fall
+    # Filtered last: the start of a beat is a step, and a step is sound of every pitch.
+    spectrum = np.fft.rfft(rng.normal(0, 1, count) * beats)
+    octaves = np.log2(np.maximum(np.fft.rfftfreq(count, 1 / rate), 200.0) / 1000.0)
+    shaped = np.fft.irfft(spectrum * 10 ** (air / 4 * octaves / 20), count)
+    result: NDArray[np.float64] = shaped / max(1e-9, float(np.abs(shaped).max()))
+    return result
+
+
+def lowpassed(samples: Samples, top: float, rate: int = CD_RATE) -> Samples:
+    """Nothing left above ``top`` Hz, cut as straight as can be: how some music is mastered."""
+    spectrum = np.fft.rfft(samples, axis=0)
+    spectrum[np.fft.rfftfreq(samples.shape[0], 1 / rate) > top] = 0
+    return np.fft.irfft(spectrum, samples.shape[0], axis=0).astype(np.float32)
+
+
+def write_pcm(path: Path, samples: Samples, rate: int = CD_RATE) -> Path:
+    """16-bit WAV with a channel for each column (one for a single row of samples)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table = samples.reshape(samples.shape[0], -1)
+    with wave.open(str(path), "wb") as f:
+        f.setnchannels(table.shape[1])
+        f.setsampwidth(2)
+        f.setframerate(rate)
+        f.writeframes((np.clip(table, -1, 1) * 32767).astype("<i2").tobytes())
+    return path

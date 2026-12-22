@@ -53,6 +53,10 @@ Sound:
      it or nothing else is left.
 
   Evidence that is missing or damaged counts against removing.
+
+  A lossless file is never removed for a lossy one either: it stays UNDECIDED,
+  ``LOSSLESS_REASON``. The rules may have heard that it was made from a poor copy, or it
+  may be trimmed, but if they are wrong the original is gone.
 - **Tag hints** (``audio_tags``): tags say what somebody called a file, not what it sounds
   like. Every member stays UNDECIDED, there is no keeper, and nothing is ever suggested for
   removal. The user may decide about them, as in any group.
@@ -103,6 +107,7 @@ COMPARED_REASON = "kept: the recording the others were compared with"
 MORE_SOUND_REASON = "has sound the kept file lacks: check before removing"
 MAYBE_MORE_SOUND_REASON = "may have sound the kept file lacks: check before removing"
 CLOSE_CALL_REASON = "nearly the same sound: listen before deciding"
+LOSSLESS_REASON = "lossless, which the kept file is not: check before removing"
 LONGER_VIDEO_REASON = "longer than the kept file: check before removing"
 LARGER_VIDEO_REASON = "a larger picture without sound: check before removing"
 TAG_HINT_REASON = "same artist and title in the tags, sound not compared: listen before deciding"
@@ -114,6 +119,8 @@ SURE_BER = 0.12
 ordinary bit rates; only AAC at 48 kbit/s and less went higher (0.17), and is then left to the
 user. A song with a voice twenty times quieter than the music measured 0.13 and more."""
 
+FULL_SAMPLE_RATE = 32_000
+"""Samples a second from which a lossless file can hold nearly all that people hear."""
 LONGER_SECONDS = 1.0
 """Seconds that make a copy longer than the kept video. Converting can add up to half a second
 of padding at the end."""
@@ -502,6 +509,16 @@ def _sound_doubt(kept: SoundEvidence, other: SoundEvidence) -> str | None:
     return MORE_SOUND_REASON if other.has_centre else MAYBE_MORE_SOUND_REASON
 
 
+def _only_lossless(other: MediaMetadata | None, kept: MediaMetadata | None) -> bool:
+    """``other`` is lossless at a full sample rate, and the kept file is not known to be."""
+    if other is None or other.extra.get("lossless") is not True:
+        return False
+    rate = json_number(other.extra.get("sample_rate"))
+    if rate is not None and rate < FULL_SAMPLE_RATE:
+        return False  # a telephone recording, or a copy reduced to one
+    return kept is None or kept.extra.get("lossless") is not True
+
+
 def _video_doubt(kept: MediaMetadata | None, other: MediaMetadata | None) -> str | None:
     """What would be lost for good if ``other`` went, or None. Unknown facts raise no doubt."""
     if kept is None or other is None:
@@ -612,6 +629,8 @@ def _other(
         )
         if doubt is not None:
             return Choice.UNDECIDED, doubt
+    if kind is MatchKind.SIMILAR_AUDIO and _only_lossless(candidate.metadata, keeper.metadata):
+        return Choice.UNDECIDED, LOSSLESS_REASON
     if kind is MatchKind.SIMILAR_VIDEO:
         lost = _video_doubt(keeper.metadata, candidate.metadata)
         if lost is not None:

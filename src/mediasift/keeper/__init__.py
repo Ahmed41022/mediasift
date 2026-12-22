@@ -109,10 +109,13 @@ def default_engine(kind: MatchKind, settings: KeeperSettings | None = None) -> K
     holds the long video as the keeper of a clip group whatever the engine says; the hard rule
     makes the engine's own ranking agree.
 
-    Copies of one recording are ranked by lossless, then sound quality, then tags and a cover,
-    each before everything after it (hard rules), and only then by the rules every kind
-    shares. Copies of a voice note are ranked like exact copies: converting a note does not
-    make it better, so its original name and its date say more than its format.
+    Copies of one recording are ranked by lossless, then sound quality, then usable tags and a
+    cover, each before everything after it (hard rules), and only then by the rules every kind
+    shares. A file whose numbers promise more than another copy shows it to have (a FLAC made
+    from a low MP3, a mono or low-rate copy) counts for what is left; that needs
+    ``audio_rules.ensure_sound_quality`` to have listened to the files, and without it only the
+    numbers are compared. Copies of a voice note are ranked like exact copies: converting a
+    note does not make it better, so its original name and its date say more than its format.
     """
     avoid, prefer = folder_rules(settings)
     common: list[tuple[GroupRule, float]] = [

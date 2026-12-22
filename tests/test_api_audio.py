@@ -22,9 +22,24 @@ from mediasift import api
 from mediasift.api import AUDIO_KINDS, AUDIO_TAGS, SIMILAR_AUDIO, VOICE_NOTE, GroupInfo, Library
 from mediasift.core import ffmpeg
 from mediasift.core.types import FileRecord, FileSignature, MatchKind, MatchMember, MediaType
-from mediasift.match.decisions import CLOSE_CALL_REASON, MORE_SOUND_REASON, TAG_HINT_REASON
+from mediasift.db.features import FeaturesRepo
+from mediasift.db.files import FilesRepo
+from mediasift.hashing.sound_quality import FEATURE_SOUND, SOUND_VERSION
+from mediasift.match.decisions import (
+    CLOSE_CALL_REASON,
+    LOSSLESS_REASON,
+    MORE_SOUND_REASON,
+    TAG_HINT_REASON,
+)
 from tests.actions.move_kit import everything_below, files_below
-from tests.media.audio import requires_ffmpeg
+from tests.media.audio import (
+    CD_RATE,
+    encode,
+    recording,
+    requires_ffmpeg,
+    retag,
+    write_pcm,
+)
 from tests.media.sound_library import (
     BESIDE,
     CONCERT,
@@ -248,6 +263,46 @@ def test_only_sure_copies_are_in_the_plans(searched: Searched) -> None:
         for file in searched.lib.plan(kind).files
     }
     assert planned == {MP3, OPUS, TRIMMED, SAVED}
+
+
+FAKE, SHORT, GOOD = "Music/a.flac", "Music/b.flac", "Downloads/a (1).mp3"
+
+
+def test_a_flac_made_from_a_low_mp3_and_a_trimmed_one_lose_to_the_full_mp3(tmp_path: Path) -> None:
+    """The keeper sees through the first, and ``match.decisions`` never keeps the second."""
+    song = recording(8, 14.0, air=-25)
+    whole = write_pcm(tmp_path / "work" / "whole.wav", song)
+    cut = write_pcm(tmp_path / "work" / "cut.wav", song[int(1.5 * CD_RATE) :])
+    low = encode(whole, tmp_path / "work" / "low.mp3", "96k")
+    retag(encode(low, tmp_path / "work" / "fake.flac"), tmp_path / "media" / FAKE, SONG_TAGS)
+    encode(cut, tmp_path / "media" / SHORT)
+    encode(whole, tmp_path / "media" / GOOD, "320k")
+    done = search(tmp_path / "media", tmp_path / "library")
+    with done.lib:
+        members = group_with(done, SIMILAR_AUDIO, GOOD)
+        # Neither is kept, and neither is removed without a person looking: a lossless file
+        # never goes for a lossy one.
+        assert decisions(members) == {GOOD: "keep", FAKE: "undecided", SHORT: "undecided"}
+        assert members[FAKE].reason == members[SHORT].reason == LOSSLESS_REASON
+        assert "has sound above 15 kHz that another file lacks" in members[GOOD].reason
+
+
+def test_files_are_listened_to_once_and_only_where_it_matters(
+    fresh: Searched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = FeaturesRepo(fresh.lib._db).iter_values(FEATURE_SOUND, SOUND_VERSION)
+    records = FilesRepo(fresh.lib._db).get_many(file_id for file_id, _ in values)
+    heard = {record.rel_path.as_posix() for record in records.values()}
+    assert heard == {FLAC, MP3, OPUS, FULL, TRIMMED, PLAIN, TALKED_OVER}
+    before = {kind: list(fresh.lib.iter_groups(kind)) for kind in AUDIO_KINDS}
+
+    def refuse(*args: object, **options: object) -> None:
+        raise AssertionError("decoded again")
+
+    monkeypatch.setattr(ffmpeg, "pcm", refuse)
+    for kind in AUDIO_KINDS:
+        fresh.lib.suggest(kind)
+    assert {kind: list(fresh.lib.iter_groups(kind)) for kind in AUDIO_KINDS} == before
 
 
 def test_the_user_may_decide_where_nothing_is_suggested(fresh: Searched) -> None:
