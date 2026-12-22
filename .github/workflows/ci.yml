@@ -26,6 +26,15 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.13"]
+        part: [choosing, rest]
+        # "rest" is everything that "choosing" does not name, so a new folder is always tested.
+        include:
+          - part: choosing
+            tests: tests/gui tests/keeper tests/match tests/quality
+          - part: rest
+            tests: >-
+              tests --ignore=tests/gui --ignore=tests/keeper --ignore=tests/match
+              --ignore=tests/quality
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -48,4 +57,4 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - run: pip install -e ".[dev,heic,raw,gui]"
-      - run: pytest -m "not bench and not realbin" --durations=10
+      - run: pytest ${{ matrix.tests }} -m "not bench and not realbin" --durations=10
