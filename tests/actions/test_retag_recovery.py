@@ -22,7 +22,7 @@ from mediasift.core.types import FileStatus
 from mediasift.db.oplog import OpAction, OpLogRepo, OpState, SessionState
 from mediasift.db.roots import RootsRepo
 from tests.actions.move_kit import Files
-from tests.actions.retag_kit import SongWorld
+from tests.actions.retag_kit import SongWorld, remember_answers
 from tests.actions.test_move_recovery import patch
 from tests.actions.test_plan_world import Crash
 from tests.media.ffmpeg_util import requires_ffmpeg
@@ -35,7 +35,8 @@ Hook = Callable[[Patcher], None]
 
 
 @pytest.fixture
-def world(tmp_path: Path, songs: Path) -> Iterator[SongWorld]:
+def world(tmp_path: Path, songs: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SongWorld]:
+    remember_answers(monkeypatch)
     made = SongWorld(tmp_path, songs)
     for rel, source in zip(RELS, ("song.mp3", "other.mp3", "plain-song.mp3"), strict=True):
         made.put(rel, source)
@@ -58,7 +59,7 @@ def crash(world: SongWorld, hook: Hook, action: Callable[[], object]) -> None:
 
 def write_half_then_crash(monkeypatch: Patcher) -> None:
     calls: list[int] = []
-    real = ffmpeg.write_tagged_copy
+    real = retag._write_copy
 
     def hooked(path: Path, output: Path, *args: object, **kwargs: object) -> None:
         calls.append(1)
@@ -67,7 +68,7 @@ def write_half_then_crash(monkeypatch: Patcher) -> None:
             raise Crash
         real(path, output, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(ffmpeg, "write_tagged_copy", hooked)
+    monkeypatch.setattr(retag, "_write_copy", hooked)
 
 
 def at(owner: object, name: str, *, call: int = 2, after: bool = False) -> Hook:
@@ -76,9 +77,9 @@ def at(owner: object, name: str, *, call: int = 2, after: bool = False) -> Hook:
 
 BEFORE_LOGGING: dict[str, Hook] = {
     "before the copy is created": at(retag, "_create_empty"),
-    "before the copy is written": at(ffmpeg, "write_tagged_copy"),
+    "before the copy is written": at(retag, "_write_copy"),
     "during the copy": write_half_then_crash,
-    "before verifying": at(ffmpeg, "write_tagged_copy", after=True),
+    "before verifying": at(retag, "_write_copy", after=True),
     "after verifying": at(retag, "_expect_faithful", after=True),
     "before pending": at(OperationLog, "log_pending"),
 }

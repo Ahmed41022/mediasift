@@ -24,8 +24,8 @@ def _tools_on_path() -> None:
 @pytest.fixture(scope="module")
 def song(tmp_path_factory: pytest.TempPathFactory) -> Path:
     folder = tmp_path_factory.mktemp("copy")
-    plain = encode(write_wav(folder / "a.wav", melody(3, 1.5)), folder / "a.mp3")
-    return retag(plain, folder / "song.mp3", {"title": "Old", "artist": "Someone"})
+    plain = encode(write_wav(folder / "a.wav", melody(3, 1.5)), folder / "a.m4a")
+    return retag(plain, folder / "song.m4a", {"title": "Old", "artist": "Someone"})
 
 
 def empty(path: Path) -> Path:
@@ -36,22 +36,11 @@ def empty(path: Path) -> Path:
 def test_the_copy_has_the_new_tags_and_the_same_sound(song: Path, tmp_path: Path) -> None:
     before = song.read_bytes()
     out = empty(tmp_path / "-out 100%d.tmp")  # the name says nothing about the format
-    ffmpeg.write_tagged_copy(song, out, "mp3", {"title": "=New; é", "artist": None})
+    ffmpeg.write_tagged_copy(song, out, "mp4", {"title": "=New; é", "artist": None})
     probe = ffmpeg.probe(out)
-    assert probe.container_tags == {"title": "=New; é"}
+    assert probe.container_tags["title"] == "=New; é" and "artist" not in probe.container_tags
     assert ffmpeg.stream_hashes(out) == ffmpeg.stream_hashes(song)
     assert song.read_bytes() == before
-
-
-@pytest.mark.parametrize("version", [3, 4])
-def test_mp3_options(song: Path, tmp_path: Path, version: int) -> None:
-    out = empty(tmp_path / "out")
-    options = ffmpeg.TagOptions(id3_version=version, id3v1=version == 3, vbr_header=version == 4)
-    ffmpeg.write_tagged_copy(song, out, "mp3", {}, options)
-    data = out.read_bytes()
-    assert data[:4] == b"ID3" + bytes([version])
-    assert (data[-128:-125] == b"TAG") == (version == 3)
-    assert (b"Info" in data or b"Xing" in data) == (version == 4)
 
 
 def test_only_a_new_empty_file_is_written_to(song: Path, tmp_path: Path) -> None:
@@ -62,7 +51,7 @@ def test_only_a_new_empty_file_is_written_to(song: Path, tmp_path: Path) -> None
     os.link(linked, tmp_path / "other name")
     for output in (full, linked, tmp_path, tmp_path / "missing", song):
         with pytest.raises(ReaderError) as caught:
-            ffmpeg.write_tagged_copy(song, output, "mp3", {"title": "New"})
+            ffmpeg.write_tagged_copy(song, output, "mp4", {"title": "New"})
         assert caught.value.kind == "write", output
     assert full.read_bytes() == b"precious" and linked.read_bytes() == b""
     assert not (tmp_path / "missing").exists()
@@ -71,19 +60,17 @@ def test_only_a_new_empty_file_is_written_to(song: Path, tmp_path: Path) -> None
 def test_a_cancelled_copy_and_bad_arguments(song: Path, tmp_path: Path) -> None:
     out = empty(tmp_path / "out")
     with pytest.raises(JobCancelled):
-        ffmpeg.write_tagged_copy(song, out, "mp3", {}, cancelled=lambda: True)
+        ffmpeg.write_tagged_copy(song, out, "mp4", {}, cancelled=lambda: True)
     for tags in ({"a=b": "x"}, {"": "x"}, {"title": "a\0b"}):
         with pytest.raises(ValueError, match="not a tag"):
-            ffmpeg.write_tagged_copy(song, empty(out), "mp3", tags)
-    with pytest.raises(ValueError, match="ID3v2"):
-        ffmpeg.write_tagged_copy(song, out, "mp3", {}, ffmpeg.TagOptions(id3_version=2))
+            ffmpeg.write_tagged_copy(song, empty(out), "mp4", tags)
     with pytest.raises(ValueError, match="brand"):
-        ffmpeg.write_tagged_copy(song, out, "mp4", {}, ffmpeg.TagOptions(brand="-i x"))
+        ffmpeg.write_tagged_copy(song, out, "mp4", {}, "-i x")
 
 
 def test_a_file_the_container_cannot_hold_is_a_write_error(song: Path, tmp_path: Path) -> None:
     with pytest.raises(ReaderError) as caught:
-        ffmpeg.write_tagged_copy(song, empty(tmp_path / "out"), "flac", {})
+        ffmpeg.write_tagged_copy(song, empty(tmp_path / "out"), "ogg", {})
     assert caught.value.kind == "write"
 
 
@@ -106,7 +93,7 @@ def test_ffmpeg_reports_a_full_disk_as_expected(
 ) -> None:
     monkeypatch.setattr(ffmpeg, "_empty_output", lambda path: path)
     with pytest.raises(ReaderError) as caught:
-        ffmpeg.write_tagged_copy(song, Path("/dev/full"), "mp3", {})
+        ffmpeg.write_tagged_copy(song, Path("/dev/full"), "mp4", {})
     assert caught.value.kind == "disk_full"
 
 
@@ -122,7 +109,7 @@ def test_hashes_tell_sounds_apart_and_refuse_what_has_none(song: Path, tmp_path:
 
 
 def test_chapters_of_a_file_without_any(song: Path) -> None:
-    assert ffmpeg.chapters(song) == ()
+    assert ffmpeg.probe(song).chapters == ()
 
 
 SOUND, COVER = "ab" * 32, "cd" * 32

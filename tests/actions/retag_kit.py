@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import shutil
 import struct
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
+import pytest
 from PIL import Image
 
 from mediasift.actions.retag import RetagReport, RetagResult, TagEdit, retag_files
 from mediasift.core import ffmpeg
+from mediasift.core.paths import fs_path
 from mediasift.core.types import FileRecord, MediaMetadata
 from mediasift.db.features import FeaturesRepo
 from mediasift.db.files import FilesRepo
@@ -102,9 +106,95 @@ def sound_of(mp3: Path) -> bytes:
     return data[10 + (a << 21 | b << 14 | c << 7 | d) :]
 
 
-def id3v1(title: bytes, artist: bytes, *, year: bytes = b"", genre: int = 255) -> bytes:
+def id3v1(
+    title: bytes,
+    artist: bytes,
+    *,
+    year: bytes = b"",
+    genre: int = 255,
+    track: int = 0,
+    comment: bytes = b"",
+) -> bytes:
     fields = [title.ljust(30, b"\0"), artist.ljust(30, b"\0"), bytes(30), year.ljust(4, b"\0")]
-    return b"TAG" + b"".join(fields) + bytes(30) + bytes([genre])
+    return b"TAG" + b"".join(fields) + comment.ljust(29, b"\0") + bytes([track, genre])
+
+
+# --- other tags and FLAC by hand ------------------------------------------------------
+
+
+def ape(items: Mapping[str, str]) -> bytes:
+    """An APEv2 tag with a header and a footer, as MP3Gain and foobar2000 write it."""
+    body = b"".join(
+        struct.pack("<II", len(text.encode()), 0) + name.encode() + b"\0" + text.encode()
+        for name, text in items.items()
+    )
+
+    def end(flags: int) -> bytes:
+        return (
+            b"APETAGEX" + struct.pack("<IIII", 2000, len(body) + 32, len(items), flags) + bytes(8)
+        )
+
+    return end(0xA0000000) + body + end(0x80000000)
+
+
+def lyrics3(fields: Mapping[str, str]) -> bytes:
+    body = b"LYRICSBEGIN" + b"".join(
+        name.encode() + b"%05d" % len(text) + text.encode() for name, text in fields.items()
+    )
+    return body + b"%06d" % len(body) + b"LYRICS200"
+
+
+def flac(blocks: list[tuple[int, bytes]]) -> bytes:
+    """A FLAC file up to where its sound starts."""
+    out = b"fLaC"
+    for number, (kind, data) in enumerate(blocks, 1):
+        out += bytes([kind | (128 if number == len(blocks) else 0)])
+        out += len(data).to_bytes(3, "big") + data
+    return out
+
+
+def flac_comments(entries: list[bytes], *, vendor: bytes = b"") -> bytes:
+    out = struct.pack("<I", len(vendor)) + vendor + struct.pack("<I", len(entries))
+    return out + b"".join(struct.pack("<I", len(entry)) + entry for entry in entries)
+
+
+def flac_blocks(song: bytes) -> tuple[list[tuple[int, bytes]], bytes]:
+    """The blocks of a FLAC file, and its sound."""
+    blocks, at, last = [], 4, False
+    while not last:
+        last, kind = song[at] >= 128, song[at] & 127
+        size = int.from_bytes(song[at + 1 : at + 4], "big")
+        blocks.append((kind, song[at + 4 : at + 4 + size]))
+        at += 4 + size
+    return blocks, song[at:]
+
+
+# --- fewer starts of ffmpeg -----------------------------------------------------------
+
+_ANSWERS: dict[tuple[str, bytes], Any] = {}
+
+
+def remember_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ask ffprobe and ffmpeg about each content once, for tests about the moves and the log.
+
+    The same few songs get the same tags in many of them, and the answers depend on the
+    content only. Errors and cancelled calls are never remembered.
+    """
+    for name in ("probe", "stream_hashes"):
+        _remember(monkeypatch, name, getattr(ffmpeg, name))
+
+
+def _remember(monkeypatch: pytest.MonkeyPatch, name: str, real: Callable[..., Any]) -> None:
+    def ask(path: Path, *, cancelled: Any = None, **more: Any) -> Any:
+        if not ffmpeg.available() or (cancelled is not None and cancelled()):
+            return real(path, cancelled=cancelled, **more)
+        with open(fs_path(path), "rb") as file:
+            key = (name, sha256(file.read()).digest())
+        if key not in _ANSWERS:
+            _ANSWERS[key] = real(path, cancelled=cancelled, **more)
+        return _ANSWERS[key]
+
+    monkeypatch.setattr(ffmpeg, name, ask)
 
 
 # --- the library ----------------------------------------------------------------------

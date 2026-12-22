@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
+import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from mediasift.actions import fsops, retag
+from mediasift.actions import fsops, retag, tagfile
+from mediasift.actions.fsops import is_temp_name
 from mediasift.actions.manifest import latest_events, read_manifest
 from mediasift.actions.retag import TagEdit, plan_retag, retag_files
 from mediasift.core import ffmpeg
@@ -25,7 +28,14 @@ from mediasift.hashing.audio_fp import AUDIO_FP_VERSION, FEATURE_AFP
 from mediasift.jobs.context import CancelToken, JobContext
 from tests.actions.conftest import digest, set_read_only
 from tests.actions.move_kit import everything_below
-from tests.actions.retag_kit import ARABIC, NAMES, SongWorld, everything_but, times
+from tests.actions.retag_kit import (
+    ARABIC,
+    NAMES,
+    SongWorld,
+    everything_but,
+    remember_answers,
+    times,
+)
 from tests.actions.test_plan_world import MTIME
 from tests.media.ffmpeg_util import requires_ffmpeg
 
@@ -33,14 +43,15 @@ pytestmark = [pytest.mark.ffmpeg, requires_ffmpeg]
 
 
 @pytest.fixture
-def world(tmp_path: Path, songs: Path) -> Iterator[SongWorld]:
+def world(tmp_path: Path, songs: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SongWorld]:
+    remember_answers(monkeypatch)
     made = SongWorld(tmp_path, songs)
     yield made
     made.close()
 
 
 def hashes(path: Path) -> object:
-    return ffmpeg.stream_hashes(path), ffmpeg.chapters(path)
+    return ffmpeg.stream_hashes(path), ffmpeg.probe(path).chapters
 
 
 # --- the good case --------------------------------------------------------------------
@@ -394,13 +405,13 @@ Write = Callable[..., None]
 
 
 def instead_of_writing(monkeypatch: pytest.MonkeyPatch, fake: Callable[..., None]) -> None:
-    """Replace ffmpeg's writing by ``fake(real, path, output, container, tags, options)``."""
-    real = ffmpeg.write_tagged_copy
+    """Replace the writing of the copy by ``fake(real, path, output, ...)``."""
+    real = retag._write_copy
 
     def hooked(*args: Any, **kwargs: Any) -> None:
         fake(lambda *a: real(*a, **kwargs), *args)
 
-    monkeypatch.setattr(ffmpeg, "write_tagged_copy", hooked)
+    monkeypatch.setattr(retag, "_write_copy", hooked)
 
 
 def test_a_full_disk_stops_the_session_and_leaves_nothing(
@@ -413,7 +424,7 @@ def test_a_full_disk_stops_the_session_and_leaves_nothing(
 
     def fill_the_disk(real: Write, path: Path, output: Path, *_: object) -> None:
         output.write_bytes(path.read_bytes()[:1000])
-        raise ReaderError("No space left on device", kind="disk_full")
+        raise fsops.DiskFull("No space left on device")
 
     instead_of_writing(monkeypatch, fill_the_disk)
     report = world.retag(world.edit("song.mp3", artist="A"), world.edit("song.flac", artist="A"))
@@ -421,6 +432,47 @@ def test_a_full_disk_stops_the_session_and_leaves_nothing(
     assert (result.state, result.code) == (OpState.FAILED, retag.DISK_FULL)
     assert report.stopped is not None and report.not_reached == 1
     assert world.files() == before and world.quarantined() == []
+    world.nothing_left_over()
+
+
+@pytest.mark.parametrize("name", ["song.mp3", "song.flac"])
+def test_trouble_in_the_middle_of_writing(
+    world: SongWorld, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The writer of MediaSift itself: a disk that fills up, a broken one, and a cancel."""
+    world.put(name)
+    world.scan()
+    before, token = world.files(), CancelToken()
+    real = tagfile._chunks
+    written: list[int] = []
+
+    def break_with(trouble: Callable[[], None]) -> None:
+        def chunks(file: Any, start: int, stop: int, check: Any) -> Iterator[bytes]:
+            monkeypatch.setattr(tagfile, "_CHUNK", 1000)
+            for number, chunk in enumerate(real(file, start, stop, check)):
+                if number == 3 and any(is_temp_name(p.name) for p in world.path("").iterdir()):
+                    trouble()
+                written.append(number)
+                yield chunk
+
+        monkeypatch.setattr(tagfile, "_chunks", chunks)
+
+    def fail(number: int) -> Callable[[], None]:
+        def trouble() -> None:
+            raise OSError(number, os.strerror(number))
+
+        return trouble
+
+    break_with(fail(errno.ENOSPC))
+    report = world.retag(world.edit(name, artist="A"))
+    assert [r.code for r in report.results] == [retag.DISK_FULL] and report.stopped
+    break_with(fail(errno.EIO))
+    [result] = world.retag(world.edit(name, artist="A")).results
+    assert (result.state, result.code) == (OpState.FAILED, None)
+    break_with(token.cancel)
+    report = world.retag(world.edit(name, artist="A"), job=JobContext(token))
+    assert report.state is SessionState.CANCELLED and report.results == ()
+    assert written and world.files() == before and world.quarantined() == []
     world.nothing_left_over()
 
 
@@ -635,6 +687,30 @@ def test_two_fixes_of_one_file_are_undone_newest_first(world: SongWorld) -> None
     assert world.tags("song.mp3")["artist"] == "B"
     assert world.undo(first.session_id).state is SessionState.DONE
     assert path.read_bytes() == original
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="attributes and creation times of Windows")
+@pytest.mark.parametrize("name", ["song.mp3", "song.m4a"])
+def test_a_hidden_file_stays_hidden_and_as_old_as_it_was(world: SongWorld, name: str) -> None:
+    import ctypes
+
+    path = world.put(name)
+    world.put("seen.mp3")
+    world.scan()
+    kernel = ctypes.WinDLL("kernel32")
+    hidden, system, normal = 0x2, 0x4, 0x80
+    assert kernel.SetFileAttributesW(str(path), hidden | system)
+    assert kernel.SetFileAttributesW(str(world.path("seen.mp3")), normal)
+    before = path.stat()
+    time.sleep(0.05)
+    results = world.retag(world.edit(name, artist="A"), world.edit("seen.mp3", artist="A")).results
+    assert [r.state for r in results] == [OpState.DONE] * 2, results
+    after = path.stat()
+    assert after.st_file_attributes & (hidden | system | normal) == hidden | system
+    assert after.st_ctime_ns == before.st_ctime_ns and after.st_mtime_ns == before.st_mtime_ns
+    assert world.path("seen.mp3").stat().st_file_attributes & (hidden | system) == 0
+    world.undo()
+    assert path.stat().st_file_attributes & (hidden | system) == hidden | system
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such permissions")

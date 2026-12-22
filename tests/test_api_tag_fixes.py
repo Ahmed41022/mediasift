@@ -21,8 +21,8 @@ from tests.media.tag_library import (
     FAIRUZ,
     FIXES,
     GOOD,
-    LOSSY_TAGS,
     NO_FORMAT,
+    OLD_TAG,
     SHOUTED,
     SPELLING,
 )
@@ -82,7 +82,7 @@ def test_fixes_are_picked_by_reason_and_by_file(songs: Songs) -> None:
     assert {rel: set(fix.changes) for rel, fix in spelling.items()} == {
         SHOUTED: {"artist"},
         BOTH: {"artist"},
-        LOSSY_TAGS: {"artist"},
+        OLD_TAG: {"artist"},
     }
     chosen = songs.lib.tag_fix_plan(files=[spelling[SHOUTED].file_id])
     assert set(songs.fixes(chosen)) == {SHOUTED} and chosen.refused == ()
@@ -104,12 +104,12 @@ def test_fixing_then_undo_gives_the_same_bytes(songs: Songs) -> None:
         BROKEN: ("done", None),
         SHOUTED: ("done", None),
         BOTH: ("done", None),
-        LOSSY_TAGS: ("skipped", "tags_lost"),
+        OLD_TAG: ("skipped", "unsupported"),
     }
     assert songs.artist(BROKEN) == FAIRUZ and songs.artist(SHOUTED) == "Björk"
     after = files_below(songs.media)
-    assert after[LOSSY_TAGS] == before[LOSSY_TAGS] and after[GOOD] == before[GOOD]
-    assert set(songs.fixes()) == {LOSSY_TAGS}  # the new tags are known without another scan
+    assert after[OLD_TAG] == before[OLD_TAG] and after[GOOD] == before[GOOD]
+    assert set(songs.fixes()) == {OLD_TAG}  # the new tags are known without another scan
     [session] = songs.lib.history()
     assert (session.id, session.kind) == (done.session_id, "retag")
 

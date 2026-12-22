@@ -519,6 +519,15 @@ class AudioStream:
 
 
 @dataclass(frozen=True, slots=True)
+class Chapter:
+    """One chapter of an audio book or a podcast, in milliseconds."""
+
+    start: int
+    end: int
+    title: str
+
+
+@dataclass(frozen=True, slots=True)
 class Probe:
     """What ffprobe says about a file. ``tags`` has lower-case keys; the container wins.
 
@@ -536,6 +545,7 @@ class Probe:
     tags: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     container_tags: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     cover: int | None = None
+    chapters: tuple[Chapter, ...] = ()
 
     @property
     def creation_time(self) -> datetime | None:
@@ -580,6 +590,7 @@ def probe(
         *_INPUT_OPTIONS,
         "-show_format",
         "-show_streams",
+        "-show_chapters",
         "-of",
         "json",
         _url(absolute),
@@ -625,7 +636,14 @@ def parse_probe(data: Mapping[str, Any]) -> Probe:
         tags=MappingProxyType(tags),
         container_tags=MappingProxyType(_tags(fmt)),
         cover=_int(covers[0].get("index")) if covers else None,
+        chapters=tuple(map(_chapter, _sequence(data.get("chapters")))),
     )
+
+
+def _chapter(item: object) -> Chapter:
+    found = _mapping(item)
+    start, end = (_float(found.get(name)) or 0.0 for name in ("start_time", "end_time"))
+    return Chapter(round(start * 1000), round(end * 1000), _tags(found).get("title", ""))
 
 
 def _attached(stream: Mapping[str, Any]) -> bool:
@@ -1105,9 +1123,7 @@ def _samples(blocks: Generator[bytes, None, None]) -> Iterator[bytes]:
 
 # --------------------------------------------------------------------------- copying with new tags
 
-TAG_MUXERS: Mapping[str, str] = MappingProxyType(
-    {"mp3": "mp3", "flac": "flac", "mp4": "ipod", "ogg": "ogg"}
-)
+TAG_MUXERS: Mapping[str, str] = MappingProxyType({"mp4": "ipod", "ogg": "ogg"})
 """The containers :func:`write_tagged_copy` writes, and ffmpeg's name for writing each."""
 
 COPY_BYTES_PER_SECOND = 1_000_000
@@ -1120,27 +1136,12 @@ _STREAM_KIND = re.compile(r"#media_type (\d+): (audio|video)")
 _NUMBERED_HASH = re.compile(r"(\d+), +\d+, ([0-9a-f]{64})(?:,.*)?")
 
 
-@dataclass(frozen=True, slots=True)
-class TagOptions:
-    """How a tagged copy is written, so that it comes out like its source.
-
-    ``id3_version`` (3 or 4), ``id3v1`` (also write the old 128-byte tag) and ``vbr_header``
-    (the first frame with the length and the gapless numbers) are for MP3. ``brand`` is the
-    four-letter kind of an MP4 file, such as "M4B " for audio books.
-    """
-
-    id3_version: int = 3
-    id3v1: bool = False
-    vbr_header: bool = True
-    brand: str | None = None
-
-
 def write_tagged_copy(
     path: Path,
     output: Path,
     container: str,
     tags: Mapping[str, str | None],
-    options: TagOptions | None = None,
+    brand: str | None = None,
     *,
     cancelled: Cancelled | None = None,
 ) -> None:
@@ -1150,12 +1151,12 @@ def write_tagged_copy(
     the tag out. ``output`` must be an empty regular file that the caller has just made: so
     whatever goes wrong, only that file is ever written to. Its name is given to ffmpeg as
     ``file:`` and the full path, so it is never an option, another protocol or a pattern.
+    ``brand`` is the four-letter kind of an MP4 file, such as "M4B " for audio books.
 
     ffmpeg drops what it does not know, silently: the caller has to compare the two files.
     Raises ``ReaderError``: ``disk_full``, ``write`` for anything else that ffmpeg reports,
     and the kinds of :func:`probe`; ``JobCancelled`` on cancel.
     """
-    options = options or TagOptions()
     muxer = TAG_MUXERS[container]
     absolute, target = _input(path), _empty_output(output)
     cmd = [
@@ -1164,15 +1165,13 @@ def write_tagged_copy(
         "-y",  # into the empty file of the caller, checked above
         *_COMMON,
         *_INPUT_OPTIONS,
-        # Without this, chapters of an MP3 move by the silence its encoder put in front.
-        *(["-copyts"] if container == "mp3" else []),
         "-i",
         _url(absolute),
         *("-map", "0:a", "-map", "0:v?", "-c", "copy"),
         *("-map_metadata", "0"),  # else it leaves out when a recording was made
         *("-fflags", "+bitexact"),  # no "written by ffmpeg" tag, no random numbers
         *_tag_arguments(container, tags),
-        *_muxer_arguments(container, options),
+        *_brand_arguments(container, brand),
         "-f",
         muxer,
         _url(target),
@@ -1209,20 +1208,12 @@ def _tag_arguments(container: str, tags: Mapping[str, str | None]) -> list[str]:
     return arguments
 
 
-def _muxer_arguments(container: str, options: TagOptions) -> list[str]:
-    if container == "mp3":
-        if options.id3_version not in (3, 4):
-            raise ValueError("only ID3v2.3 and ID3v2.4 can be written")
-        return [
-            *("-id3v2_version", str(options.id3_version)),
-            *("-write_id3v1", "1" if options.id3v1 else "0"),
-            *("-write_xing", "1" if options.vbr_header else "0"),
-        ]
-    if container == "mp4" and options.brand is not None:
-        if not _BRAND.fullmatch(options.brand):
-            raise ValueError(f"not an MP4 brand: {options.brand!r}")
-        return ["-brand", options.brand]
-    return []
+def _brand_arguments(container: str, brand: str | None) -> list[str]:
+    if container != "mp4" or brand is None:
+        return []
+    if not _BRAND.fullmatch(brand):
+        raise ValueError(f"not an MP4 brand: {brand!r}")
+    return ["-brand", brand]
 
 
 def _write_failure(code: int, stderr: str) -> ReaderError:
@@ -1271,42 +1262,6 @@ def _listed_hashes(answer: str) -> tuple[tuple[str, str], ...]:
         elif (match := _NUMBERED_HASH.fullmatch(line)) and match[1] in kinds:
             found.append((kinds[match[1]], match[2]))
     return tuple(found)
-
-
-@dataclass(frozen=True, slots=True)
-class Chapter:
-    """One chapter of an audio book or a podcast, in milliseconds."""
-
-    start: int
-    end: int
-    title: str
-
-
-def chapters(path: Path, *, cancelled: Cancelled | None = None) -> tuple[Chapter, ...]:
-    """The chapters of a file, in order; none for most. Raises as :func:`probe`."""
-    absolute = _input(path)
-    cmd = [str(_tool("ffprobe")), *_COMMON, *_INPUT_OPTIONS, "-show_chapters", "-of", "json"]
-    answer = _run(
-        [*cmd, _url(absolute)],
-        timeout=PROBE_TIMEOUT,
-        cancelled=cancelled,
-        what="reading the chapters",
-        failed=_failure(absolute, "the file has no such stream"),
-        limit=PROBE_OUTPUT_LIMIT,
-    )
-    try:
-        listed = _sequence(_mapping(json.loads(answer.decode("utf-8", "replace"))).get("chapters"))
-    except ValueError as exc:
-        raise ReaderError(f"ffprobe gave an unreadable answer: {exc}", kind="corrupt") from exc
-    return tuple(
-        Chapter(
-            round((_float(item.get("start_time")) or 0.0) * 1000),
-            round((_float(item.get("end_time")) or 0.0) * 1000),
-            _tags(item).get("title", ""),
-        )
-        for item in listed
-        if isinstance(item, Mapping)
-    )
 
 
 # --------------------------------------------------------------------------- showing and playing

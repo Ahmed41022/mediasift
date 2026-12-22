@@ -18,7 +18,7 @@ from tests.media.tag_library import (
     FAIRUZ,
     FIXES,
     GARBLED,
-    LOSSY_TAGS,
+    OLD_TAG,
     SHOUTED,
 )
 
@@ -70,7 +70,7 @@ def test_yes_fixes_and_undo_and_history_say_so(cli_run: Cli, media: Path) -> Non
     assert "Fixed the tags of 3 of 4 files (session 1)." in result.stdout
     assert "Plain.wav cannot be changed" in result.stdout
     told = result.stdout + result.stderr
-    assert Path(LOSSY_TAGS).name in told and "tags_lost" in told
+    assert Path(OLD_TAG).name in told and "unsupported" in told
     assert "`mediasift undo` brings them back" in result.stderr
     changed = files_below(media)
     assert {rel for rel in before if changed[rel] != before[rel]} == {BROKEN, SHOUTED, BOTH}

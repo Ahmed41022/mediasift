@@ -53,7 +53,7 @@ _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 _NO_SUCH_RENAME = {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
 # No space, or the user's quota is used up. Windows' ERROR_DISK_FULL arrives as ENOSPC.
-_FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+FULL_ERRORS = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 
 
 class DiskFull(ActionError):
@@ -625,7 +625,7 @@ def _fill(
                 write_all(handle, chunk)
         os.fsync(handle)
     except OSError as exc:
-        kind = DiskFull if exc.errno in _FULL else ActionError
+        kind = DiskFull if exc.errno in FULL_ERRORS else ActionError
         raise kind(
             f"cannot copy {display_path(src)} to {display_path(temp)}: {exc.strerror or exc}"
         ) from exc

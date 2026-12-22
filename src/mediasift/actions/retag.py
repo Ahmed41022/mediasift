@@ -5,52 +5,49 @@
 1. The checks of phase 2 that need no keeper: the file is unchanged since the scan, regular,
    not read-only, has one name only (a hard link would keep the old tags), and lies in its
    enabled, writable root and not in a quarantine.
-2. ffmpeg writes a copy with the new tags under a temporary name of MediaSift's own in the same
-   folder. Nothing is encoded again. The copy gets the original's times and permissions and is
-   flushed to disk.
-3. The copy is proven faithful, or refused. ffmpeg silently drops what it does not know, so
-   besides asking ffprobe, both files are taken apart here (``_look_inside``): every ID3 frame,
-   Vorbis comment, FLAC block and MP4 item other than the changed ones must be in both, with
-   the same content. The encoded sound, the covers, the chapters and the length must be equal
-   too, and the new tags must read back exactly as asked. Any difference removes the temporary
-   copy and refuses the edit; nothing else was touched.
+2. A copy with the new tags is written under a temporary name of MediaSift's own in the same
+   folder. Nothing is encoded again. MP3 and FLAC files are written by ``tagfile``, which
+   replaces the changed tags only and copies every other byte; MP4 and Ogg files by ffmpeg.
+   The copy gets the original's times and permissions and is flushed to disk.
+3. The copy is proven faithful, or refused. The writer is not trusted, and ffmpeg silently drops
+   what it does not know: so both files are read again by ffprobe and taken apart by
+   ``tagfile.look_inside``. Every ID3 frame, FLAC block, comment and MP4 item other than the
+   changed ones must be in both, with the same content. The encoded sound, the covers and the
+   chapters must be equal too, in an MP3 or FLAC file even every byte outside the tag block,
+   and the new tags must read back exactly as asked. Any difference removes the temporary copy
+   and refuses the edit; nothing else was touched.
 4. A ``retag`` is committed as ``pending``, with both places, both hashes and the temporary name.
 5. The original is renamed into the quarantine, then the copy into its place, neither replacing
    anything. When the second move fails, the original goes back at once.
 6. ``done`` is committed together with the index row: it keeps its id, and only the sound
    fingerprint of the old content stays valid, because the sound is proven to be the same.
 
-What a tagged copy does not keep, on purpose: the name of the program that wrote the file
-(``encoder``, the vendor of Vorbis comments) and its notes about itself in the first frame of
-an MP3 (settings, measured volume), padding, and a FLAC seek table. An old ID3v1 tag
-is written again when its text is plain ASCII, and left out otherwise, but only after checking
-that it says nothing the ID3v2 tag does not say. Windows gives the copy a creation time and
-access rights of its own, as any new file in the folder. Undo brings the original back with all
-of it.
+What a tagged copy does not keep: in MP4 and Ogg files the name of the program that wrote them
+(``encoder``, the vendor of the comments) and padding. In an MP3 an old ID3v1 tag gets the new
+text, or a blank where it cannot hold it (it has no character set), and is otherwise kept. On
+Windows, the copy has the access rights of any new file in the folder and no alternate streams
+(such as the mark of a download). Undo brings the original back with all of it.
 
 Undo (``prepare_undo``) and recovery (``swap_state``) see the same pair of moves, a ``Swap``.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
-import re
 import shutil
-import struct
 import sys
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, BinaryIO
 
-from mediasift.actions import checks, fsops, manifest
+from mediasift.actions import checks, fsops, manifest, tagfile
 from mediasift.actions.backends import QuarantineBackend, base
 from mediasift.actions.backends.base import PlannedRemoval, RestoreRequest, StoredFile
 from mediasift.actions.backends.quarantine import make_quarantine_folder
@@ -73,6 +70,7 @@ from mediasift.actions.oplog import (
     tagged_of,
     temp_of,
 )
+from mediasift.actions.tagfile import WRITTEN, CannotHold, Edit, Fact, Inside, Strange
 from mediasift.core import ffmpeg, paths
 from mediasift.core.errors import (
     ActionError,
@@ -456,9 +454,9 @@ class _Run:
         root, current = _check(edit, record, self._roots)
         container = FORMATS[path.suffix.lower()]
         before = _look(path, container, self._is_cancelled)
-        _expect_suitable(path, before)
-        keys = {name: _key_in_use(before, name) for name in edit.changes}
-        old = {name: _tag(before, key) for name, key in keys.items()}
+        _expect_suitable(path, before, edit.changes)
+        edits = [Edit(name, _key_in_use(before, name), text) for name, text in edit.changes.items()]
+        old = {each.name: _tag(before, each.key) for each in edits}
         if old == dict(edit.changes):
             raise _no_change(path)
         digest = self._hash(path, current)
@@ -467,10 +465,10 @@ class _Run:
         self._note({MAKING: str(temp)})  # so that recovery finds what a crash leaves half made
         made = _create_empty(temp)
         try:
-            self._write(path, temp, before, {keys[n]: text for n, text in edit.changes.items()})
+            _write_copy(path, temp, before, edits, self._is_cancelled)
             _finish_copy(path, temp)
             after = _look(temp, container, self._is_cancelled, copy_of=path)
-            _expect_faithful(path, before, after, keys, edit.changes)
+            _expect_faithful(path, before, after, edits)
             tagged_hash, tagged = _hash(temp, self._is_cancelled)
             if not tagged.same_file(made) or tagged.mtime_ns != current.mtime_ns:
                 raise SafetyError(
@@ -489,39 +487,6 @@ class _Run:
         if not fsops.unchanged(hashed, current):
             raise SafetyError(f"{display_path(path)} has changed", code="changed")
         return digest
-
-    def _write(self, path: Path, temp: Path, before: _Look, tags: Mapping[str, str | None]) -> None:
-        inside = before.inside
-        options = ffmpeg.TagOptions(
-            id3_version=inside.id3_version or 3,
-            id3v1=inside.id3v1 is not None and _is_plain(before.probe, tags),
-            vbr_header=inside.vbr_header,
-            brand=inside.brand,
-        )
-        # ffmpeg leaves out the encoder's name; given under its own ID3 name it stays.
-        kept = {
-            name: text
-            for name, text in inside.facts
-            if name == "TSSE" and "\0" not in text and len(text) <= MAX_TEXT
-        }
-        try:
-            ffmpeg.write_tagged_copy(
-                path,
-                temp,
-                inside.container,
-                {**kept, **tags},
-                options,
-                cancelled=self._is_cancelled,
-            )
-        except ReaderError as exc:
-            if exc.kind == "unavailable":
-                raise
-            if exc.kind == "disk_full":
-                raise fsops.DiskFull(str(exc)) from exc
-            raise SafetyError(
-                f"a copy of {display_path(path)} with new tags cannot be written: {exc}",
-                code="unsupported",
-            ) from exc
 
     def _drop(self, temp: Path, made: FileSignature) -> None:
         """Remove our own copy, or report it: never leave it silently."""
@@ -700,7 +665,7 @@ def _expect_room(path: Path, size: int) -> None:
 
 
 def _create_empty(temp: Path) -> FileSignature:
-    """Create the file ffmpeg will write into. Exclusively: nobody else's file is opened."""
+    """Create the file the copy is written into. Exclusively: nobody else's file is opened."""
     try:
         handle = _open_temp(temp, os.O_CREAT | os.O_EXCL)
         try:
@@ -717,8 +682,48 @@ def _open_temp(temp: Path, flags: int = 0) -> int:
     return os.open(temp, os.O_RDWR | os.O_NOFOLLOW | flags, 0o600)
 
 
+def _write_copy(
+    path: Path,
+    temp: Path,
+    before: _Look,
+    edits: Sequence[Edit],
+    cancel: Callable[[], bool],
+) -> None:
+    """Fill the empty file ``temp`` with the original and its new tags."""
+    container, shown = before.inside.container, display_path(path)
+    try:
+        if container in WRITTEN:
+            with _reading(path) as source, os.fdopen(_open_temp(temp), "wb") as target:
+                tagfile.rewrite(source, target, container, edits, _stopper(cancel))
+            return
+        tags = {edit.key: edit.text for edit in edits}
+        brand = before.inside.brand
+        ffmpeg.write_tagged_copy(path, temp, container, tags, brand, cancelled=cancel)
+    except OSError as exc:
+        kind = fsops.DiskFull if exc.errno in fsops.FULL_ERRORS else ActionError
+        raise kind(f"cannot write a copy of {shown}: {exc.strerror or exc}") from exc
+    except CannotHold as exc:
+        raise SafetyError(
+            f"the tags of {shown} cannot be changed: {exc}", code="not_written"
+        ) from exc
+    except Strange as exc:
+        message = f"the tags of {shown} cannot be changed safely: {exc}"
+        raise SafetyError(message, code="unsupported") from exc
+    except ReaderError as exc:
+        if exc.kind == "unavailable":
+            raise
+        if exc.kind == "disk_full":
+            raise fsops.DiskFull(str(exc)) from exc
+        message = f"a copy of {shown} with new tags cannot be written: {exc}"
+        raise SafetyError(message, code="unsupported") from exc
+
+
 def _finish_copy(path: Path, temp: Path) -> None:
-    """Give the copy the original's times, permissions and owner, and flush it to disk."""
+    """Give the copy the original's times, permissions and owner, and flush it to disk.
+
+    On Windows also its attributes, because a hidden file must not become visible, and its
+    creation time.
+    """
     try:
         handle = _open_temp(temp)
         try:
@@ -727,6 +732,7 @@ def _finish_copy(path: Path, temp: Path) -> None:
                 if (source.st_uid, source.st_gid) != (copy.st_uid, copy.st_gid):
                     os.fchown(handle, source.st_uid, source.st_gid)
             shutil.copystat(fs_path(path), fs_path(temp))
+            _copy_windows_facts(path, temp, handle)
             os.fsync(handle)
         finally:
             os.close(handle)
@@ -735,6 +741,34 @@ def _finish_copy(path: Path, temp: Path) -> None:
             f"cannot finish the copy of {display_path(path)}: {exc.strerror or exc}"
         ) from exc
     fsops.sync_folders(temp.parent)
+
+
+_KEPT_ATTRIBUTES = 0x2 | 0x4 | 0x2000
+"""Hidden, system, not to be searched by content."""
+_NORMAL = 0x80
+_TICKS_TO_1970 = 116_444_736_000_000_000
+"""Windows counts time in 100 ns from 1601."""
+
+
+def _copy_windows_facts(path: Path, temp: Path, handle: int) -> None:
+    if sys.platform != "win32":
+        return
+    import ctypes
+    import msvcrt
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    source = os.lstat(fs_path(path))
+    # Named st_birthtime from Python 3.12 on; st_ctime is the time of creation before.
+    created = getattr(source, "st_birthtime_ns", source.st_ctime_ns) // 100 + _TICKS_TO_1970
+    ticks = ctypes.c_ulonglong(created)
+    kernel.SetFileTime(
+        ctypes.c_void_p(msvcrt.get_osfhandle(handle)), ctypes.byref(ticks), None, None
+    )  # nice to have: a file system may not keep it
+    wanted = source.st_file_attributes & _KEPT_ATTRIBUTES
+    if os.lstat(fs_path(temp)).st_file_attributes & _KEPT_ATTRIBUTES == wanted:
+        return
+    if not kernel.SetFileAttributesW(ctypes.c_wchar_p(fs_path(temp)), wanted or _NORMAL):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _drop_temp(temp: Path, made: FileSignature | None = None) -> None:
@@ -986,34 +1020,14 @@ def read_metadata(path: Path) -> MediaMetadata | None:
 
 # --- is the copy faithful? ------------------------------------------------------------
 
-Fact = tuple[str, str]
-"""One thing stored in a file besides its sound: its name in the format, and its content."""
-
-
-@dataclass(frozen=True, slots=True)
-class _Inside:
-    """What a file holds besides sound, taken from its own bytes.
-
-    ``facts`` counts equal entries, so a repeated tag that is dropped once shows too.
-    """
-
-    container: str
-    facts: Counter[Fact]
-    id3_version: int | None = None
-    id3v1: bytes | None = None
-    vbr_header: bool = False
-    brand: str | None = None
-    text_tracks: int = 0
-
 
 @dataclass(frozen=True, slots=True)
 class _Look:
     """Everything the original and its copy are compared by."""
 
     probe: ffmpeg.Probe
-    inside: _Inside
+    inside: Inside
     hashes: tuple[tuple[str, str], ...]
-    chapters: tuple[ffmpeg.Chapter, ...]
 
     def tags(self) -> list[Mapping[str, str]]:
         """The tags as ffprobe names them; those that belong to the file first."""
@@ -1027,49 +1041,70 @@ def _look(
     path: Path, container: str, cancel: Callable[[], bool], *, copy_of: Path | None = None
 ) -> _Look:
     """Read a file in every way it is compared by. ``unavailable`` is the only ReaderError."""
+    shown = display_path(copy_of or path)
     try:
-        return _Look(
-            ffmpeg.probe(path, cancelled=cancel),
-            _look_inside(path, container),
-            ffmpeg.stream_hashes(path, cancelled=cancel),
-            ffmpeg.chapters(path, cancelled=cancel),
-        )
+        with _reading(path) as file:
+            inside = tagfile.look_inside(file, container, _stopper(cancel))
+        probe = ffmpeg.probe(path, cancelled=cancel)
+        return _Look(probe, inside, ffmpeg.stream_hashes(path, cancelled=cancel))
+    except OSError as exc:
+        raise ActionError(f"cannot read {display_path(path)}: {exc.strerror or exc}") from exc
+    except Strange as exc:
+        if copy_of is not None:
+            message = f"the copy of {shown} with new tags is damaged: {exc}"
+            raise SafetyError(message, code="not_faithful") from exc
+        message = f"the tags of {shown} cannot be changed safely: {exc}"
+        raise SafetyError(message, code="unsupported") from exc
     except ReaderError as exc:
         if exc.kind == "unavailable":
             raise
         if copy_of is not None:
-            message = f"the copy of {display_path(copy_of)} with new tags cannot be read: {exc}"
+            message = f"the copy of {shown} with new tags cannot be read: {exc}"
             raise SafetyError(message, code="not_faithful") from exc
-        raise SafetyError(f"{display_path(path)}: {exc}", code="unreadable") from exc
+        raise SafetyError(f"{shown}: {exc}", code="unreadable") from exc
 
 
-def _expect_suitable(path: Path, look: _Look) -> None:
-    """Refuse what is known beforehand not to survive being copied by ffmpeg."""
+def _reading(path: Path) -> BinaryIO:
+    return os.fdopen(fsops.open_for_reading(path), "rb")
+
+
+def _stopper(cancel: Callable[[], bool]) -> Callable[[], None]:
+    def check() -> None:
+        if cancel():
+            raise JobCancelled("cancelled")
+
+    return check
+
+
+def _expect_suitable(path: Path, look: _Look, fields: Iterable[str]) -> None:
+    """Refuse what is known beforehand not to come out right."""
     shown, inside, probe = display_path(path), look.inside, look.probe
+
+    def refuse(what: str) -> SafetyError:
+        return SafetyError(f"{shown} {what}", code="unsupported")
+
     try:
         metadata_from_probe(probe)
     except ReaderError as exc:
         raise SafetyError(f"{shown}: {exc}", code="unsupported") from exc
     if _PROBED[inside.container] not in probe.format_names:
-        raise SafetyError(f"{shown} is not the kind of file its name says", code="unsupported")
+        raise refuse("is not the kind of file its name says")
     if [kind for kind, _digest in look.hashes].count("a") != 1:
-        raise SafetyError(f"{shown} has more than one sound track", code="unsupported")
+        raise refuse("has more than one sound track")
     if inside.container == "ogg":
         if probe.audio is None or probe.audio.codec not in _OGG_CODECS:
-            raise SafetyError(f"{shown} is an unusual Ogg file", code="unsupported")
+            raise refuse("is an unusual Ogg file")
         if len(look.hashes) > 1:
-            raise SafetyError(
-                f"{shown} has a cover, which ffmpeg cannot write into an Ogg file",
-                code="unsupported",
+            raise refuse("has a cover, which ffmpeg cannot write into an Ogg file")
+    if inside.text_tracks > (1 if probe.chapters else 0):
+        raise refuse("has a text track besides its chapters")
+    for other, held in inside.others:
+        both = sorted(held.intersection(fields))
+        if both:
+            raise refuse(
+                f"also has {other} with its own {' and '.join(both)}, which some players "
+                "show; only changing both would help"
             )
-    if inside.text_tracks > (1 if look.chapters else 0):
-        raise SafetyError(f"{shown} has a text track besides its chapters", code="unsupported")
-    if inside.id3v1 is not None and _id3v1_says_more(inside.id3v1, probe):
-        raise SafetyError(
-            f"the old ID3v1 tag at the end of {shown} says something its other tag does not, "
-            "and it would be lost",
-            code="unsupported",
-        )
 
 
 # Written by the program that wrote the file about itself, or following from the format.
@@ -1077,23 +1112,18 @@ _STAMPS = frozenset(
     {"encoder", "major_brand", "minor_version", "compatible_brands", "handler_name", "vendor_id"}
 )
 _STAMP_FACTS = frozenset({"ENCODER", "\xa9too"})
-_GENRE_FACTS = frozenset({"TCON", "gnre", "\xa9gen"})
+_GENRE_FACTS = frozenset({"gnre", "\xa9gen"})
 _LENGTH_TOLERANCE = 0.05
-"""Seconds. An MP3 without a header is measured by its size, which gives a rough length."""
+"""Seconds."""
 
 
-def _expect_faithful(
-    path: Path,
-    before: _Look,
-    after: _Look,
-    keys: Mapping[str, str],
-    changes: Mapping[str, str | None],
-) -> None:
+def _expect_faithful(path: Path, before: _Look, after: _Look, edits: Sequence[Edit]) -> None:
     """Refuse the copy unless it differs from the original in the asked tags only."""
+    own = before.inside.container in WRITTEN
 
     def refuse(what: str, code: str) -> SafetyError:
         return SafetyError(
-            f"ffmpeg cannot change the tags of {display_path(path)} and keep the rest: {what}; "
+            f"the tags of {display_path(path)} cannot be changed and the rest kept: {what}; "
             "the file was left as it was",
             code=code,
         )
@@ -1101,23 +1131,29 @@ def _expect_faithful(
     def of(look: _Look, kind: str) -> list[str]:
         return [digest for found, digest in look.hashes if found == kind]
 
-    if of(before, "a") != of(after, "a") or _sound_facts(before) != _sound_facts(after):
+    if (
+        before.inside.outside != after.inside.outside
+        or of(before, "a") != of(after, "a")
+        or _sound_facts(before) != _sound_facts(after)
+    ):
         raise refuse("the sound would change", "sound_changed")
     if of(before, "v") != of(after, "v"):
         raise refuse("the cover would change", "cover_changed")
-    if not _same_length(before.probe.duration, after.probe.duration):
+    # Of a file without a header, ffprobe only estimates the length; there, every byte of the
+    # sound was compared.
+    if not own and not _same_length(before.probe.duration, after.probe.duration):
         raise refuse("the length would change", "length_changed")
-    if not _same_chapters(before.chapters, after.chapters):
+    if not _same_chapters(before.probe.chapters, after.probe.chapters):
         raise refuse("the chapters would change", "chapters_changed")
-    lost = _differences(before, after, keys)
+    lost = _differences(before, after, edits)
     if lost:
         raise refuse(f"it would lose or change {', '.join(lost[:5])}", "tags_lost")
     found = read_tags(after.probe)
-    for name, text in changes.items():
-        if _tag(after, keys[name]) != text or found.get(name) != text:
-            raise refuse(f"the new {name} does not read back as given", "not_written")
-    v1 = after.inside.id3v1
-    if v1 is not None and _id3v1_says_more(v1, after.probe):
+    for edit in edits:
+        written = _tag(after, _key_in_use(after, edit.name))
+        if written != edit.text or found.get(edit.name) != edit.text:
+            raise refuse(f"the new {edit.name} does not read back as given", "not_written")
+    if own and not tagfile.id3v1_agrees(before.inside.id3v1, after.inside.id3v1, edits):
         raise refuse("the old ID3v1 tag would not match", "not_written")
 
 
@@ -1133,540 +1169,107 @@ def _same_length(before: float | None, after: float | None) -> bool:
 
 
 def _same_chapters(before: tuple[ffmpeg.Chapter, ...], after: tuple[ffmpeg.Chapter, ...]) -> bool:
-    """Times may move by a millisecond or two: formats round them differently."""
+    """Times may move by a millisecond or two: MP4 rounds them."""
     return len(before) == len(after) and all(
         a.title == b.title and abs(a.start - b.start) <= 2 and abs(a.end - b.end) <= 2
         for a, b in zip(before, after, strict=True)
     )
 
 
-def _differences(before: _Look, after: _Look, keys: Mapping[str, str]) -> list[str]:
+def _differences(before: _Look, after: _Look, edits: Sequence[Edit]) -> list[str]:
     """Names of what is not the same in both files, the changed tags left out."""
     container = before.inside.container
-    changed = frozenset().union(*(_raw_names(container, key) for key in keys.values()))
+    changed = frozenset().union(*(tagfile.raw_names(container, edit.key) for edit in edits))
 
-    def rest(look: _Look) -> Counter[Fact]:
-        return Counter(
-            {
-                fact: count
-                for fact, count in look.inside.facts.items()
-                if fact[0].casefold() not in changed and fact[0] not in _STAMP_FACTS
-            }
-        )
+    def rest(look: _Look) -> list[Fact]:
+        return [fact for fact in look.inside.facts if fact[0].lower() not in changed]
 
-    old, new = rest(before), rest(after)
-    lost, added = old - new, new - old
-    if (lost or added) and not _same_genre(lost, added, before, after):
-        return sorted({name for name, _value in (*lost, *added)})
-    lower = {key.lower() for key in keys.values()} | _STAMPS
+    if container in WRITTEN:
+        different = _raw_differences(before.inside, rest(before), rest(after))
+        if container == "mp3" and after.inside.id3_version not in _versions(before, after):
+            different = ["the version of the tag"]
+        stamps: frozenset[str] = frozenset()
+    else:
+        different = _copied_differences(rest(before), rest(after), before, after)
+        stamps = _STAMPS
+    if different:
+        return different
+    lower = changed | {edit.key.lower() for edit in edits} | stamps
+    moved = _moved_text(before.inside)
     for ours, theirs in zip(before.tags(), after.tags(), strict=True):
-        names = (ours.keys() | theirs.keys()) - lower
-        different = sorted(name for name in names if ours.get(name) != theirs.get(name))
-        if different:
-            return different
+        for name in sorted((ours.keys() | theirs.keys()) - lower):
+            old, new = ours.get(name), theirs.get(name)
+            if old != new and (new is None or moved.get(name) != new.strip().lower()):
+                return [name]
     return []
 
 
+def _versions(before: _Look, after: _Look) -> tuple[int | None, ...]:
+    """The ID3 versions a copy may have: the old one; the most common one when there was no
+    tag; and no tag at all when nothing is left in it."""
+    if not after.inside.facts:
+        return (None,)
+    return (before.inside.id3_version or 3,)
+
+
+def _raw_differences(inside: Inside, old: list[Fact], new: list[Fact]) -> list[str]:
+    """What MediaSift writes itself keeps every byte, and the order. Only the text of a lone
+    ID3v1 tag is new: it goes into the ID3v2 tag that would hide it."""
+    if inside.id3v1_only:
+        new = [fact for fact in new if fact in old or fact[0] not in tagfile.ID3V1_FRAMES]
+    if old == new:
+        return []
+    counted = (Counter(old) - Counter(new)) + (Counter(new) - Counter(old))
+    return sorted({name for name, _content in counted}) or ["the order of the tags"]
+
+
+def _moved_text(inside: Inside) -> dict[str, str]:
+    if not inside.id3v1_only or inside.id3v1 is None:
+        return {}
+    return {name: text.lower() for name, text in tagfile.id3v1_texts(inside.id3v1).items()}
+
+
+def _copied_differences(old: list[Fact], new: list[Fact], before: _Look, after: _Look) -> list[str]:
+    """What ffmpeg copies comes in its own order, without stamps of the old program."""
+
+    def counted(facts: list[Fact]) -> Counter[Fact]:
+        return Counter(fact for fact in facts if fact[0] not in _STAMP_FACTS)
+
+    lost, added = counted(old) - counted(new), counted(new) - counted(old)
+    if (not lost and not added) or _same_genre(lost, added, before, after):
+        return []
+    return sorted({name for name, _value in (*lost, *added)})
+
+
 def _same_genre(lost: Counter[Fact], added: Counter[Fact], before: _Look, after: _Look) -> bool:
-    """A genre kept as a number ("(17)") is written by its name ("Rock"): the same genre."""
+    """A genre kept as a number in an MP4 file is written by its name: the same genre."""
     if len(lost) != 1 or len(added) != 1:
         return False
-    [(old_name, old)], [(new_name, new)] = lost, added
-    number = old_name == "gnre" or re.fullmatch(r"\(?\d{1,3}\)?", old) is not None
+    [(old_name, _old)], [(new_name, new)] = lost, added
     return (
-        number
-        and {old_name, new_name} <= _GENRE_FACTS
+        old_name == "gnre"
+        and new_name in _GENRE_FACTS
         and _tag(before, "genre") == _tag(after, "genre") == new
     )
 
 
 # --- which tag is meant ---------------------------------------------------------------
 
-_ID3_NAMES: Mapping[str, tuple[str, ...]] = {
-    "artist": ("tpe1",),
-    "album": ("talb",),
-    "title": ("tit2",),
-    "track": ("trck",),
-    "album_artist": ("tpe2",),
-    "disc": ("tpos",),
-    "genre": ("tcon",),
-    "date": ("tdrc", "tyer", "tdat", "time"),
-}
-_MP4_NAMES: Mapping[str, tuple[str, ...]] = {
-    "artist": ("\xa9art",),
-    "album": ("\xa9alb",),
-    "title": ("\xa9nam",),
-    "track": ("trkn",),
-    "album_artist": ("aart",),
-    "disc": ("disk",),
-    "genre": ("\xa9gen", "gnre"),
-    "date": ("\xa9day",),
-}
-_VORBIS_NAMES: Mapping[str, tuple[str, ...]] = {
-    "album_artist": ("albumartist",),
-    "track": ("tracknumber",),
-    "disc": ("discnumber",),
-}
-
 
 def _key_in_use(look: _Look, name: str) -> str:
-    """The name ffmpeg has for this field in this file, so that no second tag is added.
+    """The name ffprobe has for this field in this file, so that no second tag is added.
 
     ``readers.audio.TAG_KEYS`` lists the names in the order they are read.
     """
     known = [
         key for key in TAG_KEYS[name] if any(tags.get(key, "").strip() for tags in look.tags())
     ]
-    key = known[0] if known else TAG_KEYS[name][0]
-    # ID3 frames that ffmpeg has no word for keep their own name, which is in capitals.
-    return key.upper() if key in ("tyer", "tdrc", "tpos") else key
+    return known[0] if known else TAG_KEYS[name][0]
 
 
 def _tag(look: _Look, key: str) -> str | None:
     """The text of one tag, exactly as ffprobe gives it."""
-    return next((tags[key.lower()] for tags in look.tags() if key.lower() in tags), None)
-
-
-def _raw_names(container: str, key: str) -> frozenset[str]:
-    """The names, in small letters, the tag ``key`` has inside a file of this kind."""
-    key = key.lower()
-    if container == "mp3":
-        return frozenset({*_ID3_NAMES.get(key, (key,)), f"txxx:{key}"})
-    if container == "mp4":
-        return frozenset(_MP4_NAMES.get(key, ()))
-    return frozenset({key, *_VORBIS_NAMES.get(key, ())})
-
-
-# --- the old ID3v1 tag ----------------------------------------------------------------
-
-_V1_TEXTS = {"title": (3, 33), "artist": (33, 63), "album": (63, 93), "date": (93, 97)}
-_V1_ENCODINGS = ("utf-8", "latin-1", "cp1252", "cp1256")
-_V1_NO_GENRE = frozenset({12, 255})  # "Other", and none
-
-
-def _id3v1_says_more(tag: bytes, probe: ffmpeg.Probe) -> bool:
-    """True unless every field is empty or a cut or garbled ("????") form of the other tag's."""
-    tags = probe.container_tags
-    comment, track = tag[97:127], None
-    if comment[28] == 0 and comment[29] != 0:  # ID3v1.1
-        comment, track = comment[:28], comment[29]
-    texts = {name: tag[start:end] for name, (start, end) in _V1_TEXTS.items()}
-    texts["comment"] = comment
-    if any(not _shortens(old, tags.get(name)) for name, old in texts.items()):
-        return True
-    if track is not None:
-        number = re.match(r"\s*0*(\d+)", tags.get("track", ""))
-        if number is None or int(number[1]) != track:
-            return True
-    return tag[127] not in _V1_NO_GENRE and "genre" not in tags
-
-
-def _shortens(old: bytes, full: str | None) -> bool:
-    old = old.split(b"\0")[0].rstrip()
-    if not old:
-        return True
-    text = full or ""
-    return any(text.encode(name, "replace").startswith(old) for name in _V1_ENCODINGS)
-
-
-def _is_plain(probe: ffmpeg.Probe, changes: Mapping[str, str | None]) -> bool:
-    """True when an ID3v1 tag can hold the new text: it has no character set of its own."""
-    tags = {**probe.container_tags, **changes}
-    return all((tags.get(name) or "").isascii() for name in (*_V1_TEXTS, "comment"))
-
-
-# --- taking files apart ---------------------------------------------------------------
-#
-# Only what is needed to list what a file holds besides sound. Whatever these do not
-# understand completely is refused: a tag that cannot be listed cannot be proven kept.
-
-
-class _Strange(ValueError):
-    """The file is written in a way that is not understood here."""
-
-
-def _look_inside(path: Path, container: str) -> _Inside:
-    readers: Mapping[str, Callable[[BinaryIO], _Inside]] = {
-        "mp3": _inside_mp3,
-        "flac": _inside_flac,
-        "mp4": _inside_mp4,
-        "ogg": _inside_ogg,
-    }
-    try:
-        with open(fs_path(path), "rb") as file:
-            return readers[container](file)
-    except OSError as exc:
-        raise ActionError(f"cannot read {display_path(path)}: {exc.strerror or exc}") from exc
-    except (_Strange, struct.error, UnicodeDecodeError, IndexError) as exc:
-        why = str(exc) if isinstance(exc, _Strange) else "its tags are damaged"
-        raise SafetyError(
-            f"the tags of {display_path(path)} cannot be changed safely: {why}",
-            code="unsupported",
-        ) from exc
-
-
-def _exactly(file: BinaryIO, size: int) -> bytes:
-    data = file.read(size)
-    if len(data) != size:
-        raise _Strange("it ends in the middle of its tags")
-    return data
-
-
-def _digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _tail(file: BinaryIO, size: int) -> bytes:
-    end = file.seek(0, os.SEEK_END)
-    file.seek(max(0, end - size))
-    return file.read()
-
-
-# MP3: an ID3v2 tag, frames of sound (the first may be a header), perhaps an ID3v1 tag.
-
-
-def _inside_mp3(file: BinaryIO) -> _Inside:
-    version, facts = _id3v2(file)
-    sound = file.read(4096).lstrip(b"\0")
-    header = _vbr_header(sound)
-    if header is not None:
-        facts.update([("gapless playback", header)])
-    tail = _tail(file, 128 + 227)
-    id3v1 = tail[-128:] if len(tail) >= 128 and tail[-128:-125] == b"TAG" else None
-    rest = tail if id3v1 is None else tail[:-128]
-    if rest[-32:-24] == b"APETAGEX":
-        raise _Strange("it also has an APE tag, which ffmpeg does not keep")
-    if rest.endswith(b"LYRICS200") or rest[-227:-223] == b"TAG+" or rest[-10:-7] == b"3DI":
-        raise _Strange("it has another tag at its end, which ffmpeg does not keep")
-    return _Inside("mp3", facts, version, id3v1, header is not None)
-
-
-def _vbr_header(sound: bytes) -> str | None:
-    """The gapless numbers in a Xing or Info header, "" for none in it, None without one.
-
-    ffmpeg writes this header anew. Losing the silence an encoder added in front and behind
-    would put gaps between the songs of a live album. The encoder's notes about itself in the
-    same place (its name, its settings and its own measure of the volume) are not compared.
-    """
-    at = max(sound.find(b"Xing", 0, 200), sound.find(b"Info", 0, 200))
-    if at < 0:  # another kind of header has the length only; ffmpeg replaces it by this one
-        return "" if sound.find(b"VBRI", 0, 200) >= 0 else None
-    (flags,) = struct.unpack(">I", sound[at + 4 : at + 8])
-    at += 8 + 4 * (flags & 1) + 2 * (flags & 2) + 25 * (flags & 4) + (flags & 8) // 2
-    extra = sound[at : at + 24]
-    if len(extra) < 24 or not extra[:4].isalnum():
-        return ""
-    padding = int.from_bytes(extra[21:24], "big")
-    return f"{padding >> 12}+{padding & 0xFFF}" if padding else ""
-
-
-_ID3_TEXT = {0: "latin-1", 1: "utf-16", 2: "utf-16-be", 3: "utf-8"}
-_FRAME_ID = re.compile(rb"[A-Z][A-Z0-9]{3}")
-
-
-def _id3v2(file: BinaryIO) -> tuple[int | None, Counter[Fact]]:
-    """The version and frames of the tag; ``file`` is left at the sound after it."""
-    file.seek(0)
-    head = file.read(10)
-    if head[:3] != b"ID3":
-        file.seek(0)
-        return None, Counter()
-    version, flags = head[3], head[5]
-    if version not in (3, 4):
-        raise _Strange(f"it has an ID3v2.{version} tag, which ffmpeg cannot write")
-    if flags & 0x7F or (flags and version == 4):
-        raise _Strange("its ID3 tag uses features that ffmpeg does not keep")
-    body = _exactly(file, _syncsafe(head[6:10]))
-    if flags:  # ID3v2.3 as a whole "unsynchronised"
-        body = body.replace(b"\xff\x00", b"\xff")
-    if file.read(3) == b"ID3":
-        raise _Strange("it has two ID3v2 tags")
-    file.seek(-3, os.SEEK_CUR)
-    return version, Counter(_id3_frames(body, version))
-
-
-def _syncsafe(data: bytes) -> int:
-    if any(byte & 0x80 for byte in data):
-        raise _Strange("its ID3 tag has a wrong size")
-    return data[0] << 21 | data[1] << 14 | data[2] << 7 | data[3]
-
-
-def _id3_frames(body: bytes, version: int) -> Iterator[Fact]:
-    at = 0
-    while at < len(body) and body[at]:
-        head = body[at : at + 10]
-        if len(head) < 10 or not _FRAME_ID.fullmatch(head[:4]):
-            raise _Strange("its ID3 tag has something in it that is not a frame")
-        size = _syncsafe(head[4:8]) if version == 4 else int.from_bytes(head[4:8], "big")
-        payload = body[at + 10 : at + 10 + size]
-        if len(payload) != size or not size or head[9]:
-            raise _Strange("its ID3 tag has a damaged, compressed or encrypted frame")
-        yield _id3_fact(head[:4].decode("ascii"), payload, version)
-        at += 10 + size
-    if any(body[at:]):
-        raise _Strange("its ID3 tag has something behind its frames")
-
-
-def _id3_fact(name: str, payload: bytes, version: int) -> Fact:
-    if name == "TXXX":
-        described, text = _id3_split(payload[0], payload[1:])
-        return f"TXXX:{described}", _id3_text(payload[0], text)
-    if name[0] == "T":
-        return name, _id3_text(payload[0], payload[1:])
-    if name in ("COMM", "USLT"):
-        described, text = _id3_split(payload[0], payload[4:])
-        language = payload[1:4].decode("latin-1")
-        return f"{name}:{language}:{described}", _id3_text(payload[0], text)
-    if name == "APIC":
-        _mime, _nul, rest = payload[1:].partition(b"\0")
-        described, picture = _id3_split(payload[0], rest[1:])
-        return f"APIC:{rest[0]}:{described}", _digest(picture)
-    if name == "CHAP":
-        _element, _nul, rest = payload.partition(b"\0")
-        start, end = struct.unpack(">II", rest[:8])
-        return name, f"{start}-{end} {sorted(_id3_frames(rest[16:], version))}"
-    if name == "CTOC":
-        _element, _nul, rest = payload.partition(b"\0")
-        inner = rest[2:].split(b"\0", rest[1])
-        return name, f"{rest[1]} {sorted(_id3_frames(inner[-1], version))}"
-    return name, _digest(payload)
-
-
-def _id3_text(encoding: int, data: bytes) -> str:
-    """The text; several values of one frame stay apart, by a NUL."""
-    if encoding not in _ID3_TEXT:
-        raise _Strange("its ID3 tag has text in an unknown character set")
-    return data.decode(_ID3_TEXT[encoding]).replace("\ufeff", "").rstrip("\0")
-
-
-def _id3_split(encoding: int, data: bytes) -> tuple[str, bytes]:
-    """A description that ends with a NUL, and what follows it."""
-    width = 2 if encoding in (1, 2) else 1
-    for at in range(0, len(data) - width + 1, width):
-        if not any(data[at : at + width]):
-            return _id3_text(encoding, data[:at]), data[at + width :]
-    raise _Strange("its ID3 tag has a frame without an end")
-
-
-# FLAC: blocks. Ogg: packets. Both hold Vorbis comments.
-
-_FLAC_INFO, _FLAC_PADDING, _FLAC_SEEK, _FLAC_COMMENTS, _FLAC_PICTURE = 0, 1, 3, 4, 6
-
-
-def _inside_flac(file: BinaryIO) -> _Inside:
-    if file.read(4) != b"fLaC":
-        raise _Strange("it does not start like a FLAC file")
-    facts: Counter[Fact] = Counter()
-    last = False
-    while not last:
-        head = _exactly(file, 4)
-        last, kind = bool(head[0] & 0x80), head[0] & 0x7F
-        block = _exactly(file, int.from_bytes(head[1:4], "big"))
-        if kind == _FLAC_COMMENTS:
-            facts.update(_vorbis_comments(block)[0])
-        elif kind == _FLAC_PICTURE:
-            facts.update([_flac_picture(block)])
-        elif kind == _FLAC_INFO:
-            facts.update([("sound facts", block.hex())])
-        elif kind not in (_FLAC_PADDING, _FLAC_SEEK):
-            facts.update([(f"FLAC block {kind}", _digest(block))])
-    if _tail(file, 128)[:3] == b"TAG":
-        raise _Strange("it also has an ID3 tag, which ffmpeg does not keep")
-    return _Inside("flac", facts)
-
-
-def _flac_picture(block: bytes) -> Fact:
-    kind, size = struct.unpack(">II", block[:8])
-    at = 8 + size
-    (size,) = struct.unpack(">I", block[at : at + 4])
-    described = block[at + 4 : at + 4 + size].decode("utf-8")
-    at += 4 + size + 16
-    (size,) = struct.unpack(">I", block[at : at + 4])
-    return f"PICTURE:{kind}:{described}", _digest(block[at + 4 : at + 4 + size])
-
-
-def _vorbis_comments(data: bytes) -> tuple[list[Fact], bytes]:
-    """The comments, their names in capitals, and the bytes behind them."""
-    (size,) = struct.unpack("<I", data[:4])
-    at = 4 + size
-    (count,) = struct.unpack("<I", data[at : at + 4])
-    at += 4
-    facts = []
-    for _ in range(count):
-        (size,) = struct.unpack("<I", data[at : at + 4])
-        text = data[at + 4 : at + 4 + size]
-        if len(text) != size:
-            raise _Strange("its comments are cut off")
-        name, _equals, value = text.decode("utf-8").partition("=")
-        facts.append((name.upper(), value))
-        at += 4 + size
-    return facts, data[at:]
-
-
-def _inside_ogg(file: BinaryIO) -> _Inside:
-    """The headers of the only stream, and where its sound ends."""
-    packets: list[bytes] = []
-    partial, length = b"", -1
-    streams = 0
-    while head := file.read(27):
-        if len(head) < 27 or head[:4] != b"OggS":
-            raise _Strange("it has something in it that is not Ogg")
-        streams += bool(head[5] & 2)
-        if streams != 1:
-            raise _Strange("it holds more than one Ogg stream")
-        (granule,) = struct.unpack("<q", head[6:14])
-        length = granule if granule >= 0 else length
-        sizes = _exactly(file, head[26])
-        if len(packets) >= 3:
-            file.seek(sum(sizes), os.SEEK_CUR)
-            continue
-        for size in sizes:
-            partial += _exactly(file, size)
-            if size < 255:
-                packets.append(partial)
-                partial = b""
-    if len(packets) < 2:
-        raise _Strange("its headers are missing")
-    vorbis = packets[1].startswith(b"\x03vorbis")
-    if not vorbis and not packets[1].startswith(b"OpusTags"):
-        raise _Strange("it is neither Vorbis nor Opus")
-    comments, rest = _vorbis_comments(packets[1][7 if vorbis else 8 :])
-    if any(rest.strip(b"\0")) and not vorbis:
-        raise _Strange("it has data behind its comments, which ffmpeg does not keep")
-    facts = Counter(comments)
-    facts.update([("sound facts", _digest(packets[0])), ("length", str(length))])
-    if vorbis:
-        facts.update([("codec setup", _digest(packets[2]))])
-    return _Inside("ogg", facts)
-
-
-# MP4: atoms in atoms. What iTunes stores is in moov/udta/meta/ilst.
-
-_MP4_LIMIT = 64 * 1024 * 1024
-"""Largest "moov" read into memory. An audio book of a day has a few megabytes."""
-_MP4_FILLING = frozenset({"free", "skip", "wide"})
-
-
-def _inside_mp4(file: BinaryIO) -> _Inside:
-    facts: Counter[Fact] = Counter()
-    brand, moov = None, None
-    end = file.seek(0, os.SEEK_END)
-    at = 0
-    while at < end:
-        file.seek(at)
-        name, header, size = _atom_head(file.read(16), end - at)
-        if name == "ftyp":
-            brand = _exactly_at(file, at + header, 4).decode("latin-1")
-            facts.update([("ftyp", brand)])
-        elif name == "moov":
-            if moov is not None or size > _MP4_LIMIT:
-                raise _Strange("it is an unusual MP4 file")
-            moov = _exactly_at(file, at + header, size - header)
-        elif name not in _MP4_FILLING and name != "mdat":
-            facts.update([(name, _digest(_exactly_at(file, at, min(size, _MP4_LIMIT))))])
-        at += size
-    if moov is None:
-        raise _Strange("it has no description of its sound")
-    texts = 0
-    for name, body in _atoms(moov):
-        if name == "trak":
-            texts += _mp4_track(body, facts)
-        elif name == "udta":
-            facts.update(_mp4_user_data(body))
-        elif name not in _MP4_FILLING and name not in ("mvhd", "iods"):
-            facts.update([(name, _digest(body))])
-    usable = brand is not None and re.fullmatch(r"[A-Za-z0-9 ]{4}", brand) is not None
-    return _Inside("mp4", facts, brand=brand if usable else None, text_tracks=texts)
-
-
-def _exactly_at(file: BinaryIO, at: int, size: int) -> bytes:
-    file.seek(at)
-    return _exactly(file, size)
-
-
-def _atom_head(head: bytes, room: int) -> tuple[str, int, int]:
-    """Name, header size and full size of an atom; ``room`` is what is left for it."""
-    size, name = struct.unpack(">I4s", head[:8])
-    header = 8
-    if size == 1:
-        (size,) = struct.unpack(">Q", head[8:16])
-        header = 16
-    elif size == 0:
-        size = room
-    if not header <= size <= room:
-        raise _Strange("it has a damaged MP4 atom")
-    return name.decode("latin-1"), header, size
-
-
-def _atoms(data: bytes) -> Iterator[tuple[str, bytes]]:
-    at = 0
-    while len(data) - at >= 8:
-        name, header, size = _atom_head(data[at : at + 16], len(data) - at)
-        yield name, data[at + header : at + size]
-        at += size
-    if any(data[at:]):
-        raise _Strange("it has a damaged MP4 atom")
-
-
-def _mp4_track(body: bytes, facts: Counter[Fact]) -> int:
-    """Note one track. Returns 1 for a text track, which chapters are allowed to be.
-
-    ``media_time`` is the silence an encoder put in front of the sound.
-    """
-    parts = dict(_atoms(body))
-    kind = dict(_atoms(parts.get("mdia", b""))).get("hdlr", b"")[8:12].decode("latin-1")
-    if kind in ("text", "sbtl"):
-        return 1
-    edits = dict(_atoms(parts.get("edts", b""))).get("elst", b"")
-    starts = [str(start) for start in _media_times(edits) if start]
-    facts.update([("track", f"{kind} {' '.join(starts)}")])
-    if "udta" in parts:
-        facts.update([("track data", _digest(parts["udta"]))])
-    return 0
-
-
-def _media_times(edits: bytes) -> Iterator[int]:
-    if not edits:
-        return
-    count = int.from_bytes(edits[4:8], "big")
-    form = ">Qq4x" if edits[0] == 1 else ">Ii4x"
-    size = struct.calcsize(form)
-    for number in range(count):
-        at = 8 + number * size
-        yield struct.unpack(form, edits[at : at + size])[1]
-
-
-def _mp4_user_data(body: bytes) -> Iterator[Fact]:
-    # QuickTime allows four zero bytes at the end of this list.
-    for name, content in _atoms(body):
-        if name == "meta":
-            yield from _mp4_meta(content[4:])
-        elif name not in _MP4_FILLING and name != "chpl":  # chapters are compared by ffprobe
-            yield name, _digest(content)
-
-
-def _mp4_meta(body: bytes) -> Iterator[Fact]:
-    for name, content in _atoms(body):
-        if name == "ilst":
-            for item, values in _atoms(content):
-                yield from _mp4_item(item, values)
-        elif name not in _MP4_FILLING and name != "hdlr":
-            yield f"meta/{name}", _digest(content)
-
-
-def _mp4_item(name: str, body: bytes) -> Iterator[Fact]:
-    parts = list(_atoms(body))
-    if name == "----":
-        name = ":".join(
-            ["----", *(content[4:].decode("utf-8") for kind, content in parts if kind != "data")]
-        )
-    for kind, content in parts:
-        if kind != "data":
-            continue
-        value = content[8:]
-        if name in ("trkn", "disk"):
-            value = value.rstrip(b"\0")
-        yield name, value.decode("utf-8") if name.startswith("\xa9") else _digest(value)
+    return next((tags[key] for tags in look.tags() if key in tags), None)
 
 
 __all__: Sequence[str] = [

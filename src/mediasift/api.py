@@ -817,8 +817,9 @@ class TagFixPlanInfo:
 
     ``refused`` files are known already not to be changeable; a folder in it (without a file
     id) is read-only, so nothing in it was looked at. Others are refused only when
-    they are tried, because then the copy is made and checked: ``tags_lost`` when ffmpeg
-    would drop something of the file, for example. ``unavailable_reason`` says why nothing
+    they are tried, because then the copy is made and checked: ``unsupported`` for a tag
+    written in an unusual way, ``tags_lost`` when something of an M4A or Ogg file
+    would be lost. ``unavailable_reason`` says why nothing
     can be fixed now when ffmpeg is missing.
     """
 
