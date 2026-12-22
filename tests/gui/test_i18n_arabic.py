@@ -21,7 +21,7 @@ from mediasift.gui.review import result_state_title
 from mediasift.hashing import audio_fp
 from mediasift.hashing import images as image_hashing
 from mediasift.hashing import video as video_hashing
-from mediasift.keeper import image_rules
+from mediasift.keeper import image_rules, video_rules
 from mediasift.match import (
     audio,
     bursts,
@@ -159,6 +159,7 @@ STAGES = [
     similar.STAGE_GROUPS,
     image_hashing.STAGE_IMAGES,
     image_rules.STAGE_QUALITY,
+    video_rules.STAGE_DETAIL,
     bursts.STAGE_BURSTS,
     decisions.STAGE,
     executor.STAGE,

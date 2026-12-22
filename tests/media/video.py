@@ -11,6 +11,7 @@ output path. Mark tests with :data:`requires_ffmpeg` so they skip cleanly withou
 from __future__ import annotations
 
 import math
+import subprocess
 from contextlib import suppress
 from pathlib import Path
 
@@ -19,14 +20,18 @@ from PIL import Image
 
 from tests.media.audio import melody, write_wav
 from tests.media.corrupt import truncated
-from tests.media.ffmpeg_util import requires_ffmpeg, run_ffmpeg, run_ffmpeg_with_tags
+from tests.media.ffmpeg_util import FFMPEG, requires_ffmpeg, run_ffmpeg, run_ffmpeg_with_tags
 from tests.media.images import scene
 
 __all__ = [
     "CUT_OFFSET",
     "SOURCES",
     "audio_only",
+    "camera_video",
     "clip_of_longer",
+    "converted",
+    "cut_at_keyframe",
+    "encoder_problem",
     "frame_rate",
     "irregular_frame_rate",
     "make_video",
@@ -429,3 +434,84 @@ def tagged(src: Path, out: Path, tags: dict[str, str]) -> Path:
     return run_ffmpeg_with_tags(
         ["-i", str(src), "-c", "copy", "-movflags", "use_metadata_tags"], out, tags
     )
+
+
+# --------------------------------------------------------------------------- one source, many files
+
+
+def encoder_problem(encoder: str, pixel_format: str = "yuv420p") -> str | None:
+    """Why this ffmpeg cannot write such a video, for a skip reason; None when it can."""
+    if FFMPEG is None:
+        return "ffmpeg is not installed"
+    command = [FFMPEG, "-hide_banner", "-h", f"encoder={encoder}"]
+    text = subprocess.run(command, capture_output=True, text=True, check=False).stdout
+    if "Encoder " not in text:
+        return f"this ffmpeg has no {encoder}"
+    return None if pixel_format in text.split() else f"{encoder} here cannot write {pixel_format}"
+
+
+def camera_video(
+    out: Path,
+    source: str,
+    *,
+    size: tuple[int, int] = (480, 270),
+    fps: int = 30,
+    duration: float = 2.0,
+    grain: int = 8,
+) -> Path:
+    """A nearly lossless master of a lavfi ``source`` with a tone, to make files from.
+
+    ``grain`` adds the noise of a camera's sensor, which is what makes real footage need bits;
+    0 gives a clean picture, like a recorded screen.
+    """
+    video = f"{source}{':' if '=' in source else '='}size={size[0]}x{size[1]}:rate={fps}"
+    args = ["-f", "lavfi", "-i", video, "-f", "lavfi", "-i", "sine=frequency=440"]
+    args += ["-t", str(duration)]
+    if grain:
+        args += ["-vf", f"noise=alls={grain}:allf=t:all_seed=7"]
+    args += ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "8", "-pix_fmt", "yuv420p"]
+    return run_ffmpeg([*args, "-c:a", "pcm_s16le"], out)
+
+
+def converted(
+    src: Path,
+    out: Path,
+    *,
+    rate: int | None = None,
+    encoder: str = "libx264",
+    size: tuple[int, int] | None = None,
+    bars: tuple[int, int] | None = None,
+    fps: int | None = None,
+    pixel_format: str = "yuv420p",
+    hdr: bool = False,
+    sound: str | None = "aac",
+) -> Path:
+    """``src`` encoded again without its tags, at ``rate`` bits a second (else good quality).
+
+    ``size`` scales the picture, ``bars`` puts it in the middle of a black frame of that size,
+    ``hdr`` marks the colours as HLG, and ``sound`` None leaves the sound out. There is a keyframe
+    every second.
+    """
+    filters = [f"scale={size[0]}:{size[1]}:flags=bicubic"] if size else []
+    filters += [f"fps={fps}"] if fps else []
+    filters += [f"pad={bars[0]}:{bars[1]}:-1:-1:black"] if bars else []
+    if hdr:
+        filters += ["setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc"]
+    args = ["-i", str(src), *(["-vf", ",".join(filters)] if filters else [])]
+    args += ["-c:v", encoder, "-pix_fmt", pixel_format, "-force_key_frames", "expr:gte(t,n_forced)"]
+    if encoder == "libx264":
+        args += ["-preset", "veryfast"]
+    if encoder == "libx265":
+        # Its thread pool can take many seconds to start on a busy computer; one thread is quick.
+        args += ["-preset", "ultrafast", "-tag:v", "hvc1", "-x265-params"]
+        args += ["log-level=error:pools=none:frame-threads=1:wpp=0"]
+    if encoder == "libvpx-vp9":
+        args += ["-deadline", "realtime", "-cpu-used", "8"]
+    args += ["-b:v", str(rate)] if rate else ["-q:v", "3"] if "x26" not in encoder else []
+    args += ["-c:a", sound] if sound else ["-an"]
+    return run_ffmpeg(args, out)
+
+
+def cut_at_keyframe(src: Path, out: Path, start: float = 1.0) -> Path:
+    """The rest of ``src`` from the keyframe at ``start``, without encoding again."""
+    return run_ffmpeg(["-ss", str(start), "-i", str(src), "-c", "copy"], out)

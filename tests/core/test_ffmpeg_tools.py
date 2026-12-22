@@ -399,6 +399,52 @@ def test_rotation_is_clockwise_and_normalised(more: dict[str, Any], rotation: in
     assert (video.display_width, video.display_height) == ((1080, 1920) if turned else (1920, 1080))
 
 
+@pytest.mark.parametrize(
+    ("more", "depth"),
+    [
+        ({"pix_fmt": "yuv420p"}, 8),
+        ({"pix_fmt": "yuvj422p"}, 8),
+        ({"pix_fmt": "nv12"}, 8),
+        ({"pix_fmt": "yuv420p10le"}, 10),
+        ({"pix_fmt": "yuv422p12be"}, 12),
+        ({"pix_fmt": "p010le"}, 10),
+        ({"pix_fmt": "yuv420p", "bits_per_raw_sample": "8"}, 8),
+        ({"bits_per_raw_sample": "10"}, 10),
+        ({"pix_fmt": "yuv420p10le", "bits_per_raw_sample": "N/A"}, 10),
+        ({"pix_fmt": "yuv420p10le", "bits_per_raw_sample": "0"}, 10),
+        ({"pix_fmt": "bayer_rggb16le"}, None),
+        ({"pix_fmt": 5}, None),
+        ({}, None),
+    ],
+)
+def test_bit_depth(more: dict[str, Any], depth: int | None) -> None:
+    video = probe_of(video_stream(**more)).video
+    assert video is not None and video.bit_depth == depth
+
+
+@pytest.mark.parametrize(
+    ("transfer", "hdr"),
+    [
+        ("smpte2084", True),
+        ("arib-std-b67", True),
+        ("bt709", False),
+        ("unknown", None),
+        (None, None),
+        (7, None),
+    ],
+)
+def test_hdr_comes_from_the_transfer_curve(transfer: object, hdr: bool | None) -> None:
+    video = probe_of(video_stream(color_transfer=transfer)).video
+    assert video is not None and video.hdr is hdr
+
+
+def test_the_program_that_wrote_the_file() -> None:
+    assert probe_of(video_stream()).encoder is None
+    assert probe_of(video_stream(tags={"encoder": "Lavc61 libx264"})).encoder == "Lavc61 libx264"
+    made = probe_of(video_stream(tags={"encoder": "x"}), tags={"ENCODER": "HandBrake 1.7.2"})
+    assert made.encoder == "HandBrake 1.7.2"
+
+
 def test_the_display_matrix_wins_over_the_old_tag() -> None:
     side = [{"side_data_type": "Display Matrix", "rotation": -90}]
     video = probe_of(video_stream(side_data_list=side, tags={"rotate": "180"})).video

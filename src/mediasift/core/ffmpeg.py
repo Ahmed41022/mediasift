@@ -484,7 +484,8 @@ class VideoStream:
 
     ``width`` and ``height`` are as stored; ``rotation`` is clockwise degrees a player turns
     the picture (0, 90, 180, 270), and ``display_width`` and ``display_height`` are the size
-    after that turn.
+    after that turn. ``bit_depth`` is the bits of each colour value (8, 10...), and ``hdr`` is
+    True for a picture graded for HDR screens (PQ or HLG), None when the file does not say.
     """
 
     index: int
@@ -500,6 +501,8 @@ class VideoStream:
     variable_frame_rate: bool
     duration: float | None
     bit_rate: int | None
+    bit_depth: int | None = None
+    hdr: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -572,6 +575,11 @@ class Probe:
         """Latitude and longitude from the ISO 6709 location tag, or None."""
         text = _first_tag(self.tags, "com.apple.quicktime.location.iso6709", "location")
         return parse_iso6709(text)
+
+    @property
+    def encoder(self) -> str | None:
+        """The program that wrote the file, such as ``Lavf61.7.100`` or ``HandBrake 1.7.2``."""
+        return _first_tag(self.tags, "encoder", "encoding_tool")
 
 
 def probe(
@@ -672,7 +680,36 @@ def _video(stream: Mapping[str, Any], duration: float | None) -> VideoStream:
         variable_frame_rate=_variable(avg, real, own_duration or duration),
         duration=own_duration,
         bit_rate=_positive_int(stream.get("bit_rate")),
+        bit_depth=_bit_depth(stream),
+        hdr=_hdr(stream),
     )
+
+
+def _bit_depth(stream: Mapping[str, Any]) -> int | None:
+    """Bits of each colour value, from ``bits_per_raw_sample`` or the name of the pixel format.
+
+    ``yuv420p10le`` and ``p010le`` hold 10 bits, and a planar format without a number 8. Any
+    other name says too little to count on.
+    """
+    stated = _positive_int(stream.get("bits_per_raw_sample"))
+    if stated is not None and 8 <= stated <= 16:
+        return stated
+    found = _PIXEL_FORMAT.fullmatch(_text(stream.get("pix_fmt")) or "")
+    if found is None:
+        return None
+    return int(next((bits for bits in found.groups() if bits), "8"))
+
+
+_PIXEL_FORMAT = re.compile(
+    r"(?:yuv[aj]?4\d\dp|gbrp|nv(?:12|16|21|24))(\d{1,2})?(?:le|be)?|p[024](1[0246])(?:le|be)"
+)
+_HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
+
+
+def _hdr(stream: Mapping[str, Any]) -> bool | None:
+    """Whether the transfer curve is one of the two HDR ones; None when it is not stated."""
+    transfer = _text(stream.get("color_transfer"))
+    return None if transfer in (None, "unknown") else transfer in _HDR_TRANSFERS
 
 
 def _audio(stream: Mapping[str, Any]) -> AudioStream:

@@ -29,7 +29,7 @@ from tests.match.video_kit import (
     LONG_SECONDS,
     small_library,
 )
-from tests.media.video import requires_ffmpeg
+from tests.media.video import camera_video, converted, requires_ffmpeg
 
 pytestmark = [pytest.mark.ffmpeg, requires_ffmpeg]
 
@@ -194,6 +194,23 @@ def test_the_best_copy_is_kept_and_the_sound_only_copy_left_to_the_user(found: L
     assert members[ORIGINAL].reason.startswith("kept: higher bit rate")
     assert members[HALF].reason == "duplicate of original.mp4"
     assert members[MIRRORED].reason == SOUND_ONLY_REASON
+
+
+def test_an_enlarged_copy_is_seen_through_by_its_frames(tmp_path: Path) -> None:
+    """The metadata cannot tell here: only a look at the frames shows that nothing was gained."""
+    media = tmp_path / "media"
+    for folder in ("Downloads", "Videos"):
+        (media / folder).mkdir(parents=True)
+    master = camera_video(tmp_path / "master.mkv", "mandelbrot", duration=6.0, grain=2)
+    first = converted(master, media / "Downloads" / "film (1).mp4", rate=500_000)
+    converted(first, media / "Videos" / "film.mp4", rate=400_000, size=(960, 540))
+    lib = search(media, tmp_path / "library").lib
+    with lib:
+        members = by_name(lib, only_group(lib, SIMILAR_VIDEO))
+    small, large = members["Downloads/film (1).mp4"], members["Videos/film.mp4"]
+    assert small.decision == "keep"
+    assert small.reason.startswith("kept: real detail at 480×270: the larger copy shows no more")
+    assert (large.decision, large.reason) == ("remove", "duplicate of film (1).mp4")
 
 
 def test_a_clip_is_never_removed_automatically(found: Library) -> None:

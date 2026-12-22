@@ -2,8 +2,9 @@
 
 Metadata comes from one ffprobe run: the size as shown (after the display rotation), the
 length, codec, bit rate, the container's creation time, camera and place, and what later
-video features need (frame rate, whether the rate varies, the audio stream, a Live Photo's
-pairing key). Pictures are one poster frame, for thumbnails and the compare view.
+video features and the keeper rules need (frame rate, whether the rate varies, the audio stream,
+the picture's own bit rate, colour depth and HDR, the program that wrote the file, a Live
+Photo's pairing key). Pictures are one poster frame, for thumbnails and the compare view.
 
 Without ffmpeg the reader is *unavailable*, never an error: video files are then skipped
 with an explanation, as HEIC is without its optional library.
@@ -40,7 +41,7 @@ class VideoReader:
     """Reads every video extension through ffprobe and ffmpeg."""
 
     name = "video"
-    version = 1
+    version = 2  # 2: video_bitrate, bit_depth, hdr and encoder in extra
     extensions = VIDEO_EXTENSIONS
 
     def __init__(
@@ -99,6 +100,10 @@ def metadata_from_probe(info: ffmpeg.Probe) -> MediaMetadata:
         "has_audio": info.audio is not None,
         "audio_codec": info.audio.codec if info.audio is not None else None,
         "container": info.format_names[0] if info.format_names else None,
+        "video_bitrate": video.bit_rate,
+        "bit_depth": video.bit_depth,
+        "hdr": video.hdr,
+        "encoder": info.encoder,
     }
     if info.content_identifier is not None:
         extra["content_identifier"] = info.content_identifier

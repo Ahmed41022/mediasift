@@ -117,6 +117,7 @@ CATALOG: dict[str, str] = {
     "Loading picture features": "تحميل خصائص الصور",
     "Comparing pictures": "مقارنة الصور",
     "Measuring picture quality": "قياس جودة الصور",
+    "Looking for enlarged videos": "البحث عن الفيديوهات المكبَّرة",
     "Choosing the files to keep": "اختيار الملفات التي يُبقى عليها",
     "Moving the files": "نقل الملفات",
     "Bringing the files back": "إرجاع الملفات",

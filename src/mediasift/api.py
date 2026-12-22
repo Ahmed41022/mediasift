@@ -61,7 +61,12 @@ from mediasift.db.oplog import OpLogRepo, OpSession, OpState, SessionKind
 from mediasift.db.roots import RootsRepo
 from mediasift.db.scans import ScanRecord, ScansRepo, ScanState
 from mediasift.jobs import CancelToken, JobContext, Progress, cancel_on_sigint
-from mediasift.keeper import bitrate_text, codec_text, default_engine
+from mediasift.keeper import (
+    bitrate_text,
+    codec_text,
+    default_engine,
+    ensure_detail_features,
+)
 from mediasift.keeper.image_rules import ensure_quality_features
 from mediasift.match.audio import SimilarAudioMatcher
 from mediasift.match.bursts import BurstMatcher
@@ -1524,6 +1529,14 @@ class Library:
         found = {file_id: _whole(meta.extra.get("channels")) for file_id, meta in stored.items()}
         return {file_id: count for file_id, count in found.items() if count is not None}
 
+    def _look_at_enlarged_videos(self, job: JobContext) -> None:
+        """Decode a few frames of the videos that may only be enlarged copies of another."""
+        groups = (
+            [member.file_id for member in group.members]
+            for group in MatchesRepo(self._db).iter_groups(MatchKind.SIMILAR_VIDEO)
+        )
+        ensure_detail_features(self._db, job, groups, workers=self.settings.jobs.workers)
+
     def _read_members(self, kind: MatchKind, job: JobContext) -> list[MatchMember]:
         """The members of the stored groups of ``kind``, with their metadata read.
 
@@ -1555,6 +1568,8 @@ class Library:
         job = job or JobContext()
         if kind in (SIMILAR_VIDEO, VIDEO_CLIP, *AUDIO_KINDS):
             self._read_members(match_kind, job)
+            if match_kind is MatchKind.SIMILAR_VIDEO:
+                self._look_at_enlarged_videos(job)
         elif match_kind is not MatchKind.EXACT:
             ids = {
                 member.file_id

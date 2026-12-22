@@ -88,8 +88,11 @@ lists the videos and sound files that could not be read; everything else works, 
 are still found by `dupes`. ffmpeg only ever opens your own local files.
 
 - A **copy** shows the same video from start to end. The best one is suggested as the keeper:
-  the higher resolution, then the higher bit rate, then the longer (a copy a few frames
-  shorter was trimmed).
+  one with its sound before a silent one, then the larger picture, the smoother motion, HDR
+  colour, the better bit rate (made comparable between codecs), and the camera's own facts.
+  An enlarged copy gains nothing by its size: where the numbers leave a doubt, three frames
+  are looked at. A copy that is longer than the kept one, or has sound or a larger picture
+  that the kept one lacks, is left for you to decide.
 - A copy marked **sound only** has the same sound over its whole length but another picture:
   a mirrored or filtered re-upload, or a different video under the same song. It is never
   marked for removal by itself: look at it and decide.

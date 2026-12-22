@@ -22,10 +22,14 @@ from mediasift.db.metadata import MetadataRepo, MetadataValue
 from mediasift.db.roots import RootsRepo
 from mediasift.db.scans import ScansRepo
 from mediasift.hashing.store import issue_for
+from mediasift.jobs.context import JobContext
+from mediasift.organize.metadata import ensure_metadata
 from mediasift.readers.registry import reader_for
 from mediasift.readers.video import VideoReader, poster_time
 from tests.media.video import (
     audio_only,
+    converted,
+    encoder_problem,
     irregular_frame_rate,
     make_video,
     no_audio,
@@ -119,14 +123,62 @@ def test_metadata_of_a_plain_video(media: Media, reader: VideoReader) -> None:
         None,
         None,
     )
-    assert dict(meta.extra) == {
+    extra = dict(meta.extra)
+    encoder = extra.pop("encoder")  # which tags ffmpeg writes differs between versions
+    assert encoder is None or "Lav" in encoder
+    video_rate = extra.pop("video_bitrate")
+    assert 10_000 < video_rate < meta.bitrate
+    assert extra == {
         "rotation": 0,
         "fps": 15.0,
         "vfr": False,
         "has_audio": True,
         "audio_codec": "aac",
         "container": "mov",
+        "bit_depth": 8,
+        "hdr": None,
     }
+
+
+@needs_ffmpeg
+def test_colour_depth_and_hdr(media: Media, reader: VideoReader, tmp_path: Path) -> None:
+    if problem := encoder_problem("libx265", "yuv420p10le"):
+        pytest.skip(problem)
+    deep = converted(
+        media.src,
+        tmp_path / "hdr.mp4",
+        encoder="libx265",
+        pixel_format="yuv420p10le",
+        hdr=True,
+    )
+    extra = reader.read_metadata(deep).extra
+    assert (extra["bit_depth"], extra["hdr"]) == (10, True)
+
+
+@needs_ffmpeg
+def test_metadata_read_by_an_earlier_version_is_read_again(media: Media, tmp_path: Path) -> None:
+    """A library from before the reader stored the picture's own rate gets it on its next use."""
+    folder = tmp_path / "videos"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(media.src.read_bytes())
+    with Database.open(tmp_path / "library") as db:
+        root = RootsRepo(db).add(folder)
+        stat = (folder / "a.mp4").stat()
+        sig = FileSignature(stat.st_size, stat.st_mtime_ns)
+        files = FilesRepo(db)
+        files.upsert_many(
+            [FoundFile(root.id, "a.mp4", MediaType.VIDEO, sig)], ScansRepo(db).start()
+        )
+        record = files.find_by_paths(root.id, ["a.mp4"])["a.mp4"]
+        repo = MetadataRepo(db)
+        old = MediaMetadata(width=160, height=120, codec="h264", extra={"fps": 15.0})
+        repo.put_many([MetadataValue(record.id, "video", 1, old, sig.size, sig.mtime_ns)])
+        assert repo.get(record.id) == old  # still used until then
+
+        assert ensure_metadata(db, JobContext(), [VideoReader()]) == 1
+        again = repo.get(record.id)
+        assert again is not None and again.extra["video_bitrate"] > 10_000
+        assert ensure_metadata(db, JobContext(), [VideoReader()]) == 0
 
 
 @needs_ffmpeg
@@ -178,7 +230,9 @@ def test_metadata_is_stored_and_read_back(
         )
         record = files.find_by_paths(root.id, [media.live.name])[media.live.name]
         repo = MetadataRepo(db)
-        repo.put_many([MetadataValue(record.id, reader.name, 1, meta, sig.size, sig.mtime_ns)])
+        repo.put_many(
+            [MetadataValue(record.id, reader.name, reader.version, meta, sig.size, sig.mtime_ns)]
+        )
         again = repo.get(record.id)
     assert again == meta
     assert again is not None and again.duration_ms == meta.duration_ms and again.bitrate
@@ -319,6 +373,6 @@ def test_an_image_reader_still_handles_images() -> None:
 
 def test_reader_identity() -> None:
     reader = VideoReader()
-    assert (reader.name, reader.version) == ("video", 1)
+    assert (reader.name, reader.version) == ("video", 2)
     assert ".mp4" in reader.extensions and ".mov" in reader.extensions
     assert isinstance(reader.extensions, frozenset)

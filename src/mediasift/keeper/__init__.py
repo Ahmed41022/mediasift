@@ -42,26 +42,44 @@ from mediasift.keeper.rules import (
 )
 from mediasift.keeper.values import bitrate_text
 from mediasift.keeper.video_rules import (
+    H264_EQUIVALENT,
     BitrateRule,
+    ColourRule,
     DurationRule,
+    FrameRateRule,
+    LargerPictureRule,
+    MoreBitsRule,
+    SoundTrackRule,
+    VideoFactsRule,
+    VideoLengthRule,
     VideoResolutionRule,
+    ensure_detail_features,
     video_engine,
 )
 
 __all__ = [
+    "H264_EQUIVALENT",
     "MP3_EQUIVALENT",
     "BitrateRule",
+    "ColourRule",
     "DurationRule",
+    "FrameRateRule",
     "KeeperChoice",
     "KeeperEngine",
+    "LargerPictureRule",
     "LosslessRule",
+    "MoreBitsRule",
     "SoundQualityRule",
     "SoundTagsRule",
+    "SoundTrackRule",
+    "VideoFactsRule",
+    "VideoLengthRule",
     "VideoResolutionRule",
     "VoiceNameRule",
     "bitrate_text",
     "codec_text",
     "default_engine",
+    "ensure_detail_features",
 ]
 
 VIDEO_KINDS = frozenset({MatchKind.SIMILAR_VIDEO, MatchKind.VIDEO_CLIP})
@@ -79,12 +97,17 @@ def default_engine(kind: MatchKind, settings: KeeperSettings | None = None) -> K
     preferred folder. In both, a file in a read-only folder is kept first: it cannot be
     removed anyway.
 
-    Videos are ranked like similar pictures, by what their metadata says about quality:
-    resolution first, then bit rate, then length (weights 16, 8 and 4, so each outweighs the
-    ones after it together). In a clip group the longest video is kept before anything else
-    (a hard rule): the clips are parts of it. ``match.decisions`` holds the long video as the
-    keeper of a clip group whatever the engine says; the hard rule makes the engine's own
-    ranking agree.
+    Videos are ranked by quality before anything else, each rule before everything after it (hard
+    rules): having the sound; a larger picture; twice the frames a second; HDR or 10-bit colour;
+    clearly more bits, made comparable across codecs; the camera's facts (camera, place, date);
+    clearly longer (half a second). A larger picture or more frames count only as far as the bits
+    carry them, and files that are nearly equal by one rule are left to the next, so the facts
+    choose between a phone's HEVC original and an H.264 export of about the same worth. When all of
+    that is equal, the larger picture and then the higher rate win by any clear margin. Only then
+    do the folder, the exact length and the rules every kind shares weigh in. In a clip group the
+    longest video is kept before anything else: the clips are parts of it. ``match.decisions``
+    holds the long video as the keeper of a clip group whatever the engine says; the hard rule
+    makes the engine's own ranking agree.
 
     Copies of one recording are ranked by lossless, then sound quality, then tags and a cover,
     each before everything after it (hard rules), and only then by the rules every kind

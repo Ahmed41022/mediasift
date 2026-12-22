@@ -1,0 +1,6 @@
+{
+  "_comment": "Share of generated video groups in which the planted best version is kept (docs/PLAN.md, phase 8). files: real files through ffmpeg, the reader and the look at frames in doubt. synthetic: groups of realistic numbers for phones, cameras, screens, chat apps and web files, with what the look at frames gives. synthetic_metadata_only: the same groups when nobody looked, as before ensure_detail_features has run or without ffmpeg; it loses mostly enlarged copies of low-rate web videos. Lowering a number needs an entry in DECISIONS.md.",
+  "files": 0.98,
+  "synthetic": 0.98,
+  "synthetic_metadata_only": 0.94
+}

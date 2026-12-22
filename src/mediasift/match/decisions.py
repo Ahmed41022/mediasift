@@ -26,6 +26,9 @@ Videos:
   (``evidence["by"] == "sound"``: a mirrored or filtered re-upload, or another video under the
   same song) stays UNDECIDED, "same sound, different picture: check before removing", and is
   never the keeper. The keeper is the best of the members whose picture was confirmed.
+  A copy that has something the kept file lacks stays UNDECIDED too (:func:`_video_doubt`):
+  a sound track, more than ``LONGER_SECONDS`` of video, or, without sound, a larger picture.
+  The rules had to weigh one loss against another there, and that is the user's to do.
 - **Clips** (``video_clip``): the long video, the group's centre (``evidence["centre"]``), is
   the keeper, whatever the engine ranks first; every clip stays UNDECIDED, "a part of <long>,
   0:12–0:27". A clip is never removed automatically: it may be the only copy someone shared,
@@ -100,6 +103,8 @@ COMPARED_REASON = "kept: the recording the others were compared with"
 MORE_SOUND_REASON = "has sound the kept file lacks: check before removing"
 MAYBE_MORE_SOUND_REASON = "may have sound the kept file lacks: check before removing"
 CLOSE_CALL_REASON = "nearly the same sound: listen before deciding"
+LONGER_VIDEO_REASON = "longer than the kept file: check before removing"
+LARGER_VIDEO_REASON = "a larger picture without sound: check before removing"
 TAG_HINT_REASON = "same artist and title in the tags, sound not compared: listen before deciding"
 
 WHOLE_SOUND = 0.97
@@ -108,6 +113,12 @@ SURE_BER = 0.12
 """Highest bit error rate of a copy removed automatically. Copies measured at most 0.10 at
 ordinary bit rates; only AAC at 48 kbit/s and less went higher (0.17), and is then left to the
 user. A song with a voice twenty times quieter than the music measured 0.13 and more."""
+
+LONGER_SECONDS = 1.0
+"""Seconds that make a copy longer than the kept video. Converting can add up to half a second
+of padding at the end."""
+LARGER_SHARE = 1.05
+"""How much wider and higher a picture must be to count as larger: not a few lines of padding."""
 
 SOUND_KINDS = frozenset({MatchKind.SIMILAR_AUDIO, MatchKind.VOICE_NOTE})
 """The kinds of group whose members were compared by their sound."""
@@ -491,6 +502,27 @@ def _sound_doubt(kept: SoundEvidence, other: SoundEvidence) -> str | None:
     return MORE_SOUND_REASON if other.has_centre else MAYBE_MORE_SOUND_REASON
 
 
+def _video_doubt(kept: MediaMetadata | None, other: MediaMetadata | None) -> str | None:
+    """What would be lost for good if ``other`` went, or None. Unknown facts raise no doubt."""
+    if kept is None or other is None:
+        return None
+    kept_sound, other_sound = kept.extra.get("has_audio"), other.extra.get("has_audio")
+    if other_sound is True and kept_sound is False:
+        return MORE_SOUND_REASON
+    if (other.duration_ms or 0) - (kept.duration_ms or math.inf) > LONGER_SECONDS * 1000:
+        return LONGER_VIDEO_REASON
+    if other_sound is False and kept_sound is True and _larger_picture(other, kept):
+        return LARGER_VIDEO_REASON
+    return None
+
+
+def _larger_picture(one: MediaMetadata, other: MediaMetadata) -> bool:
+    """Larger both across and down, so that black bars and turned copies do not count."""
+    if not (one.width and one.height and other.width and other.height):
+        return False
+    return min(one.width / other.width, one.height / other.height) >= LARGER_SHARE
+
+
 def _name(candidate: Candidate) -> str:
     return paths.display_path(candidate.record.rel_path.name)
 
@@ -580,4 +612,8 @@ def _other(
         )
         if doubt is not None:
             return Choice.UNDECIDED, doubt
+    if kind is MatchKind.SIMILAR_VIDEO:
+        lost = _video_doubt(keeper.metadata, candidate.metadata)
+        if lost is not None:
+            return Choice.UNDECIDED, lost
     return Choice.REMOVE, f"duplicate of {keeper_name}"

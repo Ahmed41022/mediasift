@@ -50,6 +50,7 @@ def stage_title(stage: str) -> str:
         "importing": tr("Copying the files"),
         "reading dates": tr("Reading the details of the files"),
         "image quality": tr("Measuring picture quality"),
+        "video detail": tr("Looking for enlarged videos"),
         "choosing keepers": tr("Choosing the files to keep"),
         "removing": tr("Moving the files"),
         "restoring": tr("Bringing the files back"),
