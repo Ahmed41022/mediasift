@@ -10,7 +10,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from mediasift.actions import executor, undo
+from mediasift.actions import executor, importing, move, retag, undo
 from mediasift.api import ATTENTION, DONE, FAILED, SKIPPED
 from mediasift.cli.gui import LANGUAGES as CLI_LANGUAGES
 from mediasift.gui import i18n
@@ -22,9 +22,20 @@ from mediasift.hashing import audio_fp
 from mediasift.hashing import images as image_hashing
 from mediasift.hashing import video as video_hashing
 from mediasift.keeper import image_rules
-from mediasift.match import bursts, clips, decisions, exact, similar
+from mediasift.match import (
+    audio,
+    bursts,
+    clips,
+    decisions,
+    exact,
+    similar,
+    sounds,
+    tag_hints,
+    voice,
+)
 from mediasift.match import video as video_matching
-from mediasift.organize import metadata
+from mediasift.organize import importing as import_plan
+from mediasift.organize import metadata, music, plan
 from mediasift.scan import scanner
 from tests.gui.rtl_support import gui_tr_calls, latin_left, placeholders, tr_calls
 
@@ -161,6 +172,19 @@ STAGES = [
     clips.STAGE_CLIPS,
     clips.STAGE_GROUPS,
     metadata.STAGE_METADATA,
+    sounds.STAGE_INDEX,
+    sounds.STAGE_COMPARE,
+    audio.STAGE_GROUPS,
+    voice.STAGE_GROUPS,
+    tag_hints.STAGE_TAG_HINTS,
+    music.STAGE_REPORT,
+    music.STAGE_PROPOSE,
+    retag.STAGE,
+    plan.STAGE,
+    move.STAGE,
+    importing.STAGE,
+    import_plan.STAGE_LOOK,
+    import_plan.STAGE_COMPARE,
 ]
 
 

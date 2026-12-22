@@ -42,6 +42,7 @@ from mediasift.api import (
 )
 from mediasift.gui.common import describe_error, human_size
 from mediasift.gui.compare.details import (
+    AUDIO_FIELDS,
     FIELDS,
     DetailsTable,
     Facts,
@@ -228,8 +229,8 @@ class CompareView(QWidget):
         self._first_picture(index, member)
 
     def _first_picture(self, index: int, member: MemberInfo) -> None:
-        """Ask for what the new pane shows: the picture, or a video's poster frame."""
-        if member.media_type in SHOWN_TYPES:
+        """Ask for what the new pane shows: the picture, a video's poster or a song's cover."""
+        if member.media_type in SHOWN_TYPES or member.has_cover:
             self._request_picture(index, member)
 
     def _clear_panes(self) -> None:
@@ -372,6 +373,8 @@ class CompareView(QWidget):
         self._sync_new_picture(pane)
 
     def _show_failure(self, index: int, message: str) -> None:
+        if self.panes[index].member.media_type == "audio":
+            return  # a cover that cannot be read: the pane says already what it can show
         self.panes[index].show_message(tr("This picture cannot be shown: {reason}", reason=message))
 
     def _sync_new_picture(self, pane: MemberPane) -> None:
@@ -416,4 +419,6 @@ class CompareView(QWidget):
             found = self.details[index] if index < len(self.details) else None
             facts.append(facts_of_member(member) if found is None else facts_of_details(found))
         titles = [member.path.name for member in self.members()]
-        self.table.show_rows(titles, compare_rows(facts, self.fields))
+        sounds = bool(facts) and all(f.media_type == "audio" for f in facts)
+        fields = AUDIO_FIELDS if sounds else self.fields  # exact copies of songs too
+        self.table.show_rows(titles, compare_rows(facts, fields))

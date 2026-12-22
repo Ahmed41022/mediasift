@@ -23,9 +23,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mediasift.api import JobContext, Library
+from mediasift.api import KINDS, JobContext, Library
 from mediasift.gui import i18n
-from mediasift.gui.common import SHOWN_KINDS, describe_error, kind_title
+from mediasift.gui.common import describe_error, kind_title
+from mediasift.gui.compare import AudioCompareView
 from mediasift.gui.history import HistoryPage
 from mediasift.gui.i18n import tr
 from mediasift.gui.importing import ImportPage
@@ -33,10 +34,13 @@ from mediasift.gui.jobs import JobPanel
 from mediasift.gui.organize import OrganizePage
 from mediasift.gui.overview import OverviewPage
 from mediasift.gui.review import ReviewPage
+from mediasift.gui.sound import wait_for_sounds
+from mediasift.gui.tags import TagsPage
 from mediasift.gui.worker import LibraryWorker
 
 OVERVIEW = "overview"
 ORGANIZE = "organize"
+TAGS = "tags"
 IMPORT = "import"
 HISTORY = "history"
 
@@ -124,24 +128,27 @@ class MainWindow(QMainWindow):
     def _build(self, page: str) -> None:
         """The pages, the list of pages, the banner and the job panel, in the language in use."""
         self.overview = OverviewPage(self.worker)
-        self.reviews = {kind: ReviewPage(self.worker, kind) for kind in SHOWN_KINDS}
+        self.reviews = {kind: ReviewPage(self.worker, kind) for kind in KINDS}
         self.organize = OrganizePage(self.worker)
+        self.tags = TagsPage(self.worker)
         self.importing = ImportPage(self.worker)
         self.history = HistoryPage(self.worker)
         self.pages: dict[str, QWidget] = {
             OVERVIEW: self.overview,
             **self.reviews,
             ORGANIZE: self.organize,
+            TAGS: self.tags,
             IMPORT: self.importing,
             HISTORY: self.history,
         }
         titles = {
             OVERVIEW: tr("Overview"),
             ORGANIZE: tr("Organize"),
+            TAGS: tr("Tags"),
             IMPORT: tr("Import"),
             HISTORY: tr("History"),
         }
-        titles.update({kind: kind_title(kind) for kind in SHOWN_KINDS})
+        titles.update({kind: kind_title(kind) for kind in KINDS})
 
         self.nav = QListWidget()
         self.nav.setObjectName("navigation")
@@ -315,5 +322,9 @@ class MainWindow(QMainWindow):
             self.show_error(tr("{subject}: {detail}", subject=label, detail=describe_error(error)))
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        for page in self.reviews.values():
+            if isinstance(page.compare, AudioCompareView):
+                page.compare.let_go()  # the library closes only after a running job
         self.worker.close()
+        wait_for_sounds(2.0)  # so that no decoder outlives the window
         super().closeEvent(event)

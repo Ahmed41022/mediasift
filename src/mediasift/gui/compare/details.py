@@ -3,7 +3,7 @@
 The facts of a member come first from the group itself (name, folder, size, modified, type,
 and a video's length) and are completed by ``Library.file_details`` when that answer
 arrives, so the table is never empty while the worker reads. Pictures and videos have their
-own rows (``FIELDS`` and ``VIDEO_FIELDS``).
+own rows (``FIELDS`` and ``VIDEO_FIELDS``), and so have sound files (``AUDIO_FIELDS``).
 
 A cell is marked when it is not the value most members share; when no value is shared by
 more members than any other (two files that disagree, say), every cell of the row is marked.
@@ -22,7 +22,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem
 
-from mediasift.api import CompanionInfo, FileDetails, MemberInfo, bitrate_text
+from mediasift.api import CompanionInfo, FileDetails, MemberInfo, bitrate_text, codec_text
 from mediasift.gui.common import clock, human_size
 from mediasift.gui.i18n import isolate_in_rtl, tr
 
@@ -53,6 +53,14 @@ class Facts:
     bitrate: int | None = None
     rotation: int | None = None
     companions: tuple[CompanionInfo, ...] = ()
+    artist: str | None = None
+    album: str | None = None
+    title: str | None = None
+    track: str | None = None
+    sample_rate: int | None = None
+    channels: int | None = None
+    lossless: bool | None = None
+    has_cover: bool | None = None
 
 
 def facts_of_member(member: MemberInfo) -> Facts:
@@ -66,7 +74,16 @@ def facts_of_member(member: MemberInfo) -> Facts:
         codec=member.video_codec,
         duration=member.duration,
         fps=member.fps,
+        audio_codec=member.audio_codec,
         bitrate=member.bitrate,
+        artist=member.artist,
+        album=member.album,
+        title=member.title,
+        track=member.track,
+        sample_rate=member.sample_rate,
+        channels=member.channels,
+        lossless=member.lossless,
+        has_cover=member.has_cover,
     )
 
 
@@ -91,6 +108,14 @@ def facts_of_details(details: FileDetails) -> Facts:
         bitrate=details.bitrate,
         rotation=details.rotation,
         companions=details.companions,
+        artist=details.artist,
+        album=details.album,
+        title=details.title,
+        track=details.track,
+        sample_rate=details.sample_rate,
+        channels=details.channels,
+        lossless=details.lossless,
+        has_cover=details.has_cover,
     )
 
 
@@ -237,6 +262,36 @@ def _companions(f: Facts) -> Shown:
     return ("; ".join(texts), len(f.companions), paths)
 
 
+def _tag(text: str | None) -> Shown:
+    return (text or UNKNOWN, text, "")
+
+
+def _sound_format(f: Facts) -> Shown:
+    if f.audio_codec is None:
+        return (UNKNOWN, None, "")
+    return (codec_text(f.audio_codec), f.audio_codec, "")
+
+
+def _sample_rate(f: Facts) -> Shown:
+    if f.sample_rate is None:
+        return (UNKNOWN, None, "")
+    text = f"{f.sample_rate / 1000:g} kHz"
+    return (text, f.sample_rate, "")
+
+
+def _channels(f: Facts) -> Shown:
+    if f.channels is None:
+        return (UNKNOWN, None, "")
+    names = {1: tr("mono"), 2: tr("stereo")}
+    return (names.get(f.channels, str(f.channels)), f.channels, "")
+
+
+def _yes_no(value: bool | None) -> Shown:
+    if value is None:
+        return (UNKNOWN, None, "")
+    return (tr("yes") if value else tr("no"), value, "")
+
+
 def _type(f: Facts) -> Shown:
     names = {"image": tr("Picture"), "video": tr("Video"), "audio": tr("Sound")}
     return (names.get(f.media_type, f.media_type), f.media_type, "")
@@ -269,6 +324,25 @@ VIDEO_FIELDS: tuple[tuple[str, Callable[[], str], Callable[[Facts], Shown]], ...
     ("companions", lambda: tr("Goes with"), _companions),
     ("modified", lambda: tr("Modified"), _modified),
     ("taken", lambda: tr("Taken"), _taken),
+)
+
+
+AUDIO_FIELDS: tuple[tuple[str, Callable[[], str], Callable[[Facts], Shown]], ...] = (
+    ("name", lambda: tr("Name"), _name),
+    ("folder", lambda: tr("Folder"), _folder),
+    ("size", lambda: tr("Size"), _size),
+    ("duration", lambda: tr("Length"), _duration),
+    ("audio_codec", lambda: tr("Format"), _sound_format),
+    ("bitrate", lambda: tr("Bit rate"), _bitrate),
+    ("lossless", lambda: tr("Lossless"), lambda f: _yes_no(f.lossless)),
+    ("sample_rate", lambda: tr("Sample rate"), _sample_rate),
+    ("channels", lambda: tr("Channels"), _channels),
+    ("artist", lambda: tr("Artist"), lambda f: _tag(f.artist)),
+    ("title", lambda: tr("Title"), lambda f: _tag(f.title)),
+    ("album", lambda: tr("Album"), lambda f: _tag(f.album)),
+    ("track", lambda: tr("Track"), lambda f: _tag(f.track)),
+    ("cover", lambda: tr("Cover"), lambda f: _yes_no(f.has_cover)),
+    ("modified", lambda: tr("Modified"), _modified),
 )
 
 

@@ -222,6 +222,23 @@ list shows each video's length and each clip's range, and the details table comp
 resolution, frame rate, codecs, bit rate, rotation and the file a video goes with (a Live
 Photo's photo). Without ffmpeg the pages say so and how to set it up.
 
+Sound files have three pages, filled by one search: Similar sounds, Voice notes, and Same tags.
+The last one holds only hints (the same artist and title, another sound), and nothing there is
+ever marked for removal by itself. The files of a group have their waveforms under each other
+on one timeline, placed so that the same moment of the recording is at the same place. Space
+plays and pauses, 1 to 9 (or Left/Right) switch to another file at the same moment, and a click
+on a waveform moves there. What needs a pair of ears before deciding is said beside the player,
+and each file's peak level is shown, as the louder of two copies easily seems the better one.
+Playing goes through Windows itself, or on Linux through `pw-play`, `paplay` or `aplay`,
+whichever is there first; without one the waveforms and the position still work and a line says
+why nothing is heard.
+
+Organize has a choice between photos and videos (by date) and music (by tags, with a template of
+its own). It says how many folders keep covers or lyrics behind, and leaves files without tags
+where they are unless told otherwise. The Tags page lists missing and uneven tags and proposes
+fixes, old text beside new, none ticked at the start. The originals of fixed files go to the
+quarantine folder, and Undo on the History page brings them back.
+
 Global options go before the command: `--library PATH` (default: your data folder, or
 `MEDIASIFT_HOME`), `--json` (one JSON document on stdout, `"schema": "mediasift/1"`; messages
 and progress go to stderr), `--debug`, `-v`.

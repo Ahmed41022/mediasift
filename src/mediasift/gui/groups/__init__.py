@@ -19,10 +19,13 @@ from PySide6.QtWidgets import (
 )
 
 from mediasift.api import (
+    AUDIO_TAGS,
     BURST,
     SIMILAR,
+    SIMILAR_AUDIO,
     SIMILAR_VIDEO,
     VIDEO_CLIP,
+    VOICE_NOTE,
     GroupCount,
     GroupInfo,
     JobContext,
@@ -30,11 +33,13 @@ from mediasift.api import (
     ffmpeg_problem,
 )
 from mediasift.gui.common import (
-    VIDEO_KINDS,
+    FFMPEG_KINDS,
+    SOUND_KINDS,
     describe_error,
     find_button_text,
     human_size,
     no_ffmpeg_text,
+    one_search_text,
 )
 from mediasift.gui.groups.model import (
     PAGE_SIZE,
@@ -53,9 +58,10 @@ __all__ = ["GroupRole", "GroupsModel", "GroupsPage", "PageSource", "WorkerPageSo
 
 def _not_searched(kind: str) -> str:
     """Which button finds this kind of group."""
-    return tr(
+    text = tr(
         'Not searched yet. Press "{button}" on the Overview page.', button=find_button_text(kind)
     )
+    return f"{text}\n{one_search_text()}" if kind in SOUND_KINDS else text
 
 
 def _nothing_found(kind: str) -> str:
@@ -64,11 +70,14 @@ def _nothing_found(kind: str) -> str:
         SIMILAR: tr("No similar pictures were found."),
         SIMILAR_VIDEO: tr("No similar videos were found."),
         VIDEO_CLIP: tr("No clips of longer videos were found."),
+        SIMILAR_AUDIO: tr("No copies of one recording were found."),
+        VOICE_NOTE: tr("No copies of voice notes were found."),
+        AUDIO_TAGS: tr("No other files with the same artist and title were found."),
     }
     return texts.get(kind, tr("No exact duplicates were found."))
 
 
-Counted = tuple[GroupCount, str | None]  # the count, and why ffmpeg cannot be used (videos)
+Counted = tuple[GroupCount, str | None]  # the count, and why ffmpeg cannot be used
 
 
 class GroupsPage(QWidget):
@@ -94,7 +103,7 @@ class GroupsPage(QWidget):
         self._source = source or WorkerPageSource(worker, kind, self._read_failed)
         self.model = GroupsModel(self._source, self.loader, page_size, parent=self)
         self._count: GroupCount | None = None
-        self.ffmpeg_problem: str | None = None  # why videos cannot be read, on a video page
+        self.ffmpeg_problem: str | None = None  # on a page of videos or sounds
         self._first_page_in = False
         self._restore: int | None = None
         self._advance_to: int | None = None
@@ -110,7 +119,8 @@ class GroupsPage(QWidget):
         self.list = QListView()
         self.list.setObjectName("groupList")
         self.list.setModel(self.model)
-        self.list.setUniformItemSizes(True)
+        # A row of sounds has a line for each file, so rows differ in height there.
+        self.list.setUniformItemSizes(kind not in SOUND_KINDS)
         self.list.setWordWrap(True)
         self.list.setIconSize(QSize(THUMBNAIL_SIDE, THUMBNAIL_SIDE))
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -144,7 +154,7 @@ class GroupsPage(QWidget):
 
         def work(library: Library, _job: JobContext) -> Counted:
             # Asked once the library is open, as its config.toml may name the programs.
-            problem = ffmpeg_problem() if kind in VIDEO_KINDS else None
+            problem = ffmpeg_problem() if kind in FFMPEG_KINDS else None
             return library.count_groups(kind), problem
 
         self._worker.submit(
@@ -193,26 +203,32 @@ class GroupsPage(QWidget):
         if self._count is None:
             self.header.setText(tr("Reading groups"))
             return
-        text = tr(
-            "{count} groups, {size} to free",
-            count=self._count.groups,
-            size=human_size(self._count.reclaimable_bytes),
-        )
+        if self.kind == AUDIO_TAGS:
+            text = tr("{groups} groups, only hints", groups=self._count.groups)
+        else:
+            text = tr(
+                "{count} groups, {size} to free",
+                count=self._count.groups,
+                size=human_size(self._count.reclaimable_bytes),
+            )
         if self.ffmpeg_problem is not None and self._count.groups:
-            text += "\n" + no_ffmpeg_text(self.ffmpeg_problem)  # the list is there, unplayable
+            text += "\n" + no_ffmpeg_text(
+                self.ffmpeg_problem, self.kind
+            )  # the list is there, unplayable
         self.header.setText(text)
 
     def _show_state(self) -> None:
         """The empty-state message when there is nothing to list, else the list.
 
-        Without ffmpeg a video page says so and what to do, rather than "nothing found".
+        Without ffmpeg a page of videos or sounds says so and what to do, rather than "nothing
+        found".
         """
         if self.model.rowCount() or not self._first_page_in or self._count is None:
             self._stack.setCurrentWidget(self.list)
             return
         searched = self._count.searched_at is not None
         if self.ffmpeg_problem is not None:
-            self.empty.setText(no_ffmpeg_text(self.ffmpeg_problem))
+            self.empty.setText(no_ffmpeg_text(self.ffmpeg_problem, self.kind))
         elif searched:
             self.empty.setText(_nothing_found(self.kind))
         else:

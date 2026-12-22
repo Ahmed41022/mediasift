@@ -8,7 +8,7 @@ follows the command line (``mediasift history`` and ``mediasift undo``).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -38,6 +38,7 @@ from mediasift.api import (
 )
 from mediasift.gui.common import describe_error, human_size, when
 from mediasift.gui.i18n import isolate_in_rtl, tr
+from mediasift.gui.waveforms import let_go_of_files
 from mediasift.gui.worker import LibraryWorker
 
 Confirmer = Callable[[QWidget, str], bool]
@@ -100,6 +101,10 @@ def what_it_was(session: SessionInfo) -> str:
     """What the session did, in words."""
     if session.kind == "undo":
         return tr("Undo of session {number}", number=session.summary.get("undo_of", "?"))
+    if session.kind == "retag":
+        return tr("Tags fixed")
+    if session.kind == "organize" and session.summary.get("music"):
+        return tr("Music organized into {folder}", folder=session.summary.get("target", "?"))
     if session.kind == "organize":
         return tr("Organizing into {folder}", folder=session.summary.get("target", "?"))
     if session.kind == "import":
@@ -182,8 +187,28 @@ def import_confirmation_text(session: SessionInfo) -> str:
     )
 
 
+def retag_confirmation_text(session: SessionInfo) -> str:
+    """The question before undoing fixed tags: the originals come back in place of the copies."""
+    if session.state == "partially_undone":
+        return tr(
+            "Bring back the originals of session {number} that are still in the quarantine "
+            "folder? They take their places again, with the tags they had. The files with the "
+            "fixed tags go to the quarantine folder; nothing is overwritten or deleted.",
+            number=session.id,
+        )
+    return tr(
+        "Bring back the original of {count} file(s) of session {number}, with the tags they "
+        "had before? The files with the fixed tags go to the quarantine folder; nothing is "
+        "overwritten or deleted.",
+        count=files_done(session),
+        number=session.id,
+    )
+
+
 def confirmation_text(session: SessionInfo) -> str:
     """The question before an undo: how many files come back, and where to."""
+    if session.kind == "retag":
+        return retag_confirmation_text(session)
     if session.kind == "organize":
         return organize_confirmation_text(session)
     if session.kind == "import":
@@ -207,8 +232,15 @@ def confirmation_text(session: SessionInfo) -> str:
     )
 
 
-def describe_session(session: SessionInfo) -> str:
-    """The summary and problems of a session as lines of text."""
+def undone_kind(session: SessionInfo, sessions: Sequence[SessionInfo]) -> str | None:
+    """The kind of the session that ``session`` undid, when it is among ``sessions``."""
+    number = session.summary.get("undo_of")
+    return next((other.kind for other in sessions if other.id == number), None)
+
+
+def describe_session(session: SessionInfo, undone: str | None = None) -> str:
+    """The summary and problems of a session as lines of text. ``undone``: the kind of the
+    session it undid, for an undo."""
     lines = [
         tr("Session {number}: {what}", number=session.id, what=what_it_was(session)),
         tr("State: {state}", state=state_title(session.state)),
@@ -225,10 +257,15 @@ def describe_session(session: SessionInfo) -> str:
         lines.append(tr("Files copied: {count}", count=files_done(session)))
         lines.append(tr("Copied into: {folder}", folder=session.summary.get("target", "?")))
         lines.append(tr("Template: {template}", template=session.summary.get("template", "?")))
-        if session.summary.get("stopped"):
-            lines.append(tr("Stopped: {reason}", reason=session.summary["stopped"]))
+    elif session.kind == "retag":
+        lines.append(tr("Files whose tags were fixed: {count}", count=files_done(session)))
+        lines.append(tr("The originals are in the quarantine folder."))
+    elif undone == "retag":
+        lines.append(tr("Files with their old tags again: {count}", count=files_done(session)))
     else:
         lines.append(tr("Files restored: {count}", count=files_done(session)))
+    if session.kind in ("import", "retag") and session.summary.get("stopped"):
+        lines.append(tr("Stopped: {reason}", reason=session.summary["stopped"]))
     counts = _counts(session)
     for key, text in (
         (SKIPPED, tr("Left alone: {count}")),
@@ -244,14 +281,22 @@ def describe_session(session: SessionInfo) -> str:
 
 def describe_undo(info: UndoInfo) -> str:
     """The outcome of an undo, worded like ``mediasift undo``."""
-    lines = [
-        tr(
-            "Restored {done} of {total} files of session {number}.",
-            done=info.count(DONE),
-            total=len(info.results),
-            number=info.undone_session,
+    done, total, number = info.count(DONE), len(info.results), info.undone_session
+    if info.undone_kind == "retag":
+        first = tr(
+            "The old tags are back in {done} of {total} files of session {number}.",
+            done=done,
+            total=total,
+            number=number,
         )
-    ]
+    else:
+        first = tr(
+            "Restored {done} of {total} files of session {number}.",
+            done=done,
+            total=total,
+            number=number,
+        )
+    lines = [first]
     for path in info.renamed:
         lines.append(
             tr("Came back beside the file now at its place, as {path}", path=path),
@@ -311,6 +356,7 @@ class HistoryPage(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
+        self.table.setWordWrap(False)  # a wrapped path shows its drive and nothing else
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.itemSelectionChanged.connect(self._selected)
 
@@ -403,7 +449,7 @@ class HistoryPage(QWidget):
         if session is None:
             self.details.setPlainText("")
         else:
-            text = describe_session(session)
+            text = describe_session(session, undone_kind(session, self.sessions))
             outcome = self._outcomes.get(session.id)
             self.details.setPlainText(text if outcome is None else f"{text}\n\n{outcome}")
         self._update_button()
@@ -430,6 +476,7 @@ class HistoryPage(QWidget):
         number = session.id
 
         def work(library: Library, job: JobContext) -> UndoInfo:
+            let_go_of_files()  # Windows moves no file that is still being played or read
             return library.undo(number, job)
 
         self.worker.submit(

@@ -55,10 +55,12 @@ from PySide6.QtWidgets import (
 
 from mediasift.api import (
     ATTENTION,
+    AUDIO_TAGS,
     DONE,
     FAILED,
     SKIPPED,
     ApplyInfo,
+    AudioSummary,
     ClipSummary,
     GroupInfo,
     JobContext,
@@ -69,17 +71,21 @@ from mediasift.api import (
     VideoSummary,
 )
 from mediasift.gui.common import (
+    SOUND_KINDS,
     VIDEO_KINDS,
+    WARNING_STYLE,
     describe_error,
     find_button_text,
     find_label,
     find_work,
     human_size,
     no_ffmpeg_text,
+    one_search_text,
 )
-from mediasift.gui.compare import CompareView, VideoCompareView
+from mediasift.gui.compare import AudioCompareView, CompareView, VideoCompareView
 from mediasift.gui.groups import GroupsPage
 from mediasift.gui.i18n import tr
+from mediasift.gui.waveforms import let_go_of_files
 from mediasift.gui.worker import LibraryWorker
 
 Confirmer = Callable[[QWidget, str], bool]
@@ -313,8 +319,30 @@ def describe_apply(info: ApplyInfo) -> str:
     return "\n".join(lines)
 
 
+def describe_sounds_found(summary: AudioSummary) -> str:
+    """What the one search of the sound files put on each of the three pages."""
+    lines = [
+        tr(
+            "Among {files} sound files: {groups} groups on Similar sounds, {voice} on Voice "
+            "notes, {hints} on Same tags.",
+            files=summary.files,
+            groups=summary.groups,
+            voice=summary.voice_groups,
+            hints=summary.tag_groups,
+        )
+    ]
+    if summary.unreadable:
+        lines.append(tr("Sound files that could not be read: {count}", count=summary.unreadable))
+    if summary.unavailable_reason is not None:
+        lines.append(no_ffmpeg_text(summary.unavailable_reason, AUDIO_TAGS))
+    return "\n".join(lines)
+
+
 def describe_found(summary: object) -> str:
-    """What a Find job found, in a sentence; for videos, also what could not be read."""
+    """What a Find job found, in a sentence; for videos and sounds, also what could not be
+    read."""
+    if isinstance(summary, AudioSummary):
+        return describe_sounds_found(summary)
     if isinstance(summary, VideoSummary):
         lines = [
             tr(
@@ -363,6 +391,12 @@ def describe_suggestion(info: SuggestInfo) -> str:
 # --- the page ----------------------------------------------------------------------------
 
 
+def make_compare_view(worker: LibraryWorker, kind: str) -> CompareView:
+    if kind in VIDEO_KINDS:
+        return VideoCompareView(worker)
+    return AudioCompareView(worker) if kind in SOUND_KINDS else CompareView(worker)
+
+
 class ReviewPage(QWidget):
     """Groups of ``kind`` on one side, the selected group's files on the other."""
 
@@ -383,11 +417,10 @@ class ReviewPage(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.worker = worker
         self.kind = kind
-        self.videos = kind in VIDEO_KINDS
         self.confirm: Confirmer = ask_to_confirm
         self.groups = groups if groups is not None else GroupsPage(worker, kind)
         if compare is None:
-            compare = VideoCompareView(worker) if self.videos else CompareView(worker)
+            compare = make_compare_view(worker, kind)
         self.compare = compare
         self.tally: Tally | None = None
         self._tally_generation = 0
@@ -413,7 +446,13 @@ class ReviewPage(QWidget):
     # --- building ---
 
     def _hint_text(self) -> str:
-        if self.videos:
+        if isinstance(self.compare, AudioCompareView):
+            return tr(
+                "Keys: Space play/pause · 1–9 or Left/Right other file, at the same moment · K "
+                "keep this, remove the others · Shift+K keep this only · R remove · U undecided · "
+                "Down/J next group · Up/F previous group · Ctrl+Z undo · Ctrl+Y redo"
+            )
+        if isinstance(self.compare, VideoCompareView):
             return tr(
                 "Keys: Left/Right other file · K keep this, remove the others · Shift+K keep "
                 "this only · R remove · U undecided · Space play/pause · Down/J next group · "
@@ -425,7 +464,23 @@ class ReviewPage(QWidget):
             "group · Ctrl+Z undo · Ctrl+Y redo"
         )
 
+    def _list_tip(self) -> str:
+        if isinstance(self.compare, VideoCompareView | AudioCompareView):
+            return tr("Down or J: next group. Up or F: previous group.")
+        return tr("Down, J or Space: next group. Up or F: previous group.")
+
     def _build(self) -> None:
+        self.only_hints = QLabel(
+            tr(
+                "These files are only alike by their tags: the same artist and title. Their "
+                "sound was not found to be the same, and nothing here is ever marked for removal "
+                "by itself. Listen, then decide."
+            )
+        )
+        self.only_hints.setObjectName("onlyHints")
+        self.only_hints.setWordWrap(True)
+        self.only_hints.setStyleSheet(WARNING_STYLE)
+        self.only_hints.setVisible(self.kind == AUDIO_TAGS)
         self.hint = QLabel(self._hint_text())
         self.hint.setObjectName("reviewHint")
         self.hint.setWordWrap(True)
@@ -450,7 +505,11 @@ class ReviewPage(QWidget):
         bar.addStretch(1)
         self.find_button = QPushButton(find_button_text(self.kind))
         self.find_button.setObjectName("reviewFind")
-        self.find_button.setToolTip(tr("Search the library again for this kind of group."))
+        self.find_button.setToolTip(
+            one_search_text()
+            if self.kind in SOUND_KINDS
+            else tr("Search the library again for this kind of group.")
+        )
         self.find_button.clicked.connect(self.find_groups)
         bar.addWidget(self.find_button)
         self.suggest_button = QPushButton(tr("Suggest"))
@@ -459,6 +518,7 @@ class ReviewPage(QWidget):
             tr("Suggest which file to keep in every group. Your own decisions are not changed.")
         )
         self.suggest_button.clicked.connect(self.suggest)
+        self.suggest_button.setVisible(self.kind != AUDIO_TAGS)  # a hint suggests nothing
         self.apply_button = QPushButton(tr("Apply decisions…"))
         self.apply_button.setObjectName("reviewApply")
         self.apply_button.setToolTip(
@@ -468,7 +528,7 @@ class ReviewPage(QWidget):
         bar.addWidget(self.suggest_button)
         bar.addWidget(self.apply_button)
 
-        self.groups.list.setToolTip(tr("Down, J or Space: next group. Up or F: previous group."))
+        self.groups.list.setToolTip(self._list_tip())
         self.compare.setToolTip(tr("Left and Right: other file. K, R, U: decide about it."))
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.groups)
@@ -485,6 +545,7 @@ class ReviewPage(QWidget):
         self._stack.addWidget(self.panel)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.only_hints)
         layout.addWidget(self.hint)
         layout.addLayout(bar)
         layout.addWidget(self.summary)
@@ -604,9 +665,13 @@ class ReviewPage(QWidget):
         ctrl = Qt.KeyboardModifier.ControlModifier
         key = Qt.Key
         space = self.next_group
-        if isinstance(self.compare, VideoCompareView):
-            space = self.compare.toggle_play  # in the video view only: the others page on
-        return {
+        if isinstance(self.compare, VideoCompareView | AudioCompareView):
+            space = self.compare.toggle_play  # where something plays; the others page on
+        numbers: dict[tuple[int, Qt.KeyboardModifier], Callable[[], None]] = {}
+        if isinstance(self.compare, AudioCompareView):
+            for index in range(9):
+                numbers[(key.Key_1 + index, none)] = partial(self.compare.set_current, index)
+        return numbers | {
             (key.Key_Left, none): self.file_to_the_left,
             (key.Key_Right, none): self.file_to_the_right,
             (key.Key_K, none): self.keep_only,
@@ -946,6 +1011,7 @@ class ReviewPage(QWidget):
         kind = self.kind
 
         def work(library: Library, job: JobContext) -> tuple[PlanInfo, ApplyInfo]:
+            let_go_of_files()  # Windows moves no file that is still being played or read
             return library.apply(kind, None, backend, job)
 
         self.worker.submit(

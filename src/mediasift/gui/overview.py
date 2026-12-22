@@ -18,9 +18,12 @@ from PySide6.QtWidgets import (
 )
 
 from mediasift.api import (
+    AUDIO_TAGS,
     BURST,
     EXACT,
+    KINDS,
     SIMILAR,
+    SIMILAR_AUDIO,
     SIMILAR_VIDEO,
     VIDEO_CLIP,
     GroupCount,
@@ -29,12 +32,12 @@ from mediasift.api import (
     LibraryStats,
 )
 from mediasift.gui.common import (
-    SHOWN_KINDS,
     find_button_text,
     find_label,
     find_work,
     human_size,
     kind_title,
+    one_search_text,
     when,
 )
 from mediasift.gui.i18n import isolate_in_rtl, tr
@@ -58,7 +61,7 @@ class Snapshot:
 
 
 def read_snapshot(library: Library, _job: JobContext) -> Snapshot:
-    return Snapshot(library.stats(), tuple(library.count_groups(kind) for kind in SHOWN_KINDS))
+    return Snapshot(library.stats(), tuple(library.count_groups(kind) for kind in KINDS))
 
 
 class OverviewPage(QWidget):
@@ -89,7 +92,7 @@ class OverviewPage(QWidget):
 
         groups_box = QGroupBox(tr("Groups found"))
         grid = QGridLayout(groups_box)
-        for row, kind in enumerate(SHOWN_KINDS):
+        for row, kind in enumerate(KINDS):
             value = QLabel("—")
             value.setObjectName(f"count_{kind}")
             self.kind_labels[kind] = value
@@ -97,29 +100,39 @@ class OverviewPage(QWidget):
             grid.addWidget(value, row, 1)
 
         self.buttons: dict[str, QPushButton] = {}
-        actions = QHBoxLayout()
-        for key, text, handler in (
+        actions, searches = QHBoxLayout(), QHBoxLayout()
+        self._add_buttons(
+            actions,
             ("add", tr("Add a folder…"), self.add_folder),
             ("scan", tr("Scan"), self.scan),
+            ("suggest", tr("Suggest what to keep"), self.suggest),
+        )
+        self._add_buttons(  # a row of their own: all in one row would force a wide window
+            searches,
             ("exact", find_button_text(EXACT), self.find_exact),
             ("similar", find_button_text(SIMILAR), self.find_similar),
             ("bursts", find_button_text(BURST), self.find_bursts),
             ("videos", find_button_text(SIMILAR_VIDEO), self.find_videos),
             ("clips", find_button_text(VIDEO_CLIP), self.find_clips),
-            ("suggest", tr("Suggest what to keep"), self.suggest),
-        ):
+            ("sounds", find_button_text(SIMILAR_AUDIO), self.find_sounds),
+        )
+        self.buttons["sounds"].setToolTip(one_search_text())
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(actions)
+        layout.addLayout(searches)
+        layout.addWidget(library_box)
+        layout.addWidget(groups_box)
+        layout.addStretch(1)
+
+    def _add_buttons(self, row: QHBoxLayout, *buttons: tuple[str, str, Callable[[], None]]) -> None:
+        for key, text, handler in buttons:
             button = QPushButton(text)
             button.setObjectName(f"action_{key}")
             button.clicked.connect(handler)
             self.buttons[key] = button
-            actions.addWidget(button)
-        actions.addStretch(1)
-
-        layout = QVBoxLayout(self)
-        layout.addLayout(actions)
-        layout.addWidget(library_box)
-        layout.addWidget(groups_box)
-        layout.addStretch(1)
+            row.addWidget(button)
+        row.addStretch(1)
 
     # --- reading ---
 
@@ -156,6 +169,8 @@ class OverviewPage(QWidget):
                 continue
             if count.searched_at is None:
                 label.setText(tr("not searched yet"))
+            elif count.kind == AUDIO_TAGS:  # nothing is freed by a hint
+                label.setText(tr("{groups} groups, only hints", groups=count.groups))
             else:
                 label.setText(
                     tr(
@@ -198,6 +213,9 @@ class OverviewPage(QWidget):
 
     def find_clips(self) -> None:
         self.find_kind(VIDEO_CLIP)
+
+    def find_sounds(self) -> None:
+        self.find_kind(SIMILAR_AUDIO)
 
     def suggest(self) -> None:
         def work(library: Library, job: JobContext) -> None:

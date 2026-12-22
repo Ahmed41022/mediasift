@@ -11,9 +11,8 @@ import pytest
 from PySide6.QtCore import Qt
 from pytestqt.qtbot import QtBot
 
-from mediasift.api import EXACT, ExitCode, Library
+from mediasift.api import EXACT, KINDS, ExitCode, Library
 from mediasift.gui import app as app_module
-from mediasift.gui.common import SHOWN_KINDS
 from mediasift.gui.main_window import HISTORY, OVERVIEW, MainWindow
 from mediasift.gui.worker import LibraryWorker
 from tests.gui.conftest import WAIT_MS
@@ -32,14 +31,14 @@ def window(qtbot: QtBot, worker: LibraryWorker) -> Iterator[MainWindow]:
 def test_overview_shows_the_library(window: MainWindow) -> None:
     overview = window.overview
     assert "5 groups" in overview.kind_labels[EXACT].text()
-    assert overview.kind_labels[SHOWN_KINDS[1]].text() == "not searched yet"
+    assert overview.kind_labels[KINDS[1]].text() == "not searched yet"
     assert "files" in overview.files_label.text()
     assert "media" in overview.roots_label.text()
     assert window.jobs.title.text() == "Ready" and not window.jobs.cancel_button.isEnabled()
 
 
 def test_every_page_opens_and_loads(qtbot: QtBot, window: MainWindow) -> None:
-    for key in (EXACT, *SHOWN_KINDS[1:], HISTORY, OVERVIEW):
+    for key in (EXACT, *KINDS[1:], HISTORY, OVERVIEW):
         window.show_page(key)
         assert window.current_page == key
     window.show_page(EXACT)
@@ -53,7 +52,7 @@ def test_a_job_from_the_overview_runs_and_refreshes(qtbot: QtBot, window: MainWi
     with qtbot.waitSignal(window.worker.changed, timeout=WAIT_MS):
         qtbot.mouseClick(window.overview.buttons["similar"], Qt.MouseButton.LeftButton)
     qtbot.waitUntil(
-        lambda: window.overview.kind_labels[SHOWN_KINDS[1]].text() != "not searched yet",
+        lambda: window.overview.kind_labels[KINDS[1]].text() != "not searched yet",
         timeout=WAIT_MS,
     )
     assert window.jobs.title.text() == "Ready"

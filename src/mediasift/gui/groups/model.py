@@ -23,6 +23,7 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QApplication, QStyle
 
 from mediasift.api import (
+    AUDIO_TAGS,
     BURST,
     VIDEO_CLIP,
     GroupInfo,
@@ -33,6 +34,7 @@ from mediasift.api import (
     PageCursor,
 )
 from mediasift.gui.common import (
+    SOUND_KINDS,
     VIDEO_KINDS,
     centre_first,
     clock,
@@ -41,15 +43,17 @@ from mediasift.gui.common import (
     time_range,
 )
 from mediasift.gui.i18n import isolate_in_rtl, tr
+from mediasift.gui.icons import sound_icon
 from mediasift.gui.images import ImageLoader, Key
+from mediasift.gui.soundtext import song_name, sound_line
 from mediasift.gui.worker import LibraryWorker
 
 PAGE_SIZE = 200
 THUMBNAIL_SIDE = 96
 TOOLTIP_PATHS = 12
 ICON_CACHE = 512
-ROW_MEMBERS = 4  # members described on a video group's row before "and N more"
-SHOWN_TYPES = frozenset({"image", "video"})  # a video's thumbnail is its poster frame
+ROW_MEMBERS = 4  # members described on a video or sound group's row before "and N more"
+SHOWN_TYPES = frozenset({"image", "video", "audio"})  # a poster frame, a song's cover
 
 GroupRole = Qt.ItemDataRole.UserRole + 1
 
@@ -108,15 +112,21 @@ def decision_text(group: GroupInfo) -> str:
 
 def group_text(group: GroupInfo) -> str:
     """Two short lines: what the group is, then what has been decided; a video group adds a
-    third with each member's length, or for clips where each one is in the long video."""
-    files = tr(
-        "{count} files, {size} to free",
-        count=len(group.members),
-        size=human_size(group.reclaimable_bytes),
-    )
+    third with each member's length, or for clips where each one is in the long video, and a
+    sound group the song's name and a line for each file."""
+    if group.kind == AUDIO_TAGS:  # a hint frees nothing
+        files = tr("{count} files", count=len(group.members))
+    else:
+        files = tr(
+            "{count} files, {size} to free",
+            count=len(group.members),
+            size=human_size(group.reclaimable_bytes),
+        )
     text = f"{files}\n{decision_text(group)}"
     if group.kind in VIDEO_KINDS:
         text += "\n" + members_text(group)
+    elif group.kind in SOUND_KINDS:
+        text += "\n" + sounds_text(group)
     return text
 
 
@@ -143,6 +153,19 @@ def members_text(group: GroupInfo) -> str:
     return " · ".join(parts)
 
 
+def sounds_text(group: GroupInfo) -> str:
+    """Artist and title when known, then length, format and bit rate of each file, the centre
+    first, cut short after ``ROW_MEMBERS``."""
+    members = centre_first(group.members)
+    name = song_name(members)
+    lines = [isolate_in_rtl(name)] if name else []
+    lines += [sound_line(member) for member in members[:ROW_MEMBERS]]
+    hidden = len(members) - ROW_MEMBERS
+    if hidden > 0:
+        lines.append(tr("and {count} more", count=hidden))
+    return "\n".join(lines)
+
+
 def group_tooltip(group: GroupInfo) -> str:
     """The paths of the members, one per line, cut short for very large groups."""
     lines = [isolate_in_rtl(member.path) for member in group.members[:TOOLTIP_PATHS]]
@@ -154,11 +177,11 @@ def group_tooltip(group: GroupInfo) -> str:
 
 def thumbnail_member_path(group: GroupInfo) -> tuple[str, str] | None:
     """Path and media type of the member to show: the one to keep, else the centre (found
-    by its mark, not its place), else the first."""
+    by its mark, not its place), else the first. Of sound files, one with a cover if any."""
     if not group.members:
         return None
-    centre = centre_first(group.members)[0]
-    chosen = next((m for m in group.members if m.decision == "keep"), centre)
+    ordered = sorted(centre_first(group.members), key=lambda m: m.decision != "keep")
+    chosen = next((m for m in ordered if m.has_cover), ordered[0])
     return str(chosen.path), chosen.media_type
 
 
@@ -190,6 +213,7 @@ class GroupsModel(QAbstractListModel):
         self._waiting: dict[Key, set[int]] = {}
         self._icons: OrderedDict[Key, QIcon] = OrderedDict()
         self._neutral: QIcon | None = None
+        self._sound: QIcon | None = None
         if loader is not None:
             loader.loaded.connect(self._thumbnail_loaded)
             loader.failed.connect(self._thumbnail_failed)
@@ -298,16 +322,27 @@ class GroupsModel(QAbstractListModel):
             self._neutral = style.standardIcon(QStyle.StandardPixmap.SP_FileIcon)
         return self._neutral
 
+    def _plain_icon(self, media_type: str) -> QIcon:
+        """What is shown for a file whose picture is missing or not there yet."""
+        if media_type != "audio":
+            return self._neutral_icon()
+        if self._sound is None:
+            self._sound = sound_icon(THUMBNAIL_SIDE)
+        return self._sound
+
     def _thumbnail(self, group: GroupInfo) -> QIcon:
         """The picture of one member, requested the first time a row asks for it.
 
-        A video shows its poster frame. Anything else (a sound file), a picture still loading
-        and a picture that failed all show the neutral icon: a broken file is not an error
-        worth a message here.
+        A video shows its poster frame and a song its cover. A picture still loading, one that
+        failed and a sound file without a cover show a plain icon: that is no error worth a
+        message here.
         """
         chosen = thumbnail_member_path(group)
         if self._loader is None or chosen is None or chosen[1] not in SHOWN_TYPES:
             return self._neutral_icon()
+        plain = self._plain_icon(chosen[1])
+        if chosen[1] == "audio" and all(m.has_cover is False for m in group.members):
+            return plain  # known already: nothing to read
         key = self._loader.key(chosen[0], THUMBNAIL_SIDE)
         icon = self._icons.get(key)
         if icon is not None:
@@ -321,7 +356,7 @@ class GroupsModel(QAbstractListModel):
         if self._loader.error(chosen[0], THUMBNAIL_SIDE) is None:
             self._waiting.setdefault(key, set()).add(group.id)
             self._loader.request(chosen[0], THUMBNAIL_SIDE)
-        return self._neutral_icon()
+        return plain
 
     def _remember(self, key: Key, icon: QIcon) -> None:
         self._icons[key] = icon

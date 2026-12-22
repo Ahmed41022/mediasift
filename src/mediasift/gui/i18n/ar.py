@@ -25,6 +25,11 @@ Glossary: one word for each idea, used everywhere.
     similar videos   الفيديوهات المتشابهة
     clip             مقطع مقتطع (المقاطع المقتطعة)
     play / pause     تشغيل / إيقاف مؤقت
+    similar sounds   الأصوات المتشابهة
+    voice note       رسالة صوتية (الرسائل الصوتية)
+    recording        تسجيل
+    tags             الوسوم (وسوم الملف)
+    lossless         بلا فقد
     history          السجل
     overview         نظرة عامة
     job              مهمة
@@ -410,8 +415,8 @@ CATALOG: dict[str, str] = {
     ),
     "Folder:": "المجلد:",
     "Template:": "القالب:",
-    "The folder or the template changed. Press Preview again.": (
-        "تغيّر المجلد أو القالب. اضغط «معاينة» مرة أخرى."
+    "What to organize has changed. Press Preview again.": (
+        "تغيّر ما سيُنظَّم. اضغط «معاينة» مرة أخرى."
     ),
     "Checking the template…": "جارٍ فحص القالب…",
     "Checking the template": "جارٍ فحص القالب",
@@ -644,8 +649,283 @@ CATALOG: dict[str, str] = {
     # --- the stages of finding videos ---
     "Looking at the pictures of each video": "النظر في صور كل فيديو",
     "Loading what is known of the videos": "تحميل ما هو معروف عن الفيديوهات",
-    "Listening to the sound of each video": "الاستماع إلى صوت كل فيديو",
+    "Listening to the sound of each file": "الاستماع إلى صوت كل ملف",
     "Comparing videos": "مقارنة الفيديوهات",
     "Comparing the sound of videos": "مقارنة أصوات الفيديوهات",
     "Reading the details of the files": "قراءة تفاصيل الملفات",
+    # --- sound files: the pages, the list and the details ---
+    "Similar sounds": "الأصوات المتشابهة",
+    "Voice notes": "الرسائل الصوتية",
+    "Same tags": "الوسوم نفسها",
+    "Find similar sounds": "البحث عن الأصوات المتشابهة",
+    "Finding similar sounds": "جارٍ البحث عن الأصوات المتشابهة",
+    "One search fills three pages: Similar sounds, Voice notes and Same tags.": (
+        "بحث واحد يملأ ثلاث صفحات: «الأصوات المتشابهة» و«الرسائل الصوتية» و«الوسوم نفسها»."
+    ),
+    "{groups} groups, only hints": "عدد المجموعات: {groups}، وهي إشارات فقط",
+    "{count} files": "عدد الملفات: {count}",
+    "No copies of one recording were found.": "لم يُعثر على نسخ من تسجيل واحد.",
+    "No copies of voice notes were found.": "لم يُعثر على نسخ من رسائل صوتية.",
+    "No other files with the same artist and title were found.": (
+        "لم يُعثر على ملفات أخرى لها الفنان والعنوان نفسهما."
+    ),
+    "Sound files cannot be read: {problem}. Install {program} ({site}, or your system's "
+    "packages), or set {setting} and {other} in the library's {file}, then open the window "
+    "again.": (
+        "لا يمكن قراءة الملفات الصوتية: {problem}. ثبّت {program} (من {site} أو من حزم نظامك)، "
+        "أو اضبط {setting} و{other} في الملف {file} الخاص بالمكتبة، ثم افتح النافذة من جديد."
+    ),
+    "the file holds no picture": "لا توجد صورة في الملف",
+    "Among {files} sound files: {groups} groups on Similar sounds, {voice} on Voice notes, "
+    "{hints} on Same tags.": (
+        "من بين الملفات الصوتية ({files})، المجموعات في «الأصوات المتشابهة»: {groups}، وفي "
+        "«الرسائل الصوتية»: {voice}، وفي «الوسوم نفسها»: {hints}."
+    ),
+    "Sound files that could not be read: {count}": "ملفات صوتية تعذّرت قراءتها: {count}",
+    "These files are only alike by their tags: the same artist and title. Their sound was not "
+    "found to be the same, and nothing here is ever marked for removal by itself. Listen, then "
+    "decide.": (
+        "تتشابه هذه الملفات في وسومها فقط: الفنان والعنوان نفسهما. لم يتبيّن أن صوتها واحد، "
+        "ولا يُعلَّم أي شيء هنا للإزالة تلقائيًا أبدًا. استمع ثم قرر."
+    ),
+    "Format": "الصيغة",
+    "Lossless": "بلا فقد",
+    "Sample rate": "معدل العينات",
+    "Channels": "القنوات",
+    "mono": "أحادي",
+    "stereo": "مجسّم",
+    "yes": "نعم",
+    "no": "لا",
+    "Artist": "الفنان",
+    "Title": "العنوان",
+    "Album": "الألبوم",
+    "Track": "رقم المقطوعة",
+    "Cover": "الغلاف",
+    # --- how sound files match, and what to listen for ---
+    "The file the others were compared with": "الملف الذي قورنت به الملفات الأخرى",
+    "A copy: the same recording": "نسخة: التسجيل نفسه",
+    "Nearly the same sound": "الصوت نفسه تقريبًا",
+    "starts {seconds} s later": "يبدأ متأخرًا بمقدار {seconds} ثانية",
+    "starts {seconds} s earlier": "يبدأ مبكرًا بمقدار {seconds} ثانية",
+    "holds {percent}% of the compared file": "فيه {percent}% من الملف الذي قورن به",
+    "{percent}% of it is not in the compared file": "{percent}% منه ليس في الملف الذي قورن به",
+    "The lengths differ a lot: probably not the same recording": (
+        "المدتان مختلفتان كثيرًا: ليس التسجيل نفسه على الأرجح"
+    ),
+    "The same artist and title in the tags; the sound was not compared": (
+        "الفنان والعنوان نفسهما في الوسوم؛ ولم يُقارن الصوت"
+    ),
+    "kept: has sound the others lack": "أُبقي عليه: فيه صوت ليس في الملفات الأخرى",
+    "has sound the kept file lacks: check before removing": (
+        "فيه صوت ليس في الملف المُبقى عليه: تحقق قبل الإزالة"
+    ),
+    "may have sound the kept file lacks: check before removing": (
+        "قد يكون فيه صوت ليس في الملف المُبقى عليه: تحقق قبل الإزالة"
+    ),
+    "has sound the compared file lacks: check before removing": (
+        "فيه صوت ليس في الملف الذي قورن به: تحقق قبل الإزالة"
+    ),
+    "nearly the same sound: listen before deciding": "الصوت نفسه تقريبًا: استمع قبل أن تقرر",
+    "same artist and title in the tags, sound not compared: listen before deciding": (
+        "الفنان والعنوان نفسهما في الوسوم ولم يُقارن الصوت: استمع قبل أن تقرر"
+    ),
+    # --- the stages of sounds, tags, organizing and importing ---
+    "Preparing the sounds to be compared": "تجهيز الأصوات للمقارنة",
+    "Comparing sound files": "مقارنة الملفات الصوتية",
+    "Comparing tags": "مقارنة الوسوم",
+    "Checking the tags": "فحص الوسوم",
+    "Looking for tags to fix": "البحث عن وسوم يمكن إصلاحها",
+    "Fixing tags": "إصلاح الوسوم",
+    "Working out the new places": "تحديد الأماكن الجديدة",
+    "Comparing with the library": "المقارنة مع المكتبة",
+    "Copying the files": "نسخ الملفات",
+    # --- the A/B player of sound files ---
+    "Keys: Space play/pause · 1–9 or Left/Right other file, at the same moment · K keep this, "
+    "remove the others · Shift+K keep this only · R remove · U undecided · Down/J next group · "
+    "Up/F previous group · Ctrl+Z undo · Ctrl+Y redo": (
+        f"المفاتيح: المسافة: تشغيل أو إيقاف مؤقت · {key('1–9')} أو {key('←/→')} ملف آخر عند اللحظة "
+        f"نفسها · {key('K')} إبقاء هذا وإزالة الباقي · {key('Shift+K')} إبقاء هذا فقط · {key('R')} "
+        f"إزالة · {key('U')} غير محسوم · {key('↓')} أو {key('J')}: المجموعة التالية · {key('↑')} "
+        f"أو {key('F')}: المجموعة السابقة · {key('Ctrl+Z')} تراجع · {key('Ctrl+Y')} إعادة"
+    ),
+    "Down or J: next group. Up or F: previous group.": (
+        f"{key('↓')} أو {key('J')}: المجموعة التالية. {key('↑')} أو {key('F')}: المجموعة السابقة."
+    ),
+    "silent": "صامت",
+    "peak {level} dB": "الذروة {level} ديسيبل",
+    "Nothing is heard: this computer has no sound output.": (
+        "لا يُسمع شيء: لا يوجد مخرج صوت في هذا الجهاز."
+    ),
+    "Nothing is heard: none of these programs is installed: {programs}.": (
+        "لا يُسمع شيء: لم يُثبَّت أي من هذه البرامج: {programs}."
+    ),
+    "Nothing is heard: the sound output does not work.": "لا يُسمع شيء: مخرج الصوت لا يعمل.",
+    "The waveforms and the position still work.": "رسوم الصوت وموضع التشغيل يعملان مع ذلك.",
+    "Five seconds back": "خمس ثوانٍ إلى الوراء",
+    "Five seconds forward": "خمس ثوانٍ إلى الأمام",
+    "Play or pause (Space). The keys 1 to 9 switch to another file.": (
+        f"تشغيل أو إيقاف مؤقت (المسافة). المفاتيح {key('1–9')} تنتقل إلى ملف آخر."
+    ),
+    "No cover": "بلا غلاف",
+    "Reading the sound…": "جارٍ قراءة الصوت…",
+    "File {number}: {name}": "الملف {number}: {name}",
+    "File {number}, {name}: {reason}": "الملف {number}، {name}: {reason}",
+    "These files are not equally loud. The louder one can seem to sound better.": (
+        "شدة الصوت ليست واحدة في هذه الملفات. وقد يبدو الأعلى صوتًا أفضل."
+    ),
+    "The waveform cannot be shown: {reason}": "لا يمكن عرض رسم الصوت: {reason}",
+    "This file cannot be played: {reason}": "لا يمكن تشغيل هذا الملف: {reason}",
+    # --- organizing music ---
+    "Photos and videos": "الصور والفيديوهات",
+    "Into folders by their dates.": "في مجلدات بحسب تواريخها.",
+    "Music": "الموسيقى",
+    "Into folders by the tags: artist, album, title.": (
+        "في مجلدات بحسب الوسوم: الفنان والألبوم والعنوان."
+    ),
+    "Also move files without artist, album and title (voice notes, recordings)": (
+        "انقل أيضًا الملفات التي بلا فنان ولا ألبوم ولا عنوان (رسائل صوتية وتسجيلات)"
+    ),
+    "Without artist, album and title (voice notes, recordings), so they stay: {count}": (
+        "بلا فنان ولا ألبوم ولا عنوان (رسائل صوتية وتسجيلات)، فتبقى في أماكنها: {count}"
+    ),
+    "Their tags could not be read, so they stay: {count}": (
+        "تعذّرت قراءة وسومها، فتبقى في أماكنها: {count}"
+    ),
+    "Folders where covers, lyrics or playlists stay behind, as only the songs are moved: {count}": (
+        "مجلدات تبقى فيها أغلفة أو كلمات أغانٍ أو قوائم تشغيل، لأن الأغاني وحدها تُنقل: {count}"
+    ),
+    # --- the history of music and tags ---
+    "Tags fixed": "إصلاح الوسوم",
+    "Music organized into {folder}": "تنظيم الموسيقى إلى {folder}",
+    "Bring back the originals of session {number} that are still in the quarantine folder? "
+    "They take their places again, with the tags they had. The files with the fixed tags go "
+    "to the quarantine folder; nothing is overwritten or deleted.": (
+        "إرجاع أصول الجلسة {number} التي ما زالت في مجلد العزل؟ تعود إلى أماكنها بوسومها "
+        "السابقة، وتذهب الملفات ذات الوسوم المُصلَحة إلى مجلد العزل؛ ولا يُكتب فوق أي ملف ولا "
+        "يُحذف."
+    ),
+    "Bring back the original of {count} file(s) of session {number}, with the tags they had "
+    "before? The files with the fixed tags go to the quarantine folder; nothing is "
+    "overwritten or deleted.": (
+        "إرجاع أصول ملفات الجلسة {number} (عددها {count}) بوسومها السابقة؟ وتذهب الملفات ذات "
+        "الوسوم المُصلَحة إلى مجلد العزل؛ ولا يُكتب فوق أي ملف ولا يُحذف."
+    ),
+    "Files whose tags were fixed: {count}": "الملفات التي أُصلحت وسومها: {count}",
+    "The originals are in the quarantine folder.": "الأصول في مجلد العزل.",
+    "Files with their old tags again: {count}": "الملفات التي عادت إليها وسومها السابقة: {count}",
+    "The old tags are back in {done} of {total} files of session {number}.": (
+        "الملفات التي عادت إليها وسومها السابقة من الجلسة {number}: {done} من {total}."
+    ),
+    # --- the Tags page ---
+    "Tags": "الوسوم",
+    "Fix the tags": "إصلاح الوسوم",
+    "Looks for missing and uneven tags in the sound files of the library, and proposes fixes. "
+    "No text is ever changed by itself.": (
+        "تبحث هذه الصفحة عن الوسوم الناقصة وغير المتسقة في الملفات الصوتية بالمكتبة، وتقترح "
+        "إصلاحات. ولا يتغير أي نص تلقائيًا أبدًا."
+    ),
+    "Check the tags": "افحص الوسوم",
+    "Tick all": "تحديد الكل",
+    "Tick none": "إلغاء التحديد",
+    "Fix the ticked tags…": "إصلاح الوسوم المحددة…",
+    "Press Check the tags. Nothing is changed by looking.": (
+        "اضغط «افحص الوسوم». الفحص لا يغيّر شيئًا."
+    ),
+    "Press Check the tags again to see what is left.": "اضغط «افحص الوسوم» مرة أخرى لترى ما بقي.",
+    "Reading the tags…": "جارٍ قراءة الوسوم…",
+    "No tag was changed: {error}": "لم يتغير أي وسم: {error}",
+    "Tag": "الوسم",
+    "Old text": "النص القديم",
+    "New text": "النص الجديد",
+    "File": "الملف",
+    "Why": "السبب",
+    "Album artist": "فنان الألبوم",
+    "Genre": "النوع",
+    "The text was read in the wrong character set": "قُرئ النص بترميز خاطئ",
+    "Other files write the same name this way": "ملفات أخرى تكتب الاسم نفسه هكذا",
+    "it looks the same, but is stored in another form": "يبدو النص واحدًا، لكنه مخزَّن بصيغة أخرى",
+    ", ": "، ",
+    "one folder when music is organized": "مجلد واحد عند تنظيم الموسيقى",
+    "separate folders when music is organized": "مجلدات منفصلة عند تنظيم الموسيقى",
+    "disc {number}": "القرص {number}",
+    "missing: {numbers}": "الناقص: {numbers}",
+    "more than once: {numbers}": "المكرر: {numbers}",
+    "Without artist, album and title (voice notes, recordings): {count}. Organize leaves them "
+    "where they are.": (
+        "بلا فنان ولا ألبوم ولا عنوان (رسائل صوتية وتسجيلات): {count}. يتركها التنظيم في أماكنها."
+    ),
+    "Songs without a title: {count}": "أغانٍ بلا عنوان: {count}",
+    "Songs without an artist: {count}": "أغانٍ بلا فنان: {count}",
+    "Songs without an album: {count}": "أغانٍ بلا ألبوم: {count}",
+    "Songs without a track number: {count}": "أغانٍ بلا رقم مقطوعة: {count}",
+    "Names written in more than one way: {count}": "أسماء كُتبت بأكثر من طريقة: {count}",
+    "Albums with missing or repeated track numbers: {count}": (
+        "ألبومات فيها أرقام مقطوعات ناقصة أو مكررة: {count}"
+    ),
+    "Nothing is missing or uneven in the tags.": "لا نقص ولا اختلاف في الوسوم.",
+    "Left as they are: {count}": "بقيت كما هي: {count}",
+    "Sound files looked at: {files}; files with a proposed fix: {count}.": (
+        "الملفات الصوتية التي فُحصت: {files}، والملفات التي لها إصلاح مقترح: {count}."
+    ),
+    "Tick the fixes you want. Nothing is changed before that.": (
+        "حدّد الإصلاحات التي تريدها. لا يتغير شيء قبل ذلك."
+    ),
+    "Where two spellings are used equally often, the one proposed is a guess.": (
+        "إذا تساوى استعمال كتابتين للاسم فالمقترح مجرد تخمين."
+    ),
+    "Change {tags} tag(s) in {files} file(s)? For each file a copy with the new tags is made "
+    "and checked, then it takes the file's place. The originals go to the quarantine folder, "
+    "and the History page can bring them back.": (
+        "تغيير الوسوم (عددها {tags}) في الملفات (عددها {files})؟ تُصنع لكل ملف نسخة بالوسوم "
+        "الجديدة وتُفحص ثم تأخذ مكان الملف. وتذهب الأصول إلى مجلد العزل، ويمكن إرجاعها من صفحة "
+        "«السجل»."
+    ),
+    "The tags of {done} of {total} files were fixed.": (
+        "الملفات التي أُصلحت وسومها: {done} من {total}."
+    ),
+    "Files that were not reached: {count}": "ملفات لم يصل إليها الدور: {count}",
+    "The originals are in the quarantine folder. To bring them back, open the History page "
+    "and press Undo for session {number}.": (
+        "الأصول في مجلد العزل. ولإرجاعها افتح صفحة «السجل» واضغط «تراجع» للجلسة {number}."
+    ),
+    # --- why the tags of a file stay as they were ---
+    "the tags of this kind of file cannot be changed safely": (
+        "لا يمكن تغيير وسوم هذا النوع من الملفات بأمان"
+    ),
+    "the file has other names (hard links), which would keep the old tags": (
+        "للملف أسماء أخرى (روابط صلبة) كانت ستبقى بالوسوم القديمة"
+    ),
+    "the file has these tags already": "هذه الوسوم موجودة في الملف بالفعل",
+    "this text cannot be written into a tag": "لا يمكن كتابة هذا النص في وسم",
+    "a copy with the new tags would not be the same otherwise": (
+        "النسخة ذات الوسوم الجديدة ستختلف عن الأصل في غير الوسوم"
+    ),
+    "a copy with the new tags would not have the same sound": (
+        "لن يكون صوت النسخة ذات الوسوم الجديدة مطابقًا"
+    ),
+    "a copy with the new tags would not have the same cover": (
+        "لن يكون غلاف النسخة ذات الوسوم الجديدة مطابقًا"
+    ),
+    "a copy with the new tags would not have the same length": (
+        "لن تكون مدة النسخة ذات الوسوم الجديدة مطابقة"
+    ),
+    "a copy with the new tags would not have the same chapters": (
+        "لن تكون فصول النسخة ذات الوسوم الجديدة مطابقة"
+    ),
+    "other tags of the file would be lost": "ستُفقد وسوم أخرى في الملف",
+    "the new tags could not be written": "تعذّرت كتابة الوسوم الجديدة",
+    "the file is broken or cannot be read": "الملف تالف أو تتعذر قراءته",
+    "the file has changed since the last scan: scan again": (
+        "تغيّر الملف منذ آخر فحص: افحص المكتبة مرة أخرى"
+    ),
+    "the file is not in the library any more": "لم يعد الملف في المكتبة",
+    "the file is not there any more": "لم يعد الملف في مكانه",
+    "there is not enough free space on the drive": "لا توجد مساحة كافية على القرص",
+    "the folder is switched off in the library": "المجلد معطَّل في المكتبة",
+    "the folder is read-only": "المجلد للقراءة فقط",
+    "the file is read-only": "الملف للقراءة فقط",
+    "the file is only in the cloud, not on this drive": (
+        "الملف في التخزين السحابي فقط، وليس على هذا القرص"
+    ),
+    "FFmpeg cannot be used": "لا يمكن استخدام برنامج قراءة الصوت والفيديو",
 }

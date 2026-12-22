@@ -14,6 +14,7 @@ pytest.importorskip("PySide6", reason="the window needs PySide6: pip install -e 
 from mediasift.api import Library
 from mediasift.gui import i18n
 from mediasift.gui.worker import LibraryWorker
+from tests.gui.sound_support import FakeOutput
 from tests.media.tree import Expected, build_tree
 
 WAIT_MS = 20_000
@@ -67,6 +68,27 @@ def widgets_really_deleted() -> Iterator[None]:
         QCoreApplication.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
         app.processEvents()
         gc.collect()
+
+
+@pytest.fixture(autouse=True)
+def no_sound_device(monkeypatch: pytest.MonkeyPatch) -> list[FakeOutput]:
+    """No test can open a sound device, not even by mistake: what the window plays goes to a
+    fake output, and the real functions of Windows cannot be reached. The outputs made."""
+    from mediasift.gui import sound
+
+    made: list[FakeOutput] = []
+
+    def fake() -> FakeOutput:
+        made.append(FakeOutput())
+        return made[-1]
+
+    def forbidden(*_: object) -> None:
+        raise AssertionError("a test reached for a real sound device")
+
+    monkeypatch.setattr(sound, "default_output", fake)
+    monkeypatch.setattr(sound, "_load_winmm", forbidden)
+    monkeypatch.setattr(sound, "_PROGRAMS", ())
+    return made
 
 
 @pytest.fixture(autouse=True)

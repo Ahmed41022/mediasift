@@ -8,12 +8,14 @@ from datetime import datetime
 
 from mediasift.api import (
     AUDIO_KINDS,
+    AUDIO_TAGS,
     BURST,
     EXACT,
-    KINDS,
     SIMILAR,
+    SIMILAR_AUDIO,
     SIMILAR_VIDEO,
     VIDEO_CLIP,
+    VOICE_NOTE,
     JobCancelled,
     JobContext,
     Library,
@@ -27,8 +29,10 @@ from mediasift.api import (
 from mediasift.gui.i18n import is_right_to_left, isolate_left_to_right, tr
 
 __all__ = [
-    "SHOWN_KINDS",
+    "FFMPEG_KINDS",
+    "SOUND_KINDS",
     "VIDEO_KINDS",
+    "WARNING_STYLE",
     "centre_first",
     "clock",
     "describe_error",
@@ -38,15 +42,22 @@ __all__ = [
     "human_size",
     "kind_title",
     "no_ffmpeg_text",
+    "one_search_text",
     "reader_problem",
     "time_range",
     "when",
 ]
 
-SHOWN_KINDS = tuple(kind for kind in KINDS if kind not in AUDIO_KINDS)
-"""The kinds of group that have a page in the window. Sound files have none yet."""
 VIDEO_KINDS = frozenset({SIMILAR_VIDEO, VIDEO_CLIP})
 """The kinds of group whose files are videos, played in the video compare view."""
+SOUND_KINDS = frozenset(AUDIO_KINDS)
+"""The kinds of group whose files are sound files, played in the A/B player."""
+WARNING_STYLE = (
+    "font-weight: bold; background: #fff1c2; color: #5c3b00; padding: 4px 6px; border-radius: 3px;"
+)
+"""As the panes mark a member that must be looked at: words in bold, not only a colour."""
+FFMPEG_KINDS = VIDEO_KINDS | SOUND_KINDS
+"""The kinds of group that need ffmpeg to be found and played."""
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +70,9 @@ def kind_title(kind: str) -> str:
         BURST: tr("Bursts"),
         SIMILAR_VIDEO: tr("Similar videos"),
         VIDEO_CLIP: tr("Clips"),
+        SIMILAR_AUDIO: tr("Similar sounds"),
+        VOICE_NOTE: tr("Voice notes"),
+        AUDIO_TAGS: tr("Same tags"),
     }
     return titles.get(kind, kind)
 
@@ -73,7 +87,12 @@ def centre_first(members: tuple[MemberInfo, ...]) -> list[MemberInfo]:
 
 
 def find_button_text(kind: str) -> str:
-    """The name of the button that finds this kind of group, on the Overview and its page."""
+    """The name of the button that finds this kind of group, on the Overview and its page.
+
+    One search finds the three kinds of sound group, so they share one button.
+    """
+    if kind in SOUND_KINDS:
+        return tr("Find similar sounds")
     names = {
         EXACT: tr("Find duplicates"),
         SIMILAR: tr("Find similar pictures"),
@@ -86,6 +105,8 @@ def find_button_text(kind: str) -> str:
 
 def find_label(kind: str) -> str:
     """The job's name in the job panel while it finds this kind of group."""
+    if kind in SOUND_KINDS:
+        return tr("Finding similar sounds")
     labels = {
         EXACT: tr("Finding duplicates"),
         SIMILAR: tr("Finding similar pictures"),
@@ -98,6 +119,8 @@ def find_label(kind: str) -> str:
 
 def find_work(kind: str) -> Callable[[Library, JobContext], object]:
     """The job that finds groups of ``kind``; its answer is the library's summary."""
+    if kind in SOUND_KINDS:
+        return lambda library, job: library.find_audio(job)
     searches: dict[str, Callable[[Library, JobContext], object]] = {
         EXACT: lambda library, job: library.find_exact(job),
         SIMILAR: lambda library, job: library.find_similar(job=job),
@@ -109,7 +132,7 @@ def find_work(kind: str) -> Callable[[Library, JobContext], object]:
 
 
 def clock(seconds: float) -> str:
-    """A time in a video (``0:07``), kept left to right inside any sentence.
+    """A time in a video or a sound (``0:07``), kept left to right inside any sentence.
 
     Times are digits and colons: in an Arabic line the bidi algorithm would otherwise be free
     to move the colon, and a range (``0:12–0:27``) could read backwards.
@@ -124,12 +147,29 @@ def time_range(start: float, end: float) -> str:
     return isolate_left_to_right(text) if is_right_to_left() else text
 
 
-def no_ffmpeg_text(problem: str) -> str:
-    """What a video page says when ffmpeg cannot be used, and what to do about it.
+def one_search_text() -> str:
+    """Said wherever sound files are searched, as each page has the same Find button."""
+    return tr("One search fills three pages: Similar sounds, Voice notes and Same tags.")
+
+
+def no_ffmpeg_text(problem: str, kind: str = SIMILAR_VIDEO) -> str:
+    """What a page of videos or sounds says when ffmpeg cannot be used, and what to do about it.
 
     The program, the site, the setting and the file are names typed as they are, so they are
     filled in rather than translated.
     """
+    if kind in SOUND_KINDS:
+        return tr(
+            "Sound files cannot be read: {problem}. Install {program} ({site}, or your system's "
+            "packages), or set {setting} and {other} in the library's {file}, then open the "
+            "window again.",
+            problem=problem,
+            program="FFmpeg",
+            site="ffmpeg.org",
+            setting="[tools] ffmpeg",
+            other="ffprobe",
+            file="config.toml",
+        )
     return tr(
         "Videos cannot be read: {problem}. Install {program} ({site}, or your system's "
         "packages), or set {setting} and {other} in the library's {file}, then open the "
@@ -158,6 +198,7 @@ def reader_problem(kind: str) -> str | None:
         "io": tr("the file could not be read from the disk"),
         "too_large": tr("the picture is too large to open"),
         "timeout": tr("reading the file took too long"),
+        "no_picture": tr("the file holds no picture"),
     }
     return reasons.get(kind)
 

@@ -13,10 +13,9 @@ from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 from pytestqt.qtbot import QtBot
 
-from mediasift.api import EXACT, ExitCode, Library, Progress
+from mediasift.api import EXACT, KINDS, ExitCode, Library, Progress
 from mediasift.gui import app as app_module
 from mediasift.gui import i18n
-from mediasift.gui.common import SHOWN_KINDS
 from mediasift.gui.i18n import ar, tr
 from mediasift.gui.jobs import JobPanel
 from mediasift.gui.main_window import HISTORY, MainWindow, use_language
@@ -53,7 +52,7 @@ def _open_window(qtbot: QtBot, worker: LibraryWorker) -> MainWindow:
 
 def _load_every_page(qtbot: QtBot, window: MainWindow) -> None:
     """Show each page until what it reads is in: groups, the compared files, the history."""
-    for kind in SHOWN_KINDS:
+    for kind in KINDS:
         window.show_page(kind)
         review = window.reviews[kind]
         qtbot.waitUntil(

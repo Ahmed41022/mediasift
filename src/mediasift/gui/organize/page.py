@@ -1,5 +1,8 @@
 """The Organize page: pick a folder and a template, preview every move, then move the files.
 
+Photos and videos are filed by their dates and music by its tags. Each has its own template,
+and they are never moved together: a song has no date worth a folder, and a photo no album.
+
 Nothing changes on disk until the person has seen the table and said yes. The plan is made
 by a job on the library worker and comes back whole; the table shows the first few thousand
 rows and says how many are left. Moving is a job too, and its result tells where to find
@@ -9,11 +12,13 @@ Undo (the History page), since every move is logged first.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -22,36 +27,67 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QRadioButton,
     QTableView,
     QVBoxLayout,
     QWidget,
 )
 
 from mediasift.api import (
+    MUSIC_TEMPLATE,
     ORGANIZE_TEMPLATE,
+    SIMILAR_AUDIO,
     JobContext,
     Library,
     OrganizeInfo,
     OrganizePlanInfo,
+    ffmpeg_problem,
 )
 from mediasift.api import check_template as api_check_template
-from mediasift.gui.common import describe_error
-from mediasift.gui.i18n import tr
-from mediasift.gui.organize.model import COLUMNS, PlanModel
+from mediasift.gui.common import describe_error, no_ffmpeg_text
+from mediasift.gui.i18n import isolate_in_rtl, tr
+from mediasift.gui.organize.model import COLUMNS, DATE, DATE_SOURCE, PlanModel
 from mediasift.gui.organize.text import (
+    MUSIC_FIELDS,
+    TAGS_UNREAD,
     TEMPLATE_FIELDS,
     confirmation_text,
     describe_result,
     left_out_text,
+    leftovers_text,
     plan_summary,
 )
+from mediasift.gui.waveforms import let_go_of_files
 from mediasift.gui.worker import LibraryWorker
 
 FolderChooser = Callable[[QWidget], str | None]
 Confirmer = Callable[[QWidget, str], bool]
 
+PICTURE_TYPES = ("image", "video")
 CHECK_DELAY_MS = 300
 LEFT_OUT_LINES = 200
+
+
+@dataclass(frozen=True, slots=True)
+class Wanted:
+    """What to plan and to do: the table on show belongs to one of these."""
+
+    target: str
+    template: str
+    music: bool = False
+    include_untagged: bool = False
+
+    def plan(self, library: Library, job: JobContext) -> OrganizePlanInfo:
+        if self.music:
+            return library.music_plan(self.target, self.template, None, self.include_untagged, job)
+        return library.organize_plan(self.target, self.template, None, PICTURE_TYPES, job)
+
+    def organize(self, library: Library, job: JobContext) -> tuple[OrganizePlanInfo, OrganizeInfo]:
+        if self.music:
+            return library.organize_music(
+                self.target, self.template, None, self.include_untagged, job
+            )
+        return library.organize(self.target, self.template, None, PICTURE_TYPES, job)
 
 
 def ask_for_target(parent: QWidget) -> str | None:
@@ -93,7 +129,8 @@ class OrganizePage(QWidget):
         self.choose_folder: FolderChooser = ask_for_target
         self.confirm: Confirmer = ask_to_confirm
         self.plan: OrganizePlanInfo | None = None
-        self._planned_for: tuple[str, str] | None = None
+        self._planned_for: Wanted | None = None
+        self._other_template = MUSIC_TEMPLATE  # of the choice that is not on show
         self._generation = 0
         self._check_generation = 0
         self._template_error: str | None = None
@@ -106,6 +143,8 @@ class OrganizePage(QWidget):
         self._check_timer.timeout.connect(self.check_template)
         self.target_edit.textChanged.connect(self._inputs_changed)
         self.template_edit.textChanged.connect(self._template_changed)
+        self.music_radio.toggled.connect(self._choice_changed)
+        self.untagged_box.toggled.connect(lambda _on: self._inputs_changed())
         worker.busy_changed.connect(self._update_buttons)
         self._update_buttons()
 
@@ -121,6 +160,19 @@ class OrganizePage(QWidget):
         self.choose_button.setObjectName("organizeChoose")
         self.choose_button.clicked.connect(self.choose_target)
 
+        self.pictures_radio = QRadioButton(tr("Photos and videos"))
+        self.pictures_radio.setObjectName("organizePictures")
+        self.pictures_radio.setToolTip(tr("Into folders by their dates."))
+        self.pictures_radio.setChecked(True)
+        self.music_radio = QRadioButton(tr("Music"))
+        self.music_radio.setObjectName("organizeMusic")
+        self.music_radio.setToolTip(tr("Into folders by the tags: artist, album, title."))
+        self.untagged_box = QCheckBox(
+            tr("Also move files without artist, album and title (voice notes, recordings)")
+        )
+        self.untagged_box.setObjectName("organizeUntagged")
+        self.untagged_box.hide()
+
         self.template_edit = QLineEdit(ORGANIZE_TEMPLATE)
         self.template_edit.setObjectName("organizeTemplate")
         self.template_edit.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
@@ -130,9 +182,9 @@ class OrganizePage(QWidget):
         self.template_status = QLabel(tr("The template is valid."))
         self.template_status.setObjectName("organizeTemplateStatus")
         self.template_status.setWordWrap(True)
-        hint = QLabel(tr("Fields you can use: {fields}", fields=TEMPLATE_FIELDS))
-        hint.setObjectName("organizeTemplateHint")
-        hint.setWordWrap(True)
+        self.hint = QLabel(tr("Fields you can use: {fields}", fields=TEMPLATE_FIELDS))
+        self.hint.setObjectName("organizeTemplateHint")
+        self.hint.setWordWrap(True)
 
         self.preview_button = QPushButton(tr("Preview"))
         self.preview_button.setObjectName("organizePreview")
@@ -151,6 +203,7 @@ class OrganizePage(QWidget):
         self.table.setModel(self.model)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setWordWrap(False)  # a wrapped path shows its drive and nothing else
         self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
@@ -161,6 +214,10 @@ class OrganizePage(QWidget):
         self.more_label = QLabel("")
         self.more_label.setObjectName("organizeMore")
         self.more_label.setWordWrap(True)
+        self.leftovers = QLabel("")
+        self.leftovers.setObjectName("organizeLeftovers")
+        self.leftovers.setWordWrap(True)
+        self.leftovers.hide()
         self.left_out = QPlainTextEdit()
         self.left_out.setObjectName("organizeLeftOut")
         self.left_out.setReadOnly(True)
@@ -171,6 +228,11 @@ class OrganizePage(QWidget):
         self.result.setMaximumHeight(110)
         self.result.hide()
 
+        choice_row = QHBoxLayout()
+        choice_row.addWidget(self.pictures_radio)
+        choice_row.addWidget(self.music_radio)
+        choice_row.addWidget(self.untagged_box)
+        choice_row.addStretch(1)
         target_row = QHBoxLayout()
         target_row.addWidget(QLabel(tr("Folder:")))
         target_row.addWidget(self.target_edit, 1)
@@ -185,14 +247,16 @@ class OrganizePage(QWidget):
         buttons.addStretch(1)
 
         layout = QVBoxLayout(self)
+        layout.addLayout(choice_row)
         layout.addLayout(target_row)
         layout.addLayout(template_row)
         layout.addWidget(self.template_status)
-        layout.addWidget(hint)
+        layout.addWidget(self.hint)
         layout.addLayout(buttons)
         layout.addWidget(self.summary)
         layout.addWidget(self.table, 1)
         layout.addWidget(self.more_label)
+        layout.addWidget(self.leftovers)
         layout.addWidget(self.left_out)
         layout.addWidget(self.result)
 
@@ -206,18 +270,41 @@ class OrganizePage(QWidget):
     def template(self) -> str:
         return self.template_edit.text()
 
+    @property
+    def music(self) -> bool:
+        """True when music is organized, by its tags; else photos and videos, by dates."""
+        return self.music_radio.isChecked()
+
+    @property
+    def wanted(self) -> Wanted:
+        untagged = self.music and self.untagged_box.isChecked()
+        return Wanted(self.target, self.template, self.music, untagged)
+
+    def _choice_changed(self, music: bool) -> None:
+        """Each choice keeps its own template, as typed."""
+        shown, self._other_template = self._other_template, self.template
+        self.untagged_box.setVisible(music)
+        self.hint.setText(
+            tr("Fields you can use: {fields}", fields=MUSIC_FIELDS if music else TEMPLATE_FIELDS)
+        )
+        for column in (DATE, DATE_SOURCE):
+            self.table.setColumnHidden(column, music)  # music is not filed by a date
+        self.template_edit.setText(shown)
+        self._inputs_changed()
+
     def choose_target(self) -> None:
         chosen = self.choose_folder(self)
         if chosen:
             self.target_edit.setText(chosen)
 
     def use_default_template(self) -> None:
-        self.template_edit.setText(ORGANIZE_TEMPLATE)
+        self.template_edit.setText(MUSIC_TEMPLATE if self.music else ORGANIZE_TEMPLATE)
 
     def _inputs_changed(self, _text: str = "") -> None:
-        """Another folder or template makes the table on show out of date: it is dropped."""
-        if self.plan is not None and self._planned_for != (self.target, self.template):
-            self._clear_preview(tr("The folder or the template changed. Press Preview again."))
+        """Another folder, template or choice makes the table on show out of date: it is
+        dropped, and so is one still on its way."""
+        if self._planned_for is not None and self._planned_for != self.wanted:
+            self._clear_preview(tr("What to organize has changed. Press Preview again."))
         self._update_buttons()
 
     def _template_changed(self, _text: str) -> None:
@@ -266,31 +353,40 @@ class OrganizePage(QWidget):
         """Make the plan as a job and show it in the table. Nothing changes on disk."""
         if not self.can_preview():
             return
-        target, template = self.target, self.template
+        wanted = self.wanted
         self._clear_preview(tr("Reading what would move…"))  # also makes a new generation
+        self._planned_for = wanted
         generation = self._generation
         self.result.hide()
 
-        def work(library: Library, job: JobContext) -> OrganizePlanInfo:
-            return library.organize_plan(target, template, None, None, job)
+        def work(library: Library, job: JobContext) -> tuple[OrganizePlanInfo, str | None]:
+            plan = wanted.plan(library, job)
+            unread = any(refusal.code == TAGS_UNREAD for refusal in plan.refused)
+            return plan, ffmpeg_problem() if unread else None
 
         self.worker.submit(
             tr("Planning where the files would go"),
             work,
-            on_done=partial(self._planned, generation, target, template),
+            on_done=partial(self._planned, generation),
             on_error=partial(self._plan_failed, generation),
             quiet=False,
         )
         self._update_buttons()
 
-    def _planned(self, generation: int, target: str, template: str, plan: object) -> None:
-        if generation != self._generation or not isinstance(plan, OrganizePlanInfo):
+    def _planned(self, generation: int, answer: object) -> None:
+        if generation != self._generation or not isinstance(answer, tuple):
+            return
+        plan, problem = answer
+        if not isinstance(plan, OrganizePlanInfo):
             return
         self.plan = plan
-        self._planned_for = (target, template)
         moves = plan.moves
         self.model.set_files(moves)
-        self.summary.setText(plan_summary(plan))
+        why = [] if problem is None else [no_ffmpeg_text(problem, SIMILAR_AUDIO)]
+        self.summary.setText("\n".join([plan_summary(plan), *why]))
+        self.leftovers.setText(leftovers_text(plan))
+        self.leftovers.setToolTip("\n".join(isolate_in_rtl(f) for f in plan.leftovers[:40]))
+        self.leftovers.setVisible(bool(plan.leftovers))
         hidden = len(moves) - self.model.rowCount()
         self.more_label.setText(
             tr(
@@ -321,6 +417,7 @@ class OrganizePage(QWidget):
         self.more_label.setText("")
         self.left_out.setPlainText("")
         self.left_out.hide()
+        self.leftovers.hide()
 
     # --- organizing ---
 
@@ -328,24 +425,24 @@ class OrganizePage(QWidget):
         return (
             self.plan is not None
             and bool(self.plan.moves)
-            and self._planned_for == (self.target, self.template)
+            and self._planned_for == self.wanted
             and not self.worker.busy
             and not self._busy
         )
 
     def organize(self) -> None:
         """Ask, then move the files as a job. Answering no changes nothing."""
-        plan, planned_for = self.plan, self._planned_for
-        if plan is None or planned_for is None or not self.can_organize():
+        plan, wanted = self.plan, self._planned_for
+        if plan is None or wanted is None or not self.can_organize():
             return
         if not self.confirm(self, confirmation_text(plan)):
             return
-        target, template = planned_for
         self._busy = True
         self.summary.setText(tr("Moving the files…"))
 
         def work(library: Library, job: JobContext) -> tuple[OrganizePlanInfo, OrganizeInfo]:
-            return library.organize(target, template, None, None, job)
+            let_go_of_files()  # Windows moves no file that is still being played or read
+            return wanted.organize(library, job)
 
         self.worker.submit(
             tr("Organizing the files"),

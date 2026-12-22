@@ -259,7 +259,7 @@ def test_the_window_has_the_page_after_organize(qtbot: QtBot, worker: LibraryWor
     window = MainWindow(worker)
     qtbot.addWidget(window)
     names = [window.nav.item(row).text() for row in range(window.nav.count())]
-    assert names[-3:] == [tr("Organize"), tr("Import"), tr("History")]
+    assert names[-4:] == [tr("Organize"), tr("Tags"), tr("Import"), tr("History")]
     window.show_page(IMPORT)
     assert window.current_page == IMPORT and window.stack.currentWidget() is window.importing
 

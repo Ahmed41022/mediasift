@@ -289,12 +289,22 @@ def test_a_refused_folder_is_said_and_nothing_moves(
 def test_the_window_has_the_page_after_the_review_pages(
     qtbot: QtBot, worker: LibraryWorker
 ) -> None:
-    """The review pages stay together, pictures then videos; Organize follows the last."""
+    """The review pages stay together, pictures, videos, then sounds; Organize follows."""
     window = MainWindow(worker)
     qtbot.addWidget(window)
     names = [window.nav.item(row).text() for row in range(window.nav.count())]
-    assert names[-6:-2] == [tr("Bursts"), tr("Similar videos"), tr("Clips"), tr("Organize")]
-    assert names[-2:] == [tr("Import"), tr("History")]
+    assert names[names.index(tr("Bursts")) :] == [
+        tr("Bursts"),
+        tr("Similar videos"),
+        tr("Clips"),
+        tr("Similar sounds"),
+        tr("Voice notes"),
+        tr("Same tags"),
+        tr("Organize"),
+        tr("Tags"),
+        tr("Import"),
+        tr("History"),
+    ]
     window.show_page(ORGANIZE)
     assert window.current_page == ORGANIZE and window.stack.currentWidget() is window.organize
 
@@ -345,6 +355,6 @@ def test_organizing_survives_a_change_of_language(qtbot: QtBot, worker: LibraryW
     try:
         window.set_language(i18n.ARABIC)
         assert window.current_page == ORGANIZE and window.organize.isRightToLeft()
-        assert window.nav.item(window.nav.count() - 3).text() == ar.CATALOG["Organize"]
+        assert window.nav.currentItem().text() == ar.CATALOG["Organize"]
     finally:
         window.set_language(i18n.ENGLISH)

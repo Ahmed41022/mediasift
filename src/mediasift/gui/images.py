@@ -2,8 +2,9 @@
 
 ``api.load_image`` needs no open library, so a pool of plain Python threads decodes; the GUI
 thread turns the pixels into a ``QImage`` and keeps the most recently used ones. Frames of a
-video for the player (``api.load_video_frame``) go the same way, keyed by their time as well:
-one design for every picture the window shows.
+video for the player (``api.load_video_frame``) go the same way, keyed by their time as well,
+and so do the outlines of sounds (``gui.waveforms``): one design for all that the window
+decodes to show it (``Loader``).
 
 No Qt object belongs to a decoding thread or to a page's lifetime here: the threads are plain
 Python, and they report through one Qt object made once for the whole program. A page (and its
@@ -31,19 +32,25 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_for
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import shiboken6
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage
 
-from mediasift.api import ImageData, MediaSiftError, load_image, load_video_frame
+from mediasift.api import ImageData, JobCancelled, MediaSiftError, load_image, load_video_frame
 from mediasift.gui.common import describe_error
 
 PICTURE = -1
 """The time part of a key that asks for the picture itself (a video's poster), not a frame."""
 
 Key = tuple[str, int, int]  # (path, max side, milliseconds into a video or PICTURE)
+
+Work = Callable[[], object]
+"""What a decoding thread does for one key. It must not touch Qt, nor hold a loader or a
+widget: the last reference to one must never be let go of on that thread."""
 
 FrameSource = Callable[[Path, float, int], ImageData]
 """Decodes the frame of a video at a time: ``(path, seconds, max side)``. Called on a decoding
@@ -61,11 +68,13 @@ def to_qimage(image: ImageData) -> QImage:
 
 
 class _Signals(QObject):
-    done = Signal(int, object, object, object)  # loader number, key, ImageData or None, error
+    done = Signal(
+        int, object, object, object
+    )  # loader number, key, what was decoded or None, error
 
 
 _numbers = itertools.count(1)
-_loaders: dict[int, weakref.ref[ImageLoader]] = {}
+_loaders: dict[int, weakref.ref[Loader]] = {}
 _executor = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="mediasift-pictures")
 _pending: set[Future[None]] = set()
 _pending_lock = threading.Lock()
@@ -81,29 +90,27 @@ def _reporter() -> _Signals:
     return _signals
 
 
-def _deliver(number: int, key: object, image: object, error: object) -> None:
+def _deliver(number: int, key: object, value: object, error: object) -> None:
     ref = _loaders.get(number)
     loader = None if ref is None else ref()
     if loader is None or not shiboken6.isValid(loader):
         _loaders.pop(number, None)
         return
-    loader._done(key, image, error)
+    loader._done(key, value, error)
 
 
-def _decode(signals: _Signals, number: int, key: Key, frames: FrameSource) -> None:
-    """Runs on a decoding thread: read the picture, report it (or why not) to the GUI thread."""
-    path, side, at = key
+def _decode(signals: _Signals, number: int, key: Key, work: Work) -> None:
+    """Runs on a decoding thread: do the work, report it (or why not) to the GUI thread."""
     try:
-        if at == PICTURE:
-            image = load_image(Path(path), side)
-        else:
-            image = frames(Path(path), at / 1000, side)
+        value = work()
+    except JobCancelled:
+        signals.done.emit(number, key, None, None)
     except MediaSiftError as exc:
         signals.done.emit(number, key, None, describe_error(exc))
     except (OSError, ValueError, MemoryError) as exc:
         signals.done.emit(number, key, None, str(exc))
     else:
-        signals.done.emit(number, key, image, None)
+        signals.done.emit(number, key, value, None)
 
 
 def _forget(future: Future[None]) -> None:
@@ -164,17 +171,101 @@ def wait_for_pictures(msecs: int = 30_000) -> bool:
     return not not_done
 
 
-class ImageLoader(QObject):
-    """Loads pictures by path and size; ``loaded`` or ``failed`` follows each new request.
+class Loader(QObject):
+    """Decodes by key off the GUI thread; ``loaded`` or ``failed`` follows each new request.
 
-    A request already in the cache answers at once through ``cached``; one already being
+    A request already in the cache answers at once through ``cached_key``; one already being
     decoded is not decoded twice. Errors are remembered too, so a broken file is read once.
+    A kind of loader says what to do for a key (``_work``) and what to keep of the answer
+    (``_keep``).
+    """
+
+    loaded = Signal(object, object)  # key, what is kept
+    failed = Signal(object, str)  # key, message
+
+    def __init__(self, capacity: int, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        if capacity < 1:
+            raise ValueError("capacity must be at least 1")
+        self.capacity = capacity
+        self._cache: OrderedDict[Key, Any] = OrderedDict()
+        self._errors: dict[Key, str] = {}
+        self._waiting: set[Key] = set()
+        self._signals = _reporter()
+        self._number = next(_numbers)
+        _loaders[self._number] = weakref.ref(self)
+
+    def _work(self, key: Key) -> Work:
+        """What a decoding thread does for ``key``; see ``Work`` for what it may hold."""
+        raise NotImplementedError
+
+    def _keep(self, value: object) -> object | None:
+        """What goes into the cache, made on the GUI thread; None when ``value`` is no answer."""
+        return value
+
+    def error_key(self, key: Key) -> str | None:
+        return self._errors.get(key)
+
+    def request_key(self, key: Key) -> Key:
+        """Start decoding unless it is cached, failed before or already on its way."""
+        if key in self._cache or key in self._errors or key in self._waiting:
+            return key
+        self._waiting.add(key)
+        future = _executor.submit(_decode, self._signals, self._number, key, self._work(key))
+        with _pending_lock:
+            _pending.add(future)
+        future.add_done_callback(_forget)
+        return key
+
+    def _cached(self, key: Key) -> Any:
+        value = self._cache.get(key)
+        if value is not None:
+            self._cache.move_to_end(key)
+        return value
+
+    def forget(self) -> None:
+        """Empty the cache, for example after files changed on disk."""
+        self._cache.clear()
+        self._errors.clear()
+
+    def wait(self, msecs: int = 30_000) -> bool:
+        """Wait for everything being decoded to finish (tests, freeing files, shutting down)."""
+        return wait_for_pictures(msecs)
+
+    def is_waiting(self, key: Key) -> bool:
+        """True while ``key`` is being decoded."""
+        return key in self._waiting
+
+    def _done(self, key: object, value: object, error: object) -> None:
+        if not isinstance(key, tuple):
+            return
+        self._waiting.discard(key)
+        if value is None and error is None:
+            return  # cancelled: nobody waits for it any more
+        kept = None if value is None else self._keep(value)
+        if kept is not None:
+            self._cache[key] = kept
+            self._cache.move_to_end(key)
+            while len(self._cache) > self.capacity:
+                self._cache.popitem(last=False)
+            self.loaded.emit(key, kept)
+        else:
+            message = error if isinstance(error, str) else "cannot be shown"
+            self._errors[key] = message
+            self.failed.emit(key, message)
+
+
+def _picture_work(key: Key, frames: FrameSource) -> ImageData:
+    path, side, at = key
+    return load_image(Path(path), side) if at == PICTURE else frames(Path(path), at / 1000, side)
+
+
+class ImageLoader(Loader):
+    """Loads pictures by path and size, kept as ``QImage``.
+
     ``request_frame`` and ``cached_frame`` do the same for a video's frame at a time, decoded
     by ``frames`` (``api.load_video_frame`` unless a test gives another).
     """
-
-    loaded = Signal(object, object)  # key, QImage
-    failed = Signal(object, str)  # key, message
 
     def __init__(
         self,
@@ -183,17 +274,14 @@ class ImageLoader(QObject):
         *,
         frames: FrameSource = load_video_frame,
     ) -> None:
-        super().__init__(parent)
-        if capacity < 1:
-            raise ValueError("capacity must be at least 1")
-        self.capacity = capacity
+        super().__init__(capacity, parent)
         self._frames = frames
-        self._cache: OrderedDict[Key, QImage] = OrderedDict()
-        self._errors: dict[Key, str] = {}
-        self._waiting: set[Key] = set()
-        self._signals = _reporter()
-        self._number = next(_numbers)
-        _loaders[self._number] = weakref.ref(self)
+
+    def _work(self, key: Key) -> Work:
+        return partial(_picture_work, key, self._frames)
+
+    def _keep(self, value: object) -> object | None:
+        return to_qimage(value) if isinstance(value, ImageData) else None
 
     @staticmethod
     def key(path: str | Path, max_side: int) -> Key:
@@ -213,16 +301,11 @@ class ImageLoader(QObject):
         return self.cached_key(self.frame_key(path, max_side, at))
 
     def cached_key(self, key: Key) -> QImage | None:
-        image = self._cache.get(key)
-        if image is not None:
-            self._cache.move_to_end(key)
-        return image
+        image = self._cached(key)
+        return image if isinstance(image, QImage) else None
 
     def error(self, path: str | Path, max_side: int) -> str | None:
         return self.error_key(self.key(path, max_side))
-
-    def error_key(self, key: Key) -> str | None:
-        return self._errors.get(key)
 
     def request(self, path: str | Path, max_side: int) -> Key:
         """Start decoding unless it is cached, failed before or already on its way."""
@@ -231,42 +314,3 @@ class ImageLoader(QObject):
     def request_frame(self, path: str | Path, max_side: int, at: float) -> Key:
         """Start decoding the frame at ``at`` seconds, as ``request`` does a picture."""
         return self.request_key(self.frame_key(path, max_side, at))
-
-    def request_key(self, key: Key) -> Key:
-        if key in self._cache or key in self._errors or key in self._waiting:
-            return key
-        self._waiting.add(key)
-        future = _executor.submit(_decode, self._signals, self._number, key, self._frames)
-        with _pending_lock:
-            _pending.add(future)
-        future.add_done_callback(_forget)
-        return key
-
-    def forget(self) -> None:
-        """Empty the cache, for example after files changed on disk."""
-        self._cache.clear()
-        self._errors.clear()
-
-    def wait(self, msecs: int = 30_000) -> bool:
-        """Wait for every picture being decoded to finish (tests and shutting down)."""
-        return wait_for_pictures(msecs)
-
-    def is_waiting(self, key: Key) -> bool:
-        """True while ``key`` is being decoded."""
-        return key in self._waiting
-
-    def _done(self, key: object, image: object, error: object) -> None:
-        if not isinstance(key, tuple):
-            return
-        self._waiting.discard(key)
-        if isinstance(image, ImageData):
-            converted = to_qimage(image)
-            self._cache[key] = converted
-            self._cache.move_to_end(key)
-            while len(self._cache) > self.capacity:
-                self._cache.popitem(last=False)
-            self.loaded.emit(key, converted)
-        else:
-            message = error if isinstance(error, str) else "cannot be shown"
-            self._errors[key] = message
-            self.failed.emit(key, message)
