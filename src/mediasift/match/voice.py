@@ -189,7 +189,8 @@ class VoiceNoteMatcher:
     """Groups near-exact copies of voice notes among the present files of enabled roots.
 
     ``channels``: how many channels a file has, by file id, where that is known. Give the
-    audio matcher the same, or the two may disagree about whose a file is.
+    audio matcher the same, or the two may disagree about whose a file is. ``finder``: the one
+    the audio matcher uses too, so that the pairs are searched once.
     """
 
     kind = MatchKind.VOICE_NOTE
@@ -203,11 +204,13 @@ class VoiceNoteMatcher:
         include_exact: bool = False,
         channels: Mapping[int, int] | None = None,
         workers: int = 0,
+        finder: SoundFinder | None = None,
     ) -> None:
         self._db = db
         self._include_exact = include_exact
         self._channels = channels
         self._workers = workers
+        self._finder = finder
 
     def run(self, job: JobContext) -> VoiceNoteResult:
         """Compute lacking fingerprints, compare, and replace the stored voice-note groups.
@@ -217,8 +220,8 @@ class VoiceNoteMatcher:
         fingerprints = ensure_audio_fingerprints(
             self._db, job, media_types=(MediaType.AUDIO,), workers=self._workers
         )
-        finder = SoundFinder(self._db)
-        found = finder.find(job)
+        finder = self._finder or SoundFinder(self._db)
+        found = finder.pairs(job)
         with job.stage(STAGE_GROUPS) as stage:
             voice = voice_sounds(self._db, found, self._channels)
             others = frozenset(range(len(found.sounds))) - voice.rows

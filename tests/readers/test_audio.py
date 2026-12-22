@@ -52,10 +52,11 @@ MORE = {
     "composer": "Rahbani",
     "compilation": "1",
 }
-# What each format can hold through ffmpeg. WAV's own tags are few; raw AMR has none.
+# What each format can hold through ffmpeg. WAV's own tags are few; ffmpeg reads none
+# from a 3GP file, and raw AMR has none.
 _FEW = ("title", "artist", "album", "track", "genre", "date")
 _ALL = (*ENGLISH, *MORE)
-FIELDS = dict.fromkeys(AUDIO_EXTENSIONS, _ALL) | {".wav": _FEW, ".amr": ()}
+FIELDS = dict.fromkeys(AUDIO_EXTENSIONS, _ALL) | {".wav": _FEW, ".amr": (), ".3ga": ()}
 CODECS = {
     ".mp3": "mp3",
     ".flac": "flac",
@@ -72,12 +73,14 @@ CODECS = {
     ".aiff": "pcm_s16be",
     ".mka": "vorbis",
     ".wv": "wavpack",
+    ".3ga": "aac",
 }
 LOSSLESS = {".flac", ".oga", ".wav", ".aif", ".aiff", ".wv"}
 # ffmpeg's name of the container; every other extension is its own.
 CONTAINERS = {
     ".m4a": "mov",
     ".m4b": "mov",
+    ".3ga": "mov",
     ".mka": "matroska",
     ".ogg": "ogg",
     ".oga": "ogg",

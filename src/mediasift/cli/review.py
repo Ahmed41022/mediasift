@@ -7,8 +7,12 @@ from typing import Any
 import click
 
 from mediasift.api import (
+    AUDIO_KINDS,
+    AUDIO_TAGS,
+    SIMILAR_AUDIO,
     SIMILAR_VIDEO,
     VIDEO_CLIP,
+    VOICE_NOTE,
     BurstSummary,
     ExitCode,
     GroupInfo,
@@ -19,6 +23,7 @@ from mediasift.api import (
     SuggestInfo,
     bitrate_text,
     clock_text,
+    codec_text,
     human_size,
     range_text,
 )
@@ -38,8 +43,15 @@ KIND_NAMES = {
     "videos": SIMILAR_VIDEO,
     "video_clip": VIDEO_CLIP,
     "clips": VIDEO_CLIP,
+    "audio": SIMILAR_AUDIO,
+    "similar_audio": SIMILAR_AUDIO,
+    "voice": VOICE_NOTE,
+    "voice_note": VOICE_NOTE,
+    "tags": AUDIO_TAGS,
+    "audio_tags": AUDIO_TAGS,
 }
 VIDEO_KINDS = frozenset({SIMILAR_VIDEO, VIDEO_CLIP})
+TAG_HINT = "maybe the same song, by its tags only"
 MARKS = {"keep": "KEEP  ", "remove": "remove", "undecided": "?     ", None: "      "}
 
 
@@ -48,8 +60,9 @@ kind_option = click.option(
     type=click.Choice(sorted(KIND_NAMES)),
     default="exact",
     show_default=True,
-    help="Which groups: identical files, similar pictures, bursts, video copies (similar_video) "
-    "or clips (video_clip).",
+    help="Which groups: identical files, similar pictures, bursts, video copies (similar_video), "
+    "clips (video_clip), copies of a recording (audio), of voice notes (voice), or files that "
+    "only have the same artist and title (tags).",
 )
 
 
@@ -69,8 +82,9 @@ def first_groups(library: Library, kind: str, limit: int | None) -> tuple[list[G
 
 
 def group_json(number: int, group: GroupInfo) -> dict[str, Any]:
-    """A group as JSON. Video groups add what tells their members apart (see ``video_json``)."""
-    video = group.kind in VIDEO_KINDS
+    """A group as JSON. Video and sound groups add what tells their members apart."""
+    extra = {**dict.fromkeys(VIDEO_KINDS, video_json), **dict.fromkeys(AUDIO_KINDS, audio_json)}
+    facts = extra.get(group.kind)
     return {
         "number": number,
         "id": group.id,
@@ -87,7 +101,7 @@ def group_json(number: int, group: GroupInfo) -> dict[str, Any]:
                 "decision": m.decision,
                 "decided_by": m.decided_by,
                 "reason": m.reason,
-                **(video_json(m) if video else {}),
+                **(facts(m) if facts else {}),
             }
             for m in group.members
         ],
@@ -108,6 +122,37 @@ def video_json(member: MemberInfo) -> dict[str, Any]:
         "bitrate": member.bitrate,
         "match": member.match_note,
     }
+
+
+def audio_json(member: MemberInfo) -> dict[str, Any]:
+    """A sound file's part in its group, its tags as written and its format; None if unknown."""
+    return {
+        "centre": member.centre,
+        "duration": member.duration,
+        "artist": member.artist,
+        "album": member.album,
+        "title": member.title,
+        "track": member.track,
+        "audio_codec": member.audio_codec,
+        "bitrate": member.bitrate,
+        "sample_rate": member.sample_rate,
+        "channels": member.channels,
+        "lossless": member.lossless,
+        "has_cover": member.has_cover,
+        "match": member.match_note,
+    }
+
+
+def audio_marks(member: MemberInfo) -> str:
+    """Length, codec and bit rate of a sound file, in brackets."""
+    marks = []
+    if member.duration is not None:
+        marks.append(clock_text(member.duration))
+    if member.audio_codec:
+        marks.append(codec_text(member.audio_codec))
+    if member.bitrate:
+        marks.append(bitrate_text(member.bitrate))
+    return f"  [{', '.join(marks)}]" if marks else ""
 
 
 def video_marks(kind: str, member: MemberInfo) -> str:
@@ -137,21 +182,31 @@ def explain(member: MemberInfo) -> str:
         facts.append(f"{member.fps:g} fps")
     if member.video_codec:
         facts.append(member.video_codec)
+    if member.audio_codec:
+        facts.append(codec_text(member.audio_codec) + (", lossless" if member.lossless else ""))
     if member.bitrate:
         facts.append(bitrate_text(member.bitrate))
+    if member.sample_rate:
+        facts.append(f"{member.sample_rate / 1000:g} kHz")
+    tags = " - ".join(tag for tag in (member.artist, member.album, member.title) if tag)
+    if tags:
+        facts.append(f"tags: {tags}")
+    if member.has_cover:
+        facts.append("has a cover")
     return "; ".join(facts)
 
 
 def print_group(number: int, group: GroupInfo, *, explained: bool = False) -> None:
+    freed = f"{human_size(group.reclaimable_bytes)} can be freed"
     out(
         f"Group {number} (#{group.id}): {len(group.members)} files, "
-        f"{human_size(group.reclaimable_bytes)} can be freed"
+        f"{TAG_HINT if group.kind == AUDIO_TAGS else freed}"
     )
     for m in group.members:
         mark = MARKS.get(m.decision, "      ")
         who = " (you)" if m.decided_by == "user" else ""
         why = f"  {m.reason}{who}" if m.reason or who else ""
-        marks = video_marks(group.kind, m)
+        marks = audio_marks(m) if group.kind in AUDIO_KINDS else video_marks(group.kind, m)
         out(f"  {mark} [{m.file_id}] {show(m.path)}  {human_size(m.size)}{marks}{why}")
         if explained and (facts := explain(m)):
             out(f"           {facts}")
@@ -310,7 +365,12 @@ def review(
         except JobCancelled:
             cancelled("review")
             return
-    if suggested is not None and not env_of().json:
+    if suggested is not None and chosen == AUDIO_TAGS and not env_of().json:
+        out(
+            f"{suggested.groups} groups of files that only their tags connect: nothing is "
+            "suggested for them, listen and decide yourself (--set)."
+        )
+    elif suggested is not None and not env_of().json:
         out(
             f"Suggested a keeper in {suggested.groups} groups: {suggested.keep} to keep, "
             f"{suggested.remove} to remove, {suggested.undecided} for you to decide."

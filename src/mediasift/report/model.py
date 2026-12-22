@@ -20,7 +20,10 @@ class ReportMember:
 
     For video groups: ``role`` is "centre", "copy" or "sound only" (a whole-video copy
     confirmed by its sound alone), or "full video" and "clip"; ``duration`` and the clip's
-    ``clip_start`` and ``clip_end`` are seconds. Empty or None for other groups.
+    ``clip_start`` and ``clip_end`` are seconds. For sound groups: ``role`` is "centre",
+    "copy" or "tags only", ``artist``, ``album`` and ``title`` are the tags as written,
+    ``bitrate`` is in bits a second and ``note`` says how the file matched. Empty or None for
+    other groups.
     """
 
     path: str
@@ -32,6 +35,12 @@ class ReportMember:
     duration: float | None = None
     clip_start: float | None = None
     clip_end: float | None = None
+    artist: str = ""
+    album: str = ""
+    title: str = ""
+    audio_codec: str = ""
+    bitrate: int | None = None
+    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)

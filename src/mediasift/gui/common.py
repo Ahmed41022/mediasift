@@ -7,8 +7,10 @@ from collections.abc import Callable
 from datetime import datetime
 
 from mediasift.api import (
+    AUDIO_KINDS,
     BURST,
     EXACT,
+    KINDS,
     SIMILAR,
     SIMILAR_VIDEO,
     VIDEO_CLIP,
@@ -25,6 +27,7 @@ from mediasift.api import (
 from mediasift.gui.i18n import is_right_to_left, isolate_left_to_right, tr
 
 __all__ = [
+    "SHOWN_KINDS",
     "VIDEO_KINDS",
     "centre_first",
     "clock",
@@ -40,6 +43,8 @@ __all__ = [
     "when",
 ]
 
+SHOWN_KINDS = tuple(kind for kind in KINDS if kind not in AUDIO_KINDS)
+"""The kinds of group that have a page in the window. Sound files have none yet."""
 VIDEO_KINDS = frozenset({SIMILAR_VIDEO, VIDEO_CLIP})
 """The kinds of group whose files are videos, played in the video compare view."""
 

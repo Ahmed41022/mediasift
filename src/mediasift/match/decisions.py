@@ -29,6 +29,28 @@ Videos:
   and the user decides. A clip group whose long video is unavailable, or ruled out by the user,
   gets no automatic decision.
 
+Sound:
+
+- **Copies of one recording** (``similar_audio``) and **copies of a voice note**
+  (``voice_note``) are removed only when the kept file holds the sound and there is no doubt
+  that it is the same. The evidence compares every member with the centre: ``coverage`` is the
+  share of its sound that the centre has, ``centre_coverage`` the share of the centre's sound
+  that it has, ``ber`` how much the two differ. Two strict limits:
+
+  1. *Nothing is lost.* What goes must be in the centre, and the centre in what stays, each to
+     ``WHOLE_SOUND``. Otherwise the file stays UNDECIDED, ``MORE_SOUND_REASON``. So that a
+     trimmed copy never stands in for the full song, the keeper is chosen among the files with
+     the most sound (:func:`_most_sound`), whatever the quality of the others.
+  2. *A close call is the user's.* A member further than ``SURE_BER`` from the centre is
+     UNDECIDED, ``CLOSE_CALL_REASON`` (it may be the song without its singer), and so is
+     everything else when such a member is the one kept, which happens only when the user keeps
+     it or nothing else is left.
+
+  Evidence that is missing or damaged counts against removing.
+- **Tag hints** (``audio_tags``): tags say what somebody called a file, not what it sounds
+  like. Every member stays UNDECIDED, there is no keeper, and nothing is ever suggested for
+  removal. The user may decide about them, as in any group.
+
 Members are found by their evidence, never by their position: stored members come back
 ordered by distance, and a member at distance 0 can come before the centre.
 
@@ -69,6 +91,22 @@ STAGE = "choosing keepers"
 
 SOUND_ONLY_REASON = "same sound, different picture: check before removing"
 FULL_VIDEO_REASON = "the full video: the others are parts of it"
+FULL_SOUND_REASON = "kept: has sound the others lack"
+COMPARED_REASON = "kept: the recording the others were compared with"
+MORE_SOUND_REASON = "has sound the kept file lacks: check before removing"
+MAYBE_MORE_SOUND_REASON = "may have sound the kept file lacks: check before removing"
+CLOSE_CALL_REASON = "nearly the same sound: listen before deciding"
+TAG_HINT_REASON = "same artist and title in the tags, sound not compared: listen before deciding"
+
+WHOLE_SOUND = 0.97
+"""The least share of a file's sound that must be in another for it to count as all of it."""
+SURE_BER = 0.12
+"""Highest bit error rate of a copy removed automatically. Copies measured at most 0.10 at
+ordinary bit rates; only AAC at 48 kbit/s and less went higher (0.17), and is then left to the
+user. A song with a voice twenty times quieter than the music measured 0.13 and more."""
+
+SOUND_KINDS = frozenset({MatchKind.SIMILAR_AUDIO, MatchKind.VOICE_NOTE})
+"""The kinds of group whose members were compared by their sound."""
 
 # Groups handled together: one lookup of files, metadata and features, one transaction.
 _GROUPS_PER_BATCH = 200
@@ -91,17 +129,62 @@ def range_text(start: float, end: float) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class SoundEvidence:
+    """How a member's sound compares with the centre's (see ``match/sounds.py``).
+
+    The defaults are the worst: a number the evidence lacks never speaks for removing.
+    """
+
+    ber: float = 1.0
+    coverage: float = 0.0
+    centre_coverage: float = 0.0
+
+    @classmethod
+    def of(cls, evidence: Mapping[str, object]) -> SoundEvidence:
+        if evidence.get("centre") is True:
+            return cls(0.0, 1.0, 1.0)
+        ber = json_number(evidence.get("ber"))
+        return cls(
+            1.0 if ber is None else ber,
+            json_number(evidence.get("coverage")) or 0.0,
+            json_number(evidence.get("centre_coverage")) or 0.0,
+        )
+
+    @property
+    def sure(self) -> bool:
+        """Close enough to the centre to be the same recording without anybody listening."""
+        return self.ber <= SURE_BER
+
+    @property
+    def in_centre(self) -> bool:
+        """The centre has (nearly) all of this file's sound."""
+        return self.coverage >= WHOLE_SOUND
+
+    @property
+    def has_centre(self) -> bool:
+        """This file has (nearly) all of the centre's sound."""
+        return self.centre_coverage >= WHOLE_SOUND
+
+    @property
+    def length(self) -> float:
+        """Seconds of sound for each second the centre has: both shares are of the same stretch."""
+        return self.centre_coverage / self.coverage if self.coverage > 0 else 0.0
+
+
+@dataclass(frozen=True, slots=True)
 class Roles:
     """What the evidence of a group says about its members.
 
     ``centre`` is the member marked as the centre (None when the matcher marks none, as the
     exact matcher does); ``sound_only`` the members of a whole-video group confirmed by their
-    sound alone; ``ranges`` each clip's ``(start, end)`` in seconds of the long video.
+    sound alone; ``ranges`` each clip's ``(start, end)`` in seconds of the long video;
+    ``sounds`` how each member of a group of sound files compares with the centre.
     """
 
     centre: int | None = None
     sound_only: frozenset[int] = frozenset()
     ranges: Mapping[int, tuple[float, float]] = field(default_factory=dict)
+    sounds: Mapping[int, SoundEvidence] = field(default_factory=dict)
 
     @classmethod
     def of(cls, group: MatchGroup) -> Roles:
@@ -117,7 +200,19 @@ class Roles:
                 found = clip_range(member.evidence)
                 if found is not None and member.file_id != centre:
                     ranges[member.file_id] = found
-        return cls(centre, sound, ranges)
+        sounds = {
+            member.file_id: SoundEvidence.of(member.evidence)
+            for member in group.members
+            if group.kind in SOUND_KINDS
+        }
+        return cls(centre, sound, ranges, sounds)
+
+    def may_go(self, file_id: int) -> bool:
+        """False for a member that stays undecided whichever file is kept."""
+        if file_id in self.sound_only:
+            return False
+        sound = self.sounds.get(file_id)
+        return sound is None or (sound.sure and sound.in_centre)
 
 
 def clip_range(evidence: Mapping[str, object]) -> tuple[float, float] | None:
@@ -298,18 +393,27 @@ def _decide_group(
     engine: Chooser,
 ) -> list[Decision] | None:
     """Decisions for every member, or None when no keeper can be suggested."""
+    if group.kind is MatchKind.AUDIO_TAGS:
+        # Before anything is ranked: no rule, folder or date may turn a hint into a removal.
+        return [
+            Decision(group.id, c.id, Choice.UNDECIDED, DecisionSource.AUTO, TAG_HINT_REASON)
+            for c in candidates
+        ]
     available = [c for c in candidates if _available(c)]
     roles = Roles.of(group)
     eligible = _keeper_ids(group.kind, available, own, roles)
     if not eligible:
         return None
-    # The reason compares the keeper with what would go: not with a sound-only member, which
-    # stays undecided.
-    removable = {c.id for c in available if not c.root.read_only and c.id not in roles.sound_only}
+    # The reason compares the keeper with what would go: not with a member that stays undecided.
+    removable = {c.id for c in available if not c.root.read_only and roles.may_go(c.id)}
     suggestion = engine.choose(available, eligible=eligible, against=removable)
     keeper = next(c for c in available if c.id == suggestion.keeper_id)
     keeper_name = _name(keeper)
-    reason = FULL_VIDEO_REASON if group.kind is MatchKind.VIDEO_CLIP else suggestion.reason
+    reason = suggestion.reason
+    if group.kind is MatchKind.VIDEO_CLIP:
+        reason = FULL_VIDEO_REASON
+    elif group.kind in SOUND_KINDS and eligible == {keeper.id} and len(available) > 1:
+        reason = _only_whole_reason(keeper.id, available, roles) or reason
     decisions = [Decision(group.id, keeper.id, Choice.KEEP, DecisionSource.AUTO, reason)]
     halves = _edited_halves(available, keeper.id)
     for candidate in candidates:
@@ -337,7 +441,48 @@ def _keeper_ids(
         return {centre}
     if kind is MatchKind.SIMILAR_VIDEO:
         return _eligible([c for c in available if c.id not in roles.sound_only], own)
+    if kind in SOUND_KINDS:
+        return _most_sound(_eligible(available, own), roles)
     return _eligible(available, own)
+
+
+def _most_sound(eligible: set[int], roles: Roles) -> set[int]:
+    """The files with (nearly) the most sound among those surely the same recording.
+
+    Quality is judged among these only. The centre is any member, often a trimmed one, so
+    what has all of its sound and more comes before it. When the user's choice, or a missing
+    file, leaves nothing that is whole and sure, any file may stay: nothing is removed then.
+    """
+    sounds = {file_id: roles.sounds[file_id] for file_id in eligible if file_id in roles.sounds}
+    whole = {i: sound.length for i, sound in sounds.items() if sound.sure and sound.has_centre}
+    if not whole:
+        return eligible
+    longest = max(whole.values())
+    return {file_id for file_id, length in whole.items() if length >= WHOLE_SOUND * longest}
+
+
+def _only_whole_reason(keeper_id: int, available: list[Candidate], roles: Roles) -> str | None:
+    """Why the one file that could be kept is kept, when its sound decided and not the rules."""
+    kept = roles.sounds.get(keeper_id)
+    if kept is None or not (kept.sure and kept.has_centre):
+        return None
+    others = [roles.sounds[c.id] for c in available if c.id != keeper_id and c.id in roles.sounds]
+    sure = [other for other in others if other.sure]
+    if sure and all(o.in_centre and o.length < WHOLE_SOUND * kept.length for o in sure):
+        return FULL_SOUND_REASON
+    return COMPARED_REASON if keeper_id == roles.centre else None
+
+
+def _sound_doubt(kept: SoundEvidence, other: SoundEvidence) -> str | None:
+    """Why ``other`` cannot go although ``kept`` stays, or None when it can."""
+    if not other.in_centre:
+        return MORE_SOUND_REASON
+    if not (kept.sure and other.sure):
+        return CLOSE_CALL_REASON
+    if kept.has_centre:
+        return None
+    # What the centre has and the kept file lacks: this one has it too, or nobody knows.
+    return MORE_SOUND_REASON if other.has_centre else MAYBE_MORE_SOUND_REASON
 
 
 def _name(candidate: Candidate) -> str:
@@ -389,4 +534,11 @@ def _other(
         return Choice.UNDECIDED, f"a part of {keeper_name}{where}"
     if candidate.id in roles.sound_only:
         return Choice.UNDECIDED, SOUND_ONLY_REASON
+    if kind in SOUND_KINDS:
+        unknown = SoundEvidence()
+        doubt = _sound_doubt(
+            roles.sounds.get(keeper.id, unknown), roles.sounds.get(candidate.id, unknown)
+        )
+        if doubt is not None:
+            return Choice.UNDECIDED, doubt
     return Choice.REMOVE, f"duplicate of {keeper_name}"

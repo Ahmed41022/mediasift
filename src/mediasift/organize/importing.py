@@ -54,7 +54,7 @@ from mediasift.jobs.context import JobContext
 from mediasift.jobs.runner import run_bounded
 from mediasift.organize.dates import DateInfo, resolve_date
 from mediasift.organize.plan import Refusal, find_target, list_folder
-from mediasift.organize.templates import Change, FileFacts, NamePlanner, Template
+from mediasift.organize.templates import Change, FileFacts, MusicTags, NamePlanner, Template
 from mediasift.readers.registry import reader_for
 from mediasift.scan.rules import Rules
 from mediasift.scan.walker import Walker
@@ -418,6 +418,7 @@ class _Placer:
             make=None if metadata is None else metadata.camera_make,
             model=None if metadata is None else metadata.camera_model,
             root=self._source_name,
+            tags=MusicTags.of(metadata),
         )
         placement = self._planner.place(self._template.render(facts))
         if any(part.casefold() == QUARANTINE_FOLDER for part in placement.path.parts):

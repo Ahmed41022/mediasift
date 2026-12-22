@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +21,7 @@ from mediasift.actions.importing import ImportItem, ImportReport, import_files
 from mediasift.actions.move import MoveItem, MoveReport, move_files
 from mediasift.actions.plan import ActionPlan, build_plan
 from mediasift.actions.recovery import recover
+from mediasift.actions.retag import RetagReport, TagEdit, plan_retag, retag_files
 from mediasift.actions.undo import UndoReport
 from mediasift.actions.undo import undo as undo_session
 from mediasift.core import ffmpeg, paths
@@ -39,6 +40,7 @@ from mediasift.core.errors import (
 from mediasift.core.log import close_logging, set_up_logging
 from mediasift.core.plugins import Reader
 from mediasift.core.types import (
+    AUDIO_EXTENSIONS,
     VIDEO_EXTENSIONS,
     Choice,
     DecisionSource,
@@ -55,15 +57,17 @@ from mediasift.db.connection import Database
 from mediasift.db.files import FilesRepo
 from mediasift.db.matches import Decision, GroupCursor, MatchesRepo
 from mediasift.db.metadata import MetadataRepo
-from mediasift.db.oplog import OpLogRepo, OpSession, OpState
+from mediasift.db.oplog import OpLogRepo, OpSession, OpState, SessionKind
 from mediasift.db.roots import RootsRepo
 from mediasift.db.scans import ScanRecord, ScansRepo, ScanState
 from mediasift.jobs import CancelToken, JobContext, Progress, cancel_on_sigint
-from mediasift.keeper import bitrate_text, default_engine
+from mediasift.keeper import bitrate_text, codec_text, default_engine
 from mediasift.keeper.image_rules import ensure_quality_features
+from mediasift.match.audio import SimilarAudioMatcher
 from mediasift.match.bursts import BurstMatcher
 from mediasift.match.clips import ClipMatcher
 from mediasift.match.decisions import (
+    SoundEvidence,
     clip_range,
     clock_text,
     json_number,
@@ -73,18 +77,37 @@ from mediasift.match.decisions import (
 from mediasift.match.exact import ExactMatcher, ExactResult
 from mediasift.match.pairs import companions
 from mediasift.match.similar import SimilarImageMatcher
+from mediasift.match.sounds import SoundFinder
+from mediasift.match.tag_hints import TagHintMatcher
 from mediasift.match.video import SimilarVideoMatcher
+from mediasift.match.voice import VoiceNoteMatcher
 from mediasift.organize.dates import DateConflict, DateInfo, resolve_dates
 from mediasift.organize.importing import ImportPlan, import_plan
 from mediasift.organize.metadata import ensure_metadata
-from mediasift.organize.plan import OrganizePlan, organize_plan
+from mediasift.organize.music import (
+    MUSIC_TEMPLATE,
+    EditReason,
+    Spelling,
+    SpellingGroup,
+    TagProposal,
+    TagReport,
+    TrackProblem,
+    folders_with_leftovers,
+    music_plan,
+    propose_tag_edits,
+    tag_report,
+)
+from mediasift.organize.plan import OrganizePlan, chosen_roots, organize_plan
 from mediasift.organize.templates import DEFAULT_TEMPLATE, Template
 from mediasift.readers.registry import default_readers, reader_for
 from mediasift.report import ReportGroup, ReportMember, human_size, write_csv, write_html
 from mediasift.scan.scanner import Scanner, ScanResult
 
 __all__ = [
+    "MUSIC_TEMPLATE",
     "ActionError",
+    "AudioInfo",
+    "AudioSummary",
     "CancelToken",
     "ClipSummary",
     "CompanionInfo",
@@ -114,16 +137,29 @@ __all__ = [
     "ScanInfo",
     "ScanSummary",
     "SkippedInfo",
+    "Spelling",
+    "SpellingGroup",
+    "TagFix",
+    "TagFixInfo",
+    "TagFixPlanInfo",
+    "TagReportInfo",
+    "TaggedFile",
+    "TrackProblem",
     "TypeStat",
     "VideoInfo",
     "VideoSummary",
+    "Waveform",
+    "audio_info",
     "bitrate_text",
     "cancel_on_sigint",
     "clock_text",
+    "codec_text",
     "ffmpeg_problem",
     "human_size",
     "load_image",
     "load_video_frame",
+    "load_waveform",
+    "open_pcm",
     "range_text",
     "video_info",
 ]
@@ -222,6 +258,10 @@ class MemberInfo:
     ``fps``, ``video_codec`` and ``bitrate`` (bits a second, the whole file). ``width`` and
     ``height`` are as shown, for pictures and videos. ``match_note`` says in plain words how
     the member matched (empty when there is nothing more to say than the kind of group).
+
+    For sound files, from the stored metadata: ``duration`` and ``bitrate`` as for videos,
+    ``audio_codec``, ``sample_rate`` in Hz, ``channels``, ``lossless``, ``has_cover``, and
+    ``artist``, ``album``, ``title`` and ``track`` exactly as the tags say.
     """
 
     file_id: int
@@ -244,6 +284,15 @@ class MemberInfo:
     video_codec: str | None = None
     bitrate: int | None = None
     match_note: str = ""
+    artist: str | None = None
+    album: str | None = None
+    title: str | None = None
+    track: str | None = None
+    audio_codec: str | None = None
+    sample_rate: int | None = None
+    channels: int | None = None
+    lossless: bool | None = None
+    has_cover: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,8 +357,8 @@ class SkippedInfo:
 class LibraryStats:
     """The state of the library. ``exact_run_at`` is None until duplicates were searched.
 
-    ``skipped`` lists what cannot be read now: videos when ffmpeg is missing. Nothing is
-    stored for them, so they are read once the program is there.
+    ``skipped`` lists what cannot be read now: videos and sound files when ffmpeg is missing.
+    Nothing is stored for them, so they are read once the program is there.
     """
 
     directory: Path
@@ -347,13 +396,28 @@ class ReportSummary:
 
 # --- phases 2 and 3 -----------------------------------------------------------------
 
-KINDS = (EXACT, SIMILAR, BURST, SIMILAR_VIDEO, VIDEO_CLIP) = (
+KINDS = (
+    EXACT,
+    SIMILAR,
+    BURST,
+    SIMILAR_VIDEO,
+    VIDEO_CLIP,
+    SIMILAR_AUDIO,
+    VOICE_NOTE,
+    AUDIO_TAGS,
+) = (
     "exact",
     "similar_image",
     "burst",
     "similar_video",
     "video_clip",
+    "similar_audio",
+    "voice_note",
+    "audio_tags",
 )
+AUDIO_KINDS = (SIMILAR_AUDIO, VOICE_NOTE, AUDIO_TAGS)
+"""The kinds ``find_audio`` searches. A group of ``AUDIO_TAGS`` is a hint: nothing in it was
+compared, and nothing in it is ever suggested for removal."""
 CHOICES = ("keep", "remove", "undecided")
 BACKENDS = ("quarantine", "trash")
 VIDEO_THRESHOLD = "normal"
@@ -366,6 +430,9 @@ _SEARCH_COMMANDS = {
     BURST: "bursts",
     SIMILAR_VIDEO: "videos",
     VIDEO_CLIP: "clips",
+    SIMILAR_AUDIO: "audio",
+    VOICE_NOTE: "audio",
+    AUDIO_TAGS: "audio",
 }
 
 
@@ -440,6 +507,39 @@ class ClipSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class AudioSummary:
+    """What searching the sound files did.
+
+    ``groups`` are copies of one recording, ``voice_groups`` near-exact copies of voice notes
+    and ``tag_groups`` hints: files with the same artist and title in their tags, which free
+    nothing by themselves. ``reclaimable_bytes`` is of the first two together.
+
+    ``files``: sound files that were compared by their sound; of those, ``silent`` have none
+    and ``short`` too little to compare, and ``voice_notes`` were compared as voice notes.
+    ``tagged``: files with a usable artist and title. ``unreadable``, ``unavailable`` and
+    ``unavailable_reason`` mean what they mean in ``VideoSummary``.
+    """
+
+    groups: int
+    voice_groups: int
+    tag_groups: int
+    reclaimable_bytes: int
+    files: int
+    silent: int
+    short: int
+    voice_notes: int
+    tagged: int
+    unreadable: int
+    unavailable: int
+    unavailable_reason: str | None = None
+
+    @property
+    def has_issues(self) -> bool:
+        """True when some sound files could not be read (not when ffmpeg is missing)."""
+        return self.unreadable > 0
+
+
+@dataclass(frozen=True, slots=True)
 class SuggestInfo:
     """Automatic decisions written. The user's own decisions are never changed."""
 
@@ -510,7 +610,10 @@ class ApplyInfo:
 
 @dataclass(frozen=True, slots=True)
 class UndoInfo:
-    """The outcome of an undo. ``renamed`` files came back beside a file now at their place."""
+    """The outcome of an undo. ``renamed`` files came back beside a file now at their place.
+
+    ``undone_kind`` is the kind of the session that was undone (see ``SessionInfo``).
+    """
 
     session_id: int
     undone_session: int
@@ -518,6 +621,7 @@ class UndoInfo:
     results: tuple[ActionResult, ...]
     renamed: tuple[Path, ...]
     problems: tuple[str, ...]
+    undone_kind: str = SessionKind.REMOVE.value
 
     def count(self, state: str) -> int:
         return sum(1 for result in self.results if result.state == state)
@@ -525,7 +629,11 @@ class UndoInfo:
 
 @dataclass(frozen=True, slots=True)
 class SessionInfo:
-    """One removal or undo session of the operation log."""
+    """One session of the operation log.
+
+    ``kind`` is remove, organize (with ``music`` true in the summary when it was music),
+    import, retag (tags were fixed) or undo.
+    """
 
     id: int
     kind: str
@@ -608,12 +716,17 @@ class OrganizeRefusal:
 
 @dataclass(frozen=True, slots=True)
 class OrganizePlanInfo:
-    """What organizing would do. Nothing has changed on disk."""
+    """What organizing would do. Nothing has changed on disk.
+
+    ``leftovers`` (of ``music_plan`` only): folders where covers, lyrics or playlists stay
+    behind when their songs move. MediaSift does not move such files.
+    """
 
     target: Path
     template: str
     files: tuple[OrganizeFile, ...]
     refused: tuple[OrganizeRefusal, ...]
+    leftovers: tuple[Path, ...] = ()
 
     @property
     def moves(self) -> tuple[OrganizeFile, ...]:
@@ -637,6 +750,97 @@ class OrganizeInfo:
     state: str
     results: tuple[ActionResult, ...]
     copied: int
+    problems: tuple[str, ...]
+
+    def count(self, state: str) -> int:
+        return sum(1 for result in self.results if result.state == state)
+
+
+# --- phase 7: music -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TaggedFile:
+    """A sound file named by the tag report."""
+
+    file_id: int
+    path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class TagReportInfo:
+    """What organizing music by its tags would stumble on. Nothing is changed.
+
+    ``files`` is how many sound files were looked at. ``unread`` ones have no stored tags
+    (``unavailable_reason`` says why when ffmpeg is missing) and ``untagged`` no artist, album
+    and title: voice notes, mostly. Neither is in the four ``without`` lists, which are about
+    music. ``spellings`` are names written in several ways, ``tracks`` albums whose track
+    numbers have gaps or repeat.
+    """
+
+    files: int
+    unread: tuple[TaggedFile, ...]
+    untagged: tuple[TaggedFile, ...]
+    without_title: tuple[TaggedFile, ...]
+    without_artist: tuple[TaggedFile, ...]
+    without_album: tuple[TaggedFile, ...]
+    without_track: tuple[TaggedFile, ...]
+    spellings: tuple[SpellingGroup, ...]
+    tracks: tuple[TrackProblem, ...]
+    unavailable_reason: str | None = None
+
+
+TAG_FIX_REASONS = tuple(reason.value for reason in EditReason)
+"""Why a tag fix is proposed: ``encoding``, the text was read in the wrong character set, or
+``spelling``, other files write the same name another way (at least as many of them: where two
+spellings are used equally often, the choice is a guess)."""
+
+
+@dataclass(frozen=True, slots=True)
+class TagFix:
+    """New text proposed for some tags of one file.
+
+    ``changes``, ``before`` and ``reasons`` have the same keys (artist, album, title,
+    album_artist, genre); a reason is one of ``TAG_FIX_REASONS``.
+    """
+
+    file_id: int
+    path: Path
+    changes: Mapping[str, str]
+    before: Mapping[str, str]
+    reasons: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class TagFixPlanInfo:
+    """The tag fixes that would be tried. Nothing has changed on disk.
+
+    ``refused`` files are known already not to be changeable; a folder in it (without a file
+    id) is read-only, so nothing in it was looked at. Others are refused only when
+    they are tried, because then the copy is made and checked: ``tags_lost`` when ffmpeg
+    would drop something of the file, for example. ``unavailable_reason`` says why nothing
+    can be fixed now when ffmpeg is missing.
+    """
+
+    fixes: tuple[TagFix, ...]
+    refused: tuple[OrganizeRefusal, ...]
+    unavailable_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TagFixInfo:
+    """The outcome of fixing tags. ``undo`` brings the original files back, byte for byte.
+
+    In ``results``, ``code`` and ``message`` say why a file was left as it was. ``stopped``
+    says why the session ended early (a full disk) and ``not_reached`` how many files were
+    then, or after a cancel (``state`` is ``cancelled``), not looked at.
+    """
+
+    session_id: int | None
+    state: str
+    results: tuple[ActionResult, ...]
+    stopped: str | None
+    not_reached: int
     problems: tuple[str, ...]
 
     def count(self, state: str) -> int:
@@ -741,6 +945,9 @@ class FileDetails:
     ``rotation``, the clockwise degrees a player turns the picture (``width`` and ``height``
     are as shown, after it). ``companions`` are the files it makes one moment with: a Live
     Photo's other half, an edited copy or its original.
+
+    For sound files: ``duration``, ``bitrate``, ``audio_codec`` and the fields from ``artist``
+    on, as in ``MemberInfo``.
     """
 
     file_id: int
@@ -767,6 +974,14 @@ class FileDetails:
     audio_codec: str | None = None
     rotation: int | None = None
     companions: tuple[CompanionInfo, ...] = ()
+    artist: str | None = None
+    album: str | None = None
+    title: str | None = None
+    track: str | None = None
+    sample_rate: int | None = None
+    channels: int | None = None
+    lossless: bool | None = None
+    has_cover: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -785,6 +1000,27 @@ class VideoInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class AudioInfo:
+    """What a player needs to know about a sound file. Unknown values are None."""
+
+    duration: float | None
+    codec: str | None
+    sample_rate: int | None
+    channels: int | None
+    bitrate: int | None
+    has_cover: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Waveform:
+    """The outline of a sound: ``duration`` in seconds, as decoded, and ``peaks``, the lowest
+    and highest sample (-1 to 1) of each of equal parts of it."""
+
+    duration: float
+    peaks: tuple[tuple[float, float], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ImageData:
     """Upright RGB pixels: 3 bytes a pixel, rows from the top, no padding."""
 
@@ -796,10 +1032,11 @@ class ImageData:
 def load_image(path: str | Path, max_side: int = 512) -> ImageData:
     """Decode a picture for showing it, reduced so its longer side is at most ``max_side``.
 
-    For a video it is the poster frame, a little way in (``readers.video.poster_time``).
-    Needs no library, so any thread may call it. Raises ``ReaderError`` when the file is
-    not a picture or a video, its optional library or ffmpeg is missing, or it cannot be
-    decoded.
+    For a video it is the poster frame, a little way in (``readers.video.poster_time``), and
+    for a sound file its cover. Needs no library, so any thread may call it. Raises
+    ``ReaderError`` when the file is not a picture, a video or a sound file, its optional
+    library or ffmpeg is missing, it cannot be decoded, or it is a sound file without a cover
+    (``kind`` is then ``no_picture``: the file itself is fine).
     """
     if max_side < 1:
         raise ValueError("max_side must be at least 1")
@@ -855,11 +1092,74 @@ def load_video_frame(path: str | Path, at: float, max_side: int = 512) -> ImageD
     return ImageData(width, height, rgb)
 
 
+def audio_info(path: str | Path) -> AudioInfo:
+    """Length, codec, sample rate and channels of a sound file, for a player.
+
+    Needs no library, so any thread may call it. Raises ``ReaderError`` as ``video_info``
+    does: ``unsupported`` for what is not a sound file, a video under a sound's name included.
+    """
+    file = _audio_file(path)
+    reader = reader_for(file)
+    assert reader is not None  # every audio extension has a reader
+    meta = reader.read_metadata(file)
+    facts = _sound_facts(meta)
+    return AudioInfo(
+        duration=_seconds(meta.duration_ms),
+        codec=meta.codec,
+        sample_rate=facts.sample_rate,
+        channels=facts.channels,
+        bitrate=meta.bitrate,
+        has_cover=bool(facts.has_cover),
+    )
+
+
+def load_waveform(
+    path: str | Path, points: int = 1000, *, cancelled: Callable[[], bool] | None = None
+) -> Waveform:
+    """The outline of a sound file in ``points`` equal parts, for drawing it.
+
+    The whole file is decoded once, at a low rate and in constant memory: a second or two for
+    each half hour, so call it off the window's thread; ``cancelled`` is asked while it runs
+    and ends it with ``JobCancelled``. ``duration`` is what was decoded, more reliable than
+    the length some files claim. Needs no library. Raises ``ReaderError`` as ``audio_info``.
+    """
+    if points < 1:
+        raise ValueError("points must be at least 1")
+    found = ffmpeg.peaks(_audio_file(path), points, cancelled=cancelled)
+    return Waveform(found.duration, tuple(zip(found.lows, found.highs, strict=True)))
+
+
+def open_pcm(
+    path: str | Path, start: float = 0.0, rate: int = 44100, channels: int = 2
+) -> Generator[bytes, None, None]:
+    """The sound of a file from ``start`` seconds on, decoded while it is played.
+
+    Yields signed 16-bit little-endian samples, ``channels`` interleaved at ``rate`` Hz, a
+    tenth of a second at a time. Nothing runs before the first block is asked for; reading
+    slowly only makes the decoder wait. Close the generator (or read it to the end) to end
+    the decoder: do so when playing stops or jumps. From past the end nothing comes. Needs no
+    library. Raises ``ReaderError`` as ``audio_info``: at once for a file that cannot be
+    played, while reading for one that cannot be decoded.
+    """
+    if not math.isfinite(start) or start < 0:
+        raise ValueError("start must be zero or more seconds")
+    return ffmpeg.pcm(_audio_file(path), rate=rate, channels=channels, start=start)
+
+
 def _video_file(path: str | Path) -> Path:
     """``path`` when it names a video and ffmpeg can be used, else the ``ReaderError``."""
+    return _playable(path, VIDEO_EXTENSIONS, "a video")
+
+
+def _audio_file(path: str | Path) -> Path:
+    """``path`` when it names a sound file and ffmpeg can be used, else the ``ReaderError``."""
+    return _playable(path, AUDIO_EXTENSIONS, "a sound file")
+
+
+def _playable(path: str | Path, extensions: frozenset[str], what: str) -> Path:
     file = Path(path)
-    if file.suffix.lower() not in VIDEO_EXTENSIONS:
-        raise ReaderError(f"{file.name} is not a video MediaSift can play", kind="unsupported")
+    if file.suffix.lower() not in extensions:
+        raise ReaderError(f"{file.name} is not {what} MediaSift can play", kind="unsupported")
     problem = ffmpeg_problem()
     if problem is not None:
         raise ReaderError(f"{file.name} cannot be played: {problem}", kind="unavailable")
@@ -1131,7 +1431,7 @@ class Library:
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
         result = matcher.run(job)
-        members = self._video_members(MatchKind.SIMILAR_VIDEO, job)
+        members = self._read_members(MatchKind.SIMILAR_VIDEO, job)
         return VideoSummary(
             groups=result.groups,
             reclaimable_bytes=result.reclaimable_bytes,
@@ -1154,7 +1454,7 @@ class Library:
         self._need_write()
         job = job or JobContext()
         result = ClipMatcher(self._db, workers=self.settings.jobs.workers).run(job)
-        self._video_members(MatchKind.VIDEO_CLIP, job)
+        self._read_members(MatchKind.VIDEO_CLIP, job)
         return ClipSummary(
             groups=result.groups,
             clips=result.clips,
@@ -1165,18 +1465,73 @@ class Library:
             unavailable_reason=ffmpeg_problem(),
         )
 
-    def _video_members(self, kind: MatchKind, job: JobContext) -> list[MatchMember]:
+    def find_audio(self, job: JobContext | None = None) -> AudioSummary:
+        """Compare the sound files and store three kinds of group (``AUDIO_KINDS``).
+
+        Copies of one recording whatever the format, near-exact copies of voice notes, and as
+        a hint only, files whose tags name the same artist and title but whose sound does not
+        tell them to be copies. Tags and sounds that were never read are read first. Without
+        ffmpeg nothing is read or decoded and the summary says why: that is not an error.
+        Raises ``JobCancelled`` when stopped; what was read so far is kept.
+        """
+        self._need_write()
+        job = job or JobContext()
+        workers = self.settings.jobs.workers
+        self._read_music(job)
+        # One search for both matchers, and one answer about which files are voice notes.
+        finder = SoundFinder(self._db)
+        channels = self._channels()
+        audio = SimilarAudioMatcher(
+            self._db, channels=channels, workers=workers, finder=finder
+        ).run(job)
+        voice = VoiceNoteMatcher(self._db, channels=channels, workers=workers, finder=finder).run(
+            job
+        )
+        # Last, because a hint about files that are in a stronger group already is left out.
+        hints = TagHintMatcher(self._db).run(job)
+        return AudioSummary(
+            groups=audio.groups,
+            voice_groups=voice.groups,
+            tag_groups=hints.groups,
+            reclaimable_bytes=audio.reclaimable_bytes + voice.reclaimable_bytes,
+            files=audio.files,
+            silent=audio.silent,
+            short=audio.short,
+            voice_notes=audio.voice_notes,
+            tagged=hints.tagged,
+            unreadable=audio.fingerprints.issue_count,
+            unavailable=audio.fingerprints.unavailable,
+            unavailable_reason=ffmpeg_problem(),
+        )
+
+    def _read_music(self, job: JobContext) -> None:
+        """Read the tags of every sound file that lacks them; nothing without ffmpeg."""
+        ensure_metadata(
+            self._db, job, _readers_of(AUDIO_EXTENSIONS), workers=self.settings.jobs.workers
+        )
+
+    def _channels(self) -> dict[int, int]:
+        """The number of channels of each present sound file, where it is known."""
+        ids = [
+            record.id for record in FilesRepo(self._db).iter_present(media_types=[MediaType.AUDIO])
+        ]
+        stored = MetadataRepo(self._db).get_many(ids)
+        found = {file_id: _whole(meta.extra.get("channels")) for file_id, meta in stored.items()}
+        return {file_id: count for file_id, count in found.items() if count is not None}
+
+    def _read_members(self, kind: MatchKind, job: JobContext) -> list[MatchMember]:
         """The members of the stored groups of ``kind``, with their metadata read.
 
-        Length, size, frame rate and codecs are what people compare videos by, and what the
-        keeper rules read; reading them here, once, saves every later view a probe.
+        Length, size, bit rate, codecs and tags are what people compare videos and sound files
+        by, and what the keeper rules read; reading them here, once, saves every later view a
+        probe.
         """
         members = [m for group in MatchesRepo(self._db).iter_groups(kind) for m in group.members]
         if members and ffmpeg.available():
             ensure_metadata(
                 self._db,
                 job,
-                _video_readers(),
+                _readers_of(VIDEO_EXTENSIONS | AUDIO_EXTENSIONS),
                 workers=self.settings.jobs.workers,
                 only={m.file_id for m in members},
             )
@@ -1185,14 +1540,16 @@ class Library:
     def suggest(self, kind: str = EXACT, job: JobContext | None = None) -> SuggestInfo:
         """Suggest a file to keep in every group of ``kind``, with the reason.
 
-        Writes automatic decisions only: the user's own are never changed. Bursts, clips and
-        video copies confirmed only by their sound are left undecided, never removed.
+        Writes automatic decisions only: the user's own are never changed. Bursts, clips,
+        video copies confirmed only by their sound and groups of ``AUDIO_TAGS`` are left
+        undecided, never removed. So is a sound file that holds more of the recording than the
+        kept one, or that only nearly sounds the same.
         """
         self._need_write()
         match_kind = _kind(kind)
         job = job or JobContext()
-        if match_kind in (MatchKind.SIMILAR_VIDEO, MatchKind.VIDEO_CLIP):
-            self._video_members(match_kind, job)
+        if kind in (SIMILAR_VIDEO, VIDEO_CLIP, *AUDIO_KINDS):
+            self._read_members(match_kind, job)
         elif match_kind is not MatchKind.EXACT:
             ids = {
                 member.file_id
@@ -1301,15 +1658,18 @@ class Library:
         return _plan_info(plan), _apply_info(report)
 
     def undo(self, session_id: int | None = None, job: JobContext | None = None) -> UndoInfo:
-        """Undo a removal, organize or import session, the latest one by default.
+        """Undo a removal, organize, import or tag session, the latest one by default.
 
         Removed files come back; organized files go back where they were, and a copy made on
         another volume goes to that root's quarantine once its original is back. Imported
-        files go to their root's quarantine; the source is not needed or touched. Never
+        files go to their root's quarantine; the source is not needed or touched. A file whose
+        tags were fixed goes to the quarantine too, and its original comes back. Never
         overwrites: a file whose place is taken comes back beside it.
         """
         self._need_write()
-        return _undo_info(undo_session(self._db, session_id, job or JobContext()))
+        info = _undo_info(undo_session(self._db, session_id, job or JobContext()))
+        undone = OpLogRepo(self._db).get_session(info.undone_session)
+        return replace(info, undone_kind=undone.kind.value)
 
     # --- organizing ---
 
@@ -1347,13 +1707,16 @@ class Library:
         self._need_write()
         job = job or JobContext()
         plan = self._organize_plan(target, template, roots, media_types, job)
+        return _organize_plan_info(plan), self._move(plan, job)
+
+    def _move(self, plan: OrganizePlan, job: JobContext, **facts: object) -> OrganizeInfo:
+        """Carry out a plan. ``facts`` go into the session's summary, for the history."""
         items = [
             MoveItem(planned.file, planned.destination, plan.target_root.id)
             for planned in plan.moves
         ]
-        summary = {"target": str(plan.target), "template": plan.template}
-        report = move_files(self._db, items, job, summary=summary)
-        return _organize_plan_info(plan), _organize_info(report)
+        summary = {"target": str(plan.target), "template": plan.template, **facts}
+        return _organize_info(move_files(self._db, items, job, summary=summary))
 
     def _organize_plan(
         self,
@@ -1377,6 +1740,136 @@ class Library:
             media_types=types,
             job=job,
         )
+
+    # --- music ---
+
+    def music_plan(
+        self,
+        target: str | Path,
+        template: str = MUSIC_TEMPLATE,
+        roots: Iterable[int] | None = None,
+        include_untagged: bool = False,
+        job: JobContext | None = None,
+    ) -> OrganizePlanInfo:
+        """Where the sound files of ``roots`` would go by their tags: a dry run.
+
+        As ``organize_plan``, for music: the template knows ``{artist}``, ``{albumartist}``,
+        ``{album}``, ``{title}``, ``{track}``, ``{disc}`` and ``{genre}``. Files without an
+        artist, album and title (voice notes, recordings) are refused as ``untagged`` unless
+        ``include_untagged``, and files whose tags were never read as ``tags_unread``.
+        ``leftovers`` names the folders where covers, lyrics or playlists would stay behind.
+        """
+        plan = self._music_plan(target, template, roots, include_untagged, job)
+        return _music_plan_info(plan)
+
+    def organize_music(
+        self,
+        target: str | Path,
+        template: str = MUSIC_TEMPLATE,
+        roots: Iterable[int] | None = None,
+        include_untagged: bool = False,
+        job: JobContext | None = None,
+    ) -> tuple[OrganizePlanInfo, OrganizeInfo]:
+        """Move the sound files to the places ``music_plan`` shows, exactly as ``organize``
+        does: checked again, logged first, nothing overwritten, and ``undo`` brings them back.
+
+        The session is in the history as ``organize``, with ``music`` true in its summary.
+        """
+        self._need_write()
+        job = job or JobContext()
+        plan = self._music_plan(target, template, roots, include_untagged, job)
+        info = _music_plan_info(plan)  # before the move: it lists what is beside the songs now
+        return info, self._move(plan, job, music=True)
+
+    def _music_plan(
+        self,
+        target: str | Path,
+        template: str,
+        roots: Iterable[int] | None,
+        include_untagged: bool,
+        job: JobContext | None,
+    ) -> OrganizePlan:
+        job = job or JobContext()
+        if self._db.writable:
+            self._read_music(job)
+        return music_plan(
+            self._db,
+            target,
+            template,
+            root_ids=None if roots is None else list(roots),
+            include_untagged=include_untagged,
+            job=job,
+        )
+
+    def tag_report(
+        self, roots: Iterable[int] | None = None, job: JobContext | None = None
+    ) -> TagReportInfo:
+        """What is missing or uneven in the tags of the sound files of ``roots``.
+
+        Every enabled root by default. Tags that were never read are read first when the
+        library is writable. Nothing is changed.
+        """
+        job = job or JobContext()
+        if self._db.writable:
+            self._read_music(job)
+        found = tag_report(self._db, root_ids=None if roots is None else list(roots), job=job)
+        return _tag_report_info(found)
+
+    def tag_fix_plan(
+        self,
+        roots: Iterable[int] | None = None,
+        only: str | None = None,
+        files: Iterable[int] | None = None,
+        job: JobContext | None = None,
+    ) -> TagFixPlanInfo:
+        """Fixes for tags that have one sure or likely answer: a dry run.
+
+        Text read in the wrong character set, and names that other files write another way
+        (see ``TAG_FIX_REASONS``). ``only`` is one of these reasons; ``files`` picks files by
+        id, and one without a proposal is a ``ConfigError``. Give the ``changes`` of the fixes
+        you want to ``fix_tags``.
+        """
+        if only is not None and only not in TAG_FIX_REASONS:
+            raise ConfigError(f"a reason is one of {', '.join(TAG_FIX_REASONS)}, not {only!r}")
+        job = job or JobContext()
+        if self._db.writable:
+            self._read_music(job)
+        root_ids = None if roots is None else list(roots)
+        found = propose_tag_edits(self._db, root_ids=root_ids, job=job)
+        fixes = [fix for proposal in found if (fix := _tag_fix(proposal, only)) is not None]
+        if files is not None:
+            fixes = _picked(fixes, set(files))
+        plan = plan_retag(self._db, [TagEdit(fix.file_id, fix.changes) for fix in fixes])
+        possible = {planned.file.id for planned in plan.edits}
+        by_id = {fix.file_id: fix.path for fix in fixes}
+        folders = _untouched_roots(self._db, root_ids) if files is None else []
+        return TagFixPlanInfo(
+            tuple(fix for fix in fixes if fix.file_id in possible),
+            (
+                *folders,
+                *(
+                    OrganizeRefusal(by_id[r.file_id], r.code, r.message, r.file_id)
+                    for r in plan.refused
+                ),
+            ),
+            ffmpeg_problem(),
+        )
+
+    def fix_tags(
+        self, edits: Mapping[int, Mapping[str, str | None]], job: JobContext | None = None
+    ) -> TagFixInfo:
+        """Write new tags: for each file id, the new text of each tag (None removes it).
+
+        Exactly these edits, whether or not they were proposed. The original is never written
+        to: a copy with the new tags is made and checked, sound, covers and every other tag
+        included, and takes its place, while the original goes to the quarantine of its root.
+        A file whose copy is not faithful is left as it was, with the reason. Logged first;
+        ``undo`` brings the originals back. Raises ``ReaderError`` (``unavailable``) without
+        ffmpeg, before anything is done.
+        """
+        self._need_write()
+        chosen = [TagEdit(file_id, dict(changes)) for file_id, changes in edits.items()]
+        return _tag_fix_info(retag_files(self._db, chosen, job or JobContext()))
 
     # --- import ---
 
@@ -1455,7 +1948,7 @@ class Library:
         )
 
     def history(self, limit: int = 20) -> tuple[SessionInfo, ...]:
-        """Removal, organize, import and undo sessions, newest first."""
+        """Removal, organize, import, tag and undo sessions, newest first."""
         sessions = OpLogRepo(self._db).list_sessions(limit=limit)
         return tuple(_session_info(session) for session in sessions)
 
@@ -1545,6 +2038,22 @@ class Library:
             gps_lon=meta.gps_lon,
             codec=meta.codec,
         )
+        if record.media_type is MediaType.AUDIO:
+            facts = _sound_facts(meta)
+            return replace(
+                found,
+                duration=_seconds(meta.duration_ms),
+                bitrate=meta.bitrate,
+                audio_codec=meta.codec,
+                artist=meta.artist,
+                album=meta.album,
+                title=meta.title,
+                track=meta.track,
+                sample_rate=facts.sample_rate,
+                channels=facts.channels,
+                lossless=facts.lossless,
+                has_cover=facts.has_cover,
+            )
         if record.media_type is not MediaType.VIDEO:
             return found
         extra = meta.extra
@@ -1660,6 +2169,12 @@ class Library:
                     duration=m.duration,
                     clip_start=None if m.clip_range is None else m.clip_range[0],
                     clip_end=None if m.clip_range is None else m.clip_range[1],
+                    artist=m.artist or "",
+                    album=m.album or "",
+                    title=m.title or "",
+                    audio_codec=m.audio_codec or "",
+                    bitrate=m.bitrate if group.kind in AUDIO_KINDS else None,
+                    note=m.match_note if group.kind in AUDIO_KINDS else "",
                 )
                 for m in group.members
             )
@@ -1726,10 +2241,27 @@ def _member_info(
         match_note=_match_note(kind, evidence, centre, by_sound, span),
     )
     is_video = record.media_type is MediaType.VIDEO
+    is_sound = record.media_type is MediaType.AUDIO
     if meta is None:
-        # A clip group's long video carries its length in the evidence.
-        length = json_number(evidence.get("duration")) if is_video else None
+        # A clip group's long video and tag hints carry the length in the evidence.
+        length = json_number(evidence.get("duration")) if is_video or is_sound else None
         return replace(base, duration=length)
+    if is_sound:
+        facts = _sound_facts(meta)
+        return replace(
+            base,
+            duration=_seconds(meta.duration_ms) or json_number(evidence.get("duration")),
+            bitrate=meta.bitrate,
+            audio_codec=meta.codec,
+            artist=meta.artist,
+            album=meta.album,
+            title=meta.title,
+            track=meta.track,
+            sample_rate=facts.sample_rate,
+            channels=facts.channels,
+            lossless=facts.lossless,
+            has_cover=facts.has_cover,
+        )
     if not is_video:
         return replace(base, width=meta.width, height=meta.height)
     return replace(
@@ -1750,7 +2282,9 @@ def _match_note(
     by_sound: bool,
     span: tuple[float, float] | None,
 ) -> str:
-    """How a video member matched, in plain words; empty for other kinds of group."""
+    """How a video or a sound file matched, in plain words; empty for other kinds of group."""
+    if kind in (MatchKind.SIMILAR_AUDIO, MatchKind.VOICE_NOTE, MatchKind.AUDIO_TAGS):
+        return _sound_note(kind, evidence, centre)
     if kind is MatchKind.VIDEO_CLIP:
         if centre:
             return "the full video"
@@ -1768,11 +2302,39 @@ def _match_note(
     return f"same picture in {round(agree * 100)}% of {int(samples)} moments compared"
 
 
+def _sound_note(kind: MatchKind, evidence: Mapping[str, object], centre: bool) -> str:
+    """How a sound file matched: what is alike, and what is not, for the user to decide by."""
+    if kind is MatchKind.AUDIO_TAGS:
+        note = "same artist and title in the tags, sound not compared"
+        if evidence.get("different_length") is True:
+            note += "; the lengths differ a lot, so probably not the same recording"
+        return note
+    what = "voice note" if kind is MatchKind.VOICE_NOTE else "recording"
+    if centre:
+        return f"the {what} the others were compared with"
+    found = SoundEvidence.of(evidence)
+    notes = [f"the same {what}" if found.sure else "nearly the same sound"]
+    offset = json_number(evidence.get("offset")) or 0.0
+    if abs(offset) >= _HEARD_OFFSET:
+        notes.append(f"starts {abs(offset):.1f} s {'later' if offset > 0 else 'earlier'}")
+    if not found.has_centre:
+        notes.append(f"has {int(found.centre_coverage * 100)}% of the compared one")
+    if not found.in_centre:
+        notes.append(f"{100 - int(found.coverage * 100)}% of it is not in the compared one")
+    return ", ".join(notes)
+
+
+_HEARD_OFFSET = 0.1
+"""Seconds. A lossy encoder adds a few hundredths of silence: nothing to tell people about."""
+
+
 def _role(kind: str, member: MemberInfo) -> str:
-    """A member's part in a video group, for reports; empty for other kinds."""
+    """A member's part in a video or sound group, for reports; empty for other kinds."""
     if kind == VIDEO_CLIP:
         return "full video" if member.centre else "clip"
-    if kind != SIMILAR_VIDEO:
+    if kind == AUDIO_TAGS:
+        return "tags only"
+    if kind not in (SIMILAR_VIDEO, SIMILAR_AUDIO, VOICE_NOTE):
         return ""
     return "centre" if member.centre else "sound only" if member.by_sound else "copy"
 
@@ -1809,20 +2371,46 @@ def _whole(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+@dataclass(frozen=True, slots=True)
+class _SoundFacts:
+    """What the sound reader keeps in ``extra``, with values of another type left out."""
+
+    sample_rate: int | None
+    channels: int | None
+    lossless: bool | None
+    has_cover: bool | None
+
+
+def _sound_facts(meta: MediaMetadata) -> _SoundFacts:
+    def flag(name: str) -> bool | None:
+        value = meta.extra.get(name)
+        return value if isinstance(value, bool) else None
+
+    return _SoundFacts(
+        _whole(meta.extra.get("sample_rate")),
+        _whole(meta.extra.get("channels")),
+        flag("lossless"),
+        flag("has_cover"),
+    )
+
+
 def _skipped(files: Iterable[TypeStat]) -> tuple[SkippedInfo, ...]:
-    """Present videos when ffmpeg cannot be used: nothing about them can be read."""
+    """Present videos and sound files when ffmpeg cannot be used: nothing can be read."""
     problem = ffmpeg_problem()
     if problem is None:
         return ()
-    video = MediaType.VIDEO.value
-    present = FileStatus.PRESENT.value
-    count = sum(s.count for s in files if s.media_type == video and s.status == present)
-    return (SkippedInfo(video, count, problem),) if count else ()
+    present = [s for s in files if s.status == FileStatus.PRESENT.value]
+    counts = {
+        media.value: sum(s.count for s in present if s.media_type == media.value)
+        for media in (MediaType.VIDEO, MediaType.AUDIO)
+    }
+    return tuple(SkippedInfo(media, count, problem) for media, count in counts.items() if count)
 
 
-def _video_readers() -> list[Reader]:
-    """The readers of video files: their metadata is all ``find_videos`` needs read."""
-    return [reader for reader in default_readers() if VIDEO_EXTENSIONS & set(reader.extensions)]
+def _readers_of(extensions: Iterable[str]) -> list[Reader]:
+    """The readers of these kinds of file, so that no others are read along the way."""
+    wanted = set(extensions)
+    return [reader for reader in default_readers() if wanted & set(reader.extensions)]
 
 
 def _scan_summary(result: ScanResult) -> ScanSummary:
@@ -1899,13 +2487,97 @@ def _organize_plan_info(plan: OrganizePlan) -> OrganizePlanInfo:
             date_source=planned.date.source.value,
             date_only=planned.date.date_only,
             date_conflict=_conflict_text(planned.date.conflict),
-            changes=tuple(change.describe() for change in planned.changes),
+            # A tag the file lacks and the name does without (a track number) changes nothing.
+            changes=tuple(c.describe() for c in planned.changes if c.before != c.after),
             note=planned.note,
         )
         for planned in plan.files
     )
     refused = tuple(OrganizeRefusal(r.path, r.code, r.message, r.file_id) for r in plan.refused)
     return OrganizePlanInfo(plan.target, plan.template, files, refused)
+
+
+def _music_plan_info(plan: OrganizePlan) -> OrganizePlanInfo:
+    return replace(_organize_plan_info(plan), leftovers=folders_with_leftovers(plan))
+
+
+def _tag_report_info(report: TagReport) -> TagReportInfo:
+    def files(records: Iterable[FileRecord]) -> tuple[TaggedFile, ...]:
+        return tuple(TaggedFile(record.id, record.path) for record in records)
+
+    return TagReportInfo(
+        files=report.files,
+        unread=files(report.unread),
+        untagged=files(report.untagged),
+        without_title=files(report.without_title),
+        without_artist=files(report.without_artist),
+        without_album=files(report.without_album),
+        without_track=files(report.without_track),
+        spellings=report.spellings,
+        tracks=report.tracks,
+        unavailable_reason=ffmpeg_problem(),
+    )
+
+
+def _untouched_roots(db: Database, root_ids: list[int] | None) -> list[OrganizeRefusal]:
+    """The chosen folders nothing is proposed for, so that an empty result is not a riddle."""
+    _usable, refused = chosen_roots(db, root_ids)
+    found = []
+    for refusal in refused:
+        message = refusal.message
+        if refusal.code == "root_read_only":
+            message = f"{paths.display_path(refusal.path)} is read-only, so its tags stay"
+        found.append(OrganizeRefusal(refusal.path, refusal.code, message))
+    return found
+
+
+def _tag_fix(proposal: TagProposal, only: str | None) -> TagFix | None:
+    """A proposal as people pick it, with the changes for one reason ``only``; None if none."""
+    reasons = {
+        name: reason.value
+        for name, reason in proposal.reasons.items()
+        if only is None or reason.value == only
+    }
+    if not reasons:
+        return None
+    return TagFix(
+        proposal.file.id,
+        proposal.file.path,
+        changes={name: proposal.changes[name] for name in reasons},
+        before={name: proposal.before[name] for name in reasons},
+        reasons=reasons,
+    )
+
+
+def _picked(fixes: list[TagFix], wanted: set[int]) -> list[TagFix]:
+    """The fixes of these files. All must have one: a mistyped number must not pass silently."""
+    unknown = wanted - {fix.file_id for fix in fixes}
+    if unknown:
+        numbers = ", ".join(str(file_id) for file_id in sorted(unknown))
+        raise ConfigError(f"no tag fix is proposed for file {numbers}")
+    return [fix for fix in fixes if fix.file_id in wanted]
+
+
+def _tag_fix_info(report: RetagReport) -> TagFixInfo:
+    results = tuple(
+        ActionResult(
+            r.file_id,
+            r.path or Path(f"file {r.file_id}"),  # an id the library does not know
+            r.state.value,
+            r.code,
+            r.message,
+            r.where,
+        )
+        for r in report.results
+    )
+    return TagFixInfo(
+        report.session_id,
+        report.state.value,
+        results,
+        report.stopped,
+        report.not_reached,
+        report.problems,
+    )
 
 
 def _import_plan_info(plan: ImportPlan) -> ImportPlanInfo:

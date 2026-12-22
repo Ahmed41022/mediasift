@@ -81,7 +81,8 @@ class SimilarAudioMatcher:
     """Groups copies of one recording among the present sound files of enabled roots.
 
     ``channels``: how many channels a file has, by file id, where that is known; only used to
-    tell voice notes. Give the voice-note matcher the same.
+    tell voice notes. Give the voice-note matcher the same. ``finder``: the one the voice-note
+    matcher uses too, so that the pairs are searched once.
     """
 
     kind = MatchKind.SIMILAR_AUDIO
@@ -95,11 +96,13 @@ class SimilarAudioMatcher:
         include_exact: bool = False,
         channels: Mapping[int, int] | None = None,
         workers: int = 0,
+        finder: SoundFinder | None = None,
     ) -> None:
         self._db = db
         self._include_exact = include_exact
         self._channels = channels
         self._workers = workers
+        self._finder = finder
 
     def run(self, job: JobContext) -> SimilarAudioResult:
         """Compute lacking fingerprints, compare, and replace the stored similar-audio groups.
@@ -109,8 +112,8 @@ class SimilarAudioMatcher:
         fingerprints = ensure_audio_fingerprints(
             self._db, job, media_types=(MediaType.AUDIO,), workers=self._workers
         )
-        finder = SoundFinder(self._db)
-        found = finder.find(job)
+        finder = self._finder or SoundFinder(self._db)
+        found = finder.pairs(job)
         with job.stage(STAGE_GROUPS) as stage:
             voice = voice_sounds(self._db, found, self._channels)
             pairs = {

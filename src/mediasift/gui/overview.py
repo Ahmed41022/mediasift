@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
 from mediasift.api import (
     BURST,
     EXACT,
-    KINDS,
     SIMILAR,
     SIMILAR_VIDEO,
     VIDEO_CLIP,
@@ -30,6 +29,7 @@ from mediasift.api import (
     LibraryStats,
 )
 from mediasift.gui.common import (
+    SHOWN_KINDS,
     find_button_text,
     find_label,
     find_work,
@@ -58,7 +58,7 @@ class Snapshot:
 
 
 def read_snapshot(library: Library, _job: JobContext) -> Snapshot:
-    return Snapshot(library.stats(), tuple(library.count_groups(kind) for kind in KINDS))
+    return Snapshot(library.stats(), tuple(library.count_groups(kind) for kind in SHOWN_KINDS))
 
 
 class OverviewPage(QWidget):
@@ -89,7 +89,7 @@ class OverviewPage(QWidget):
 
         groups_box = QGroupBox(tr("Groups found"))
         grid = QGridLayout(groups_box)
-        for row, kind in enumerate(KINDS):
+        for row, kind in enumerate(SHOWN_KINDS):
             value = QLabel("—")
             value.setObjectName(f"count_{kind}")
             self.kind_labels[kind] = value

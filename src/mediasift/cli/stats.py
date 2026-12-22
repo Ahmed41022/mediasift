@@ -7,7 +7,7 @@ from typing import Any
 
 import click
 
-from mediasift.api import LibraryStats, ReportSummary, human_size
+from mediasift.api import AUDIO_TAGS, LibraryStats, ReportSummary, human_size
 from mediasift.cli.common import (
     Leaf,
     emit_json,
@@ -19,7 +19,7 @@ from mediasift.cli.common import (
     say,
     show,
 )
-from mediasift.cli.review import KIND_NAMES, kind_option
+from mediasift.cli.review import KIND_NAMES, TAG_HINT, kind_option
 
 
 def stats_json(stats: LibraryStats) -> dict[str, Any]:
@@ -100,8 +100,8 @@ def report_json(summary: ReportSummary) -> dict[str, Any]:
 @click.option("--html", "html_file", type=click.Path(dir_okay=False, path_type=Path))
 @kind_option
 def report(csv_file: Path | None, html_file: Path | None, kind: str) -> None:
-    """Write the groups found by the last `dupes` (or `similar`, `bursts`, `videos`, `clips`)
-    to CSV or HTML.
+    """Write the groups found by the last `dupes` (or `similar`, `bursts`, `videos`, `clips`,
+    `audio`) to CSV or HTML.
 
     An existing file is never overwritten.
 
@@ -118,4 +118,5 @@ def report(csv_file: Path | None, html_file: Path | None, kind: str) -> None:
         for written in (summary.csv, summary.html):
             if written is not None:
                 say(f"Wrote {show(written)}")
-        out(f"{summary.groups} groups, {human_size(summary.reclaimable_bytes)} can be freed.")
+        freed = f"{human_size(summary.reclaimable_bytes)} can be freed"
+        out(f"{summary.groups} groups, {TAG_HINT if chosen == AUDIO_TAGS else freed}.")

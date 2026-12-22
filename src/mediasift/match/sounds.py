@@ -417,7 +417,11 @@ class SoundPairs:
 
 
 class SoundFinder:
-    """Loads the sounds of a library and finds the pairs with the same recording."""
+    """Loads the sounds of a library and finds the pairs with the same recording.
+
+    One finder may be given to both matchers when they run one after the other on the same
+    library: the pairs are then searched once (:meth:`pairs`). Make a new one after a scan.
+    """
 
     def __init__(self, db: Database) -> None:
         self._db = db
@@ -425,6 +429,13 @@ class SoundFinder:
         self._cached = 0
         self._repeats: dict[int, bool] = {}
         self._sounds: list[Sound] = []
+        self._found: SoundPairs | None = None
+
+    def pairs(self, job: JobContext) -> SoundPairs:
+        """What :meth:`find` found the last time, or finds now. Nobody may change it."""
+        if self._found is None:
+            self._found = self.find(job)
+        return self._found
 
     def find(self, job: JobContext) -> SoundPairs:
         """Every pair of present sound files of enabled roots that is one recording."""

@@ -18,7 +18,7 @@ from mediasift.db.matches import MatchesRepo
 from mediasift.hashing.audio_fp import HOP_SECONDS, SAMPLE_RATE, Fingerprint, compare
 from mediasift.jobs.context import CancelToken, JobContext, Progress
 from mediasift.match.audio import SimilarAudioMatcher
-from mediasift.match.sounds import Agreement, agreement, confirm
+from mediasift.match.sounds import Agreement, SoundFinder, SoundPairs, agreement, confirm
 from mediasift.match.voice import (
     MAX_SECONDS,
     STAGE_GROUPS,
@@ -204,6 +204,35 @@ def test_no_file_is_in_both_kinds_of_group_whichever_ran_first(
     # The trimmed notes are in neither: near-exact copies only, and never music.
     assert named_groups(lib, records, VOICE) == [expected[VOICE]]
     assert named_groups(lib, records, AUDIO) == [expected[AUDIO]]
+
+
+@pytest.mark.parametrize("voice_first", [True, False])
+def test_one_search_for_both_matchers_finds_the_same(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, voice_first: bool
+) -> None:
+    files, _ = _library(lib, tmp_path)
+    plant(lib, lib.add_root(tmp_path / "phone"), files)
+
+    def stored() -> list[tuple[object, ...]]:
+        groups = [g for kind in (VOICE, AUDIO) for g in MatchesRepo(lib.db).iter_groups(kind)]
+        return [(g.kind, g.members, g.confidence, g.reclaimable_bytes) for g in groups]
+
+    _run_voice(lib)
+    _run_audio(lib)
+    apart = stored()
+    searches = []
+    find = SoundFinder.find
+
+    def counted(self: SoundFinder, job: JobContext) -> SoundPairs:
+        searches.append(1)
+        return find(self, job)
+
+    monkeypatch.setattr(SoundFinder, "find", counted)
+    shared = SoundFinder(lib.db)
+    matchers = [VoiceNoteMatcher(lib.db, finder=shared), SimilarAudioMatcher(lib.db, finder=shared)]
+    for matcher in matchers if voice_first else reversed(matchers):
+        matcher.run(JobContext())
+    assert stored() == apart and len(searches) == 1
 
 
 def test_result_and_evidence(lib: Library, tmp_path: Path) -> None:

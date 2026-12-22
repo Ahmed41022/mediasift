@@ -65,6 +65,7 @@ _CODECS: dict[str, list[str]] = {
     ".aiff": ["-c:a", "pcm_s16be"],
     ".mka": ["-c:a", "libvorbis"],
     ".wv": ["-c:a", "wavpack"],
+    ".3ga": ["-c:a", "aac", "-f", "3gp"],
 }
 
 # These muxers write ID3 tags only when asked.

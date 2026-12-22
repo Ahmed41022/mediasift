@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+from array import array
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
@@ -1306,3 +1307,142 @@ def chapters(path: Path, *, cancelled: Cancelled | None = None) -> tuple[Chapter
         for item in listed
         if isinstance(item, Mapping)
     )
+
+
+# --------------------------------------------------------------------------- showing and playing
+
+
+PEAK_RATE = 8000
+"""Samples a second a waveform is drawn from: plenty for a picture, and quick to decode."""
+
+PCM_BLOCK_SECONDS = 0.1
+"""Length of each block :func:`pcm` yields: short, so that playing starts and stops at once."""
+
+PCM_TIMEOUT = 300.0
+"""Seconds of *waiting* for ffmpeg while a file is played. Time spent playing does not count, so
+this is long even for a book read aloud; it only ends a decoder that is stuck."""
+
+_PEAK_STEP = PEAK_RATE // 100
+_PEAKS_KEPT = 8  # times the points asked for
+
+
+@dataclass(frozen=True, slots=True)
+class Peaks:
+    """The outline of a sound: ``duration`` in seconds as decoded, and equal parts of it, each
+    with its lowest and highest sample from -1 to 1."""
+
+    duration: float
+    lows: tuple[float, ...]
+    highs: tuple[float, ...]
+
+
+def peaks(path: Path, points: int, *, cancelled: Cancelled | None = None) -> Peaks:
+    """The lowest and highest sample of ``points`` equal parts of the first audio stream.
+
+    Decoded once at :data:`PEAK_RATE`, in mono. The length a container claims can be wrong, so
+    the parts are not cut from it: finer ones are kept and joined in twos whenever there are
+    too many, which holds the memory constant whatever the length. Errors as for
+    :func:`audio`; a stream in which nothing could be decoded is ``corrupt``.
+    """
+    if points < 1:
+        raise ValueError("points must be at least 1")
+    outline = _Outline(_PEAKS_KEPT * points)
+    blocks = audio(path, rate=PEAK_RATE, cancelled=cancelled)
+    for block in blocks:
+        outline.add(block)
+    lows, highs = outline.finish()
+    if not lows:
+        raise ReaderError("no sound could be decoded from the file", kind="corrupt")
+    count = len(lows)
+    parts = [
+        slice(n * count // points, max(n * count // points + 1, (n + 1) * count // points))
+        for n in range(points)
+    ]
+    return Peaks(
+        outline.samples / PEAK_RATE,
+        tuple(min(lows[part]) / 32768 for part in parts),
+        tuple(max(highs[part]) / 32768 for part in parts),
+    )
+
+
+class _Outline:
+    """Lowest and highest sample of every ``step`` samples; ``step`` doubles as sound comes in,
+    so that never more than twice ``limit`` parts are held."""
+
+    def __init__(self, limit: int) -> None:
+        self.samples = 0
+        self._limit = limit
+        self._step = _PEAK_STEP
+        self._pending = array("h")
+        self._lows: list[int] = []
+        self._highs: list[int] = []
+
+    def add(self, block: bytes) -> None:
+        values = array("h", block)
+        if sys.byteorder == "big":
+            values.byteswap()
+        self.samples += len(values)
+        self._pending.extend(values)
+        used = len(self._pending) - len(self._pending) % self._step
+        for start in range(0, used, self._step):
+            self._take(self._pending[start : start + self._step])
+        del self._pending[:used]
+        while len(self._lows) >= 2 * self._limit and len(self._lows) % 2 == 0:
+            pairs = range(0, len(self._lows), 2)
+            self._lows = [min(self._lows[n : n + 2]) for n in pairs]
+            self._highs = [max(self._highs[n : n + 2]) for n in pairs]
+            self._step *= 2
+
+    def _take(self, values: array[int]) -> None:
+        self._lows.append(min(values))
+        self._highs.append(max(values))
+
+    def finish(self) -> tuple[list[int], list[int]]:
+        """Every part, the last one with what is left over."""
+        if self._pending:
+            self._take(self._pending)
+            self._pending = array("h")
+        return self._lows, self._highs
+
+
+def pcm(
+    path: Path,
+    *,
+    rate: int,
+    channels: int,
+    start: float = 0.0,
+    timeout: float = PCM_TIMEOUT,
+    cancelled: Cancelled | None = None,
+) -> Generator[bytes, None, None]:
+    """The first audio stream from ``start`` seconds on, to be played while it is decoded.
+
+    Signed 16-bit little-endian PCM at ``rate`` Hz with ``channels`` interleaved, in blocks of
+    :data:`PCM_BLOCK_SECONDS` (the last may be shorter, always whole samples). ffmpeg seeks
+    before decoding; from past the end nothing comes. A reader that is slow only makes ffmpeg
+    wait, and closing the generator ends ffmpeg. Errors are raised as in :func:`frames`.
+    """
+    if rate < 1 or channels < 1:
+        raise ValueError("rate and channels must be at least 1")
+    _window(start, None)
+    absolute = _input(path)
+    outputs = ("-map", "0:a:0", "-ac", str(channels), "-ar", str(rate), "-c:a", "pcm_s16le")
+    frame = 2 * channels
+    blocks = _stream(
+        _ffmpeg(absolute, start, None, *outputs, "-f", "s16le"),
+        chunk_size=max(1, int(rate * PCM_BLOCK_SECONDS)) * frame,
+        timeout=timeout,
+        cancelled=cancelled,
+        what="decoding the audio",
+        failed=_failure(absolute, "the file has no audio stream"),
+    )
+    return _whole_samples(blocks, frame)
+
+
+def _whole_samples(
+    blocks: Generator[bytes, None, None], frame: int
+) -> Generator[bytes, None, None]:
+    with closing(blocks):
+        for data in blocks:
+            whole = len(data) - len(data) % frame
+            if whole:
+                yield data[:whole]

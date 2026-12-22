@@ -9,10 +9,12 @@ import click
 from mediasift import __version__
 from mediasift.api import ExitCode, MediaSiftError
 from mediasift.cli.actions import apply, history, undo
+from mediasift.cli.audio import audio
 from mediasift.cli.common import Env, configure_logging, emit_json, env_of, prepare_streams, say
 from mediasift.cli.dupes import dupes
 from mediasift.cli.gui import gui
 from mediasift.cli.importing import import_command
+from mediasift.cli.music import music, tags
 from mediasift.cli.organize import dates, organize
 from mediasift.cli.review import bursts, review, similar
 from mediasift.cli.roots import roots
@@ -78,12 +80,15 @@ cli.add_command(similar)
 cli.add_command(bursts)
 cli.add_command(videos)
 cli.add_command(clips)
+cli.add_command(audio)
 cli.add_command(review)
 cli.add_command(apply)
 cli.add_command(undo)
 cli.add_command(history)
 cli.add_command(organize)
 cli.add_command(dates)
+cli.add_command(music)
+cli.add_command(tags)
 cli.add_command(import_command)
 cli.add_command(stats)
 cli.add_command(report)

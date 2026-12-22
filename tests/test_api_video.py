@@ -248,7 +248,7 @@ def test_reports_of_video_groups(found: Library, tmp_path: Path) -> None:
     )
     assert (summary.groups, summary.files) == (1, 4)
     rows = (tmp_path / "v.csv").read_text(encoding="utf-8-sig").splitlines()
-    assert rows[0].endswith("role,duration_seconds,clip_start_seconds,clip_end_seconds")
+    assert "role,duration_seconds,clip_start_seconds,clip_end_seconds" in rows[0]
     roles = sorted(row.split(",")[8] for row in rows[1:])
     assert roles == ["centre", "copy", "copy", "sound only"]
     html = (tmp_path / "v.html").read_text(encoding="utf-8")

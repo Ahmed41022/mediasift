@@ -8,13 +8,15 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from mediasift.core.errors import SafetyError
 from mediasift.core.paths import QUARANTINE_FOLDER
-from mediasift.core.types import MediaType
+from mediasift.core.types import MediaMetadata, MediaType
 from mediasift.db.features import FeaturesRepo
 from mediasift.hashing.exact import FEATURE_FULL, FULL_VERSION
 from mediasift.organize.importing import IN_LIBRARY, IN_SOURCE, ImportPlan
+from mediasift.organize.templates import MUSIC_TEMPLATE
 from mediasift.readers.registry import default_readers
 from tests.actions.conftest import make_folder_link
 from tests.actions.import_kit import ImportWorld
@@ -79,6 +81,33 @@ def test_exif_dates_are_read_from_the_card(world: ImportWorld) -> None:
     assert destinations(plan, world) == ["2018/07/DSC_0001.jpg"]
     without = world.import_plan("{year}/{month:02}/{name}{ext}")
     assert without.files[0].date.source.value == "modified"
+
+
+def test_music_is_placed_by_its_tags(world: ImportWorld) -> None:
+    world.put("DCIM/1.mp3", b"song")
+    world.put("DCIM/2.mp3", b"no tags")
+
+    class Tags:
+        """Stands in for the sound reader: the import only needs what a reader says."""
+
+        name, version, extensions = "tags", 1, frozenset({".mp3"})
+
+        def available(self) -> bool:
+            return True
+
+        def read_metadata(self, path: Path) -> MediaMetadata:
+            if path.name == "2.mp3":
+                return MediaMetadata()
+            return MediaMetadata(artist="فيروز", album="القدس", title="زهرة المدائن", track="3/9")
+
+        def load_image(self, path: Path, max_side: int) -> Image.Image:
+            raise NotImplementedError
+
+    plan = world.import_plan(MUSIC_TEMPLATE, readers=[Tags()])
+    assert destinations(plan, world) == [
+        "فيروز/القدس/03 زهرة المدائن.mp3",
+        "Unknown artist/Unknown album/2.mp3",
+    ]
 
 
 def test_only_media_files_and_not_hidden_or_system_folders(world: ImportWorld) -> None:

@@ -21,9 +21,15 @@ COLUMNS = (
     "duration_seconds",
     "clip_start_seconds",
     "clip_end_seconds",
+    "artist",
+    "album",
+    "title",
+    "audio_codec",
+    "bitrate",
+    "match_note",
 )
-"""The video columns come last, so a sheet built on the earlier columns keeps working; they
-are empty for pictures."""
+"""New columns are added at the end, so a sheet built on the earlier ones keeps working: those
+of videos, then those of sound files. They are empty for other kinds."""
 
 # A cell that starts like this is read as a formula by spreadsheets.
 _FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
@@ -59,6 +65,12 @@ def write_csv(path: Path, groups: Iterable[ReportGroup]) -> int:
                         _seconds(member.duration),
                         _seconds(member.clip_start),
                         _seconds(member.clip_end),
+                        safe_cell(member.artist),
+                        safe_cell(member.album),
+                        safe_cell(member.title),
+                        safe_cell(member.audio_codec),
+                        "" if member.bitrate is None else member.bitrate,
+                        member.note,
                     ]
                 )
                 files += 1

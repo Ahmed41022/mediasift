@@ -22,6 +22,8 @@ from mediasift.cli.progress import job_context
 from mediasift.cli.review import KIND_NAMES, kind_option
 
 SHOWN_FILES = 50
+_KIND_WORDS = {"retag": "tag fix"}
+"""Kinds of session whose stored name says little to people."""
 
 
 def plan_json(plan: PlanInfo) -> dict[str, Any]:
@@ -148,10 +150,12 @@ def apply(kind: str, backend: str | None, groups: tuple[int, ...], yes: bool) ->
 @click.command(cls=Leaf)
 @click.argument("session", type=int, required=False)
 def undo(session: int | None) -> None:
-    """Bring back the files of a removal session (the latest one by default).
+    """Undo one session, the latest by default: files go back to how and where they were.
 
-    Nothing is overwritten: a file whose place is taken comes back beside it, named
-    "name (restored 1)". Running undo again continues with what is left.
+    Removed and moved files return to their folders, imported copies are taken back, and files
+    whose tags were fixed are replaced by their originals. Nothing is overwritten: a file
+    whose place is taken comes back beside it, named "name (restored 1)". Running undo again
+    continues with what is left.
     """
     with open_library() as library, job_context() as job:
         done: UndoInfo = library.undo(session, job)
@@ -161,6 +165,7 @@ def undo(session: int | None) -> None:
             {
                 "session": done.session_id,
                 "undone_session": done.undone_session,
+                "undone_kind": done.undone_kind,
                 "state": done.state,
                 "results": [result_json(r) for r in done.results],
                 "renamed": [show(path) for path in done.renamed],
@@ -168,10 +173,11 @@ def undo(session: int | None) -> None:
             },
         )
     else:
-        out(
-            f"Restored {done.count(DONE)} of {len(done.results)} files "
-            f"of session {done.undone_session}."
-        )
+        counted = f"{done.count(DONE)} of {len(done.results)} files"
+        if done.undone_kind == "retag":
+            out(f"Put the old tags back in {counted} of session {done.undone_session}.")
+        else:
+            out(f"Restored {counted} of session {done.undone_session}.")
         for path in done.renamed:
             say(f"  restored beside the file now at its place: {show(path)}")
         print_problems(done.results, done.problems)
@@ -185,7 +191,7 @@ def undo(session: int | None) -> None:
 @click.command(cls=Leaf)
 @click.option("--limit", type=click.IntRange(min=1), default=20, show_default=True)
 def history(limit: int) -> None:
-    """List removal and undo sessions, newest first."""
+    """List what was done, newest first: files removed, organized, imported, tags fixed, undone."""
     with open_library(write=False) as library:
         sessions = library.history(limit)
     if env_of().json:
@@ -207,8 +213,9 @@ def history(limit: int) -> None:
         )
         return
     if not sessions:
-        out("Nothing has been removed yet.")
+        out("Nothing has been done yet.")
     for s in sessions:
         counts = s.summary.get("counts", {})
         moved = counts.get(DONE, 0) if isinstance(counts, dict) else 0
-        out(f"  {s.id:>4}  {s.kind:<6}  {s.state:<16}  {s.created_at}  {moved} file(s)")
+        kind = "music" if s.summary.get("music") is True else _KIND_WORDS.get(s.kind, s.kind)
+        out(f"  {s.id:>4}  {kind:<8}  {s.state:<16}  {s.created_at}  {moved} file(s)")

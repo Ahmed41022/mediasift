@@ -124,6 +124,17 @@ def print_plan(plan: OrganizePlanInfo) -> None:
     )
 
 
+def outcome_json(applied: OrganizeInfo) -> dict[str, Any]:
+    """What happened, for the JSON of a command that moved files."""
+    return {
+        "session": applied.session_id,
+        "state": applied.state,
+        "copied": applied.copied,
+        "results": [result_json(r) for r in applied.results],
+        "problems": list(applied.problems),
+    }
+
+
 def print_outcome(info: OrganizeInfo) -> None:
     out(f"Moved {info.count(DONE)} of {len(info.results)} files (session {info.session_id}).")
     if info.copied:
@@ -181,11 +192,7 @@ def organize(
     if env_of().json:
         payload: dict[str, Any] = {"dry_run": not yes, "plan": plan_json(plan)}
         if applied is not None:
-            payload["session"] = applied.session_id
-            payload["state"] = applied.state
-            payload["copied"] = applied.copied
-            payload["results"] = [result_json(r) for r in applied.results]
-            payload["problems"] = list(applied.problems)
+            payload |= outcome_json(applied)
         emit_json("organize", payload)
     elif applied is None:
         print_plan(plan)

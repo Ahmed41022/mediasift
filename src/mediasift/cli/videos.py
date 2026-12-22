@@ -26,10 +26,10 @@ from mediasift.cli.review import (
 )
 
 
-def tools_missing(reason: str, unread: int, config: Path) -> None:
+def tools_missing(reason: str, unread: int, config: Path, *, what: str = "videos") -> None:
     """The line people need when ffmpeg cannot be used: what to do, and where to set it."""
-    what = f"{unread} videos were not read" if unread else "Videos cannot be read now"
-    say(f"{what}: {reason}.")
+    cannot = f"{what.capitalize()} cannot be read now"
+    say(f"{f'{unread} {what} were not read' if unread else cannot}: {reason}.")
     say(f"Install ffmpeg, or set [tools] ffmpeg and ffprobe in {show(config)}.")
 
 

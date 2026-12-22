@@ -64,6 +64,7 @@ VIDEO_EXTENSIONS = frozenset({".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm", "
 AUDIO_EXTENSIONS = frozenset(
     {".mp3", ".flac", ".m4a", ".m4b", ".aac", ".ogg", ".oga", ".opus", ".wav", ".wma", ".amr"}
     | {".aif", ".aiff", ".mka", ".wv", ".ape"}
+    | {".3ga"}  # voice recordings of Samsung phones: a 3gp container
 )
 
 

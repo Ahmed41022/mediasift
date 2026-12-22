@@ -6,11 +6,15 @@ from collections.abc import Iterable
 from html import escape
 from pathlib import Path
 
+from mediasift.keeper import bitrate_text, codec_text
 from mediasift.match.decisions import clock_text, range_text
 from mediasift.report.model import ReportGroup, ReportMember, atomic_text, human_size
 
 # Kinds whose files are identical, so one size speaks for all of them.
 _SAME_SIZE = frozenset({"exact"})
+
+_HINTS = frozenset({"audio_tags"})
+"""Kinds that are only a hint: nothing was compared, so nothing "can be freed"."""
 
 _STYLE = """
 body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:60rem;padding:0 1rem;
@@ -33,6 +37,7 @@ def _member(member: ReportMember) -> str:
     path = f'<span dir="auto">{escape(member.path)}</span>'
     notes = [human_size(member.size), escape(member.modified)]
     notes.extend(escape(note) for note in _video_notes(member))
+    notes.extend(_sound_notes(member))
     if member.hardlink_of:
         notes.append(
             f'<span class="note">hard link of <span dir="auto">{escape(member.hardlink_of)}'
@@ -55,13 +60,32 @@ def _video_notes(member: ReportMember) -> list[str]:
     return notes
 
 
+def _sound_notes(member: ReportMember) -> list[str]:
+    """Format, tags and how it matched, escaped: tags are anybody's text."""
+    notes = []
+    if member.audio_codec:
+        rate = "" if member.bitrate is None else f", {bitrate_text(member.bitrate)}"
+        notes.append(escape(codec_text(member.audio_codec) + rate))
+    tags = " - ".join(tag for tag in (member.artist, member.album, member.title) if tag)
+    if tags:
+        notes.append(f'<span dir="auto">{escape(tags)}</span>')
+    if member.note:
+        notes.append(escape(member.note))
+    return notes
+
+
 def _group(group: ReportGroup) -> str:
     files = (
         f"{len(group.members)} files of {human_size(group.size)}"
         if group.kind in _SAME_SIZE
         else f"{len(group.members)} files"
     )
-    title = f"Group {group.number}: {files}, {human_size(group.reclaimable_bytes)} can be freed"
+    outcome = (
+        "maybe the same song, by its tags only"
+        if group.kind in _HINTS
+        else f"{human_size(group.reclaimable_bytes)} can be freed"
+    )
+    title = f"Group {group.number}: {files}, {outcome}"
     items = "\n".join(_member(member) for member in group.members)
     return f"<section>\n<h2>{escape(title)}</h2>\n<ul>\n{items}\n</ul>\n</section>"
 

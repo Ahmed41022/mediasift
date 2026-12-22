@@ -23,9 +23,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mediasift.api import KINDS, JobContext, Library
+from mediasift.api import JobContext, Library
 from mediasift.gui import i18n
-from mediasift.gui.common import describe_error, kind_title
+from mediasift.gui.common import SHOWN_KINDS, describe_error, kind_title
 from mediasift.gui.history import HistoryPage
 from mediasift.gui.i18n import tr
 from mediasift.gui.importing import ImportPage
@@ -124,7 +124,7 @@ class MainWindow(QMainWindow):
     def _build(self, page: str) -> None:
         """The pages, the list of pages, the banner and the job panel, in the language in use."""
         self.overview = OverviewPage(self.worker)
-        self.reviews = {kind: ReviewPage(self.worker, kind) for kind in KINDS}
+        self.reviews = {kind: ReviewPage(self.worker, kind) for kind in SHOWN_KINDS}
         self.organize = OrganizePage(self.worker)
         self.importing = ImportPage(self.worker)
         self.history = HistoryPage(self.worker)
@@ -141,7 +141,7 @@ class MainWindow(QMainWindow):
             IMPORT: tr("Import"),
             HISTORY: tr("History"),
         }
-        titles.update({kind: kind_title(kind) for kind in KINDS})
+        titles.update({kind: kind_title(kind) for kind in SHOWN_KINDS})
 
         self.nav = QListWidget()
         self.nav.setObjectName("navigation")
