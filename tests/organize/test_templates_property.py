@@ -9,17 +9,20 @@ import posixpath
 import random
 import re
 import unicodedata
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from hypothesis import HealthCheck, Phase, given, settings
 from hypothesis import strategies as st
 
 from mediasift.core.paths import fs_path
-from mediasift.core.types import MediaType
+from mediasift.core.types import MediaMetadata, MediaType
 from mediasift.organize.templates import (
     DEFAULT_TEMPLATE,
+    MUSIC_TEMPLATE,
     FileFacts,
     Listing,
+    MusicTags,
     NamePlanner,
     Placement,
     Template,
@@ -82,6 +85,32 @@ EXTENSIONS = st.one_of(
     SHORT.map(lambda text: "." + text),
     LONG.map(lambda text: "." + text),
 )
+TAG_NUMBERS = st.sampled_from([None, "", "0", "3", "03", "3/12", "٣", "A1", "123456", "1/", "-1"])
+DATES = st.sampled_from([None, "", "2004", "2004-05-01", "20040501", "0000", "last May"])
+OPTIONAL = st.one_of(st.none(), VALUES)
+
+
+def _stored(
+    texts: tuple[str | None, ...], numbers: tuple[str | None, ...], compilation: bool
+) -> MusicTags:
+    """Tags as they come from stored metadata, where missing ones have no key."""
+    artist, album, title, album_artist, genre = texts
+    track, disc, date = numbers
+    extra = {"album_artist": album_artist, "genre": genre, "disc": disc, "date": date}
+    known = {key: value for key, value in extra.items() if value is not None}
+    if compilation:
+        known["compilation"] = True
+    return MusicTags.of(
+        MediaMetadata(artist=artist, album=album, title=title, track=track, extra=known)
+    )
+
+
+TAGS = st.builds(
+    _stored,
+    st.tuples(OPTIONAL, OPTIONAL, OPTIONAL, OPTIONAL, OPTIONAL),
+    st.tuples(TAG_NUMBERS, TAG_NUMBERS, DATES),
+    st.booleans(),
+)
 FACTS = st.builds(
     FileFacts,
     name=st.tuples(VALUES, EXTENSIONS).map("".join),
@@ -90,6 +119,7 @@ FACTS = st.builds(
     make=st.one_of(st.none(), VALUES),
     model=st.one_of(st.none(), VALUES),
     root=VALUES,
+    tags=TAGS,
 )
 
 TEMPLATES = [
@@ -105,11 +135,29 @@ TEMPLATES = [
         "{camera}{make}{model}{ext}",
     )
 ]
+MUSIC_TEMPLATES = [
+    Template.parse(text)
+    for text in (
+        MUSIC_TEMPLATE,
+        "{genre}/{artist} - {album} ({release_year})/{disc}-{track:02} {title}{ext}",
+        "{album}/Disc {disc}/{title} [{track}]{ext}",
+        "{title}{ext}",
+        "{track}{ext}",
+        "{artist:upper}/{title}/{counter:02} {track}{ext}",
+        "{year}/{albumartist}/({disc}) {title:lower} {genre}{ext}",
+        "{release_year}/{album}{title}{ext}",
+    )
+]
+MUSIC = MUSIC_TEMPLATES[0]
 SIMPLE_EXTENSION = re.compile(r"\.[a-z0-9]{1,10}")
 
 
 @settings(max_examples=300, deadline=None)
-@given(template=st.sampled_from(TEMPLATES), facts=FACTS, number=st.integers(1, 10_000))
+@given(
+    template=st.sampled_from(TEMPLATES + MUSIC_TEMPLATES),
+    facts=FACTS,
+    number=st.integers(1, 10_000),
+)
 def test_every_component_is_valid_on_both_systems(
     template: Template, facts: FileFacts, number: int
 ) -> None:
@@ -118,10 +166,37 @@ def test_every_component_is_valid_on_both_systems(
         path = rendered.path(each)
         check_path(path)
         assert len(path.parts) == len(rendered.folders) + 1
+        folders = len(template.folders) + ("{year}" in template.text)
+        assert len(path.parts) <= folders + 1, "a value added a folder"
     ext = split_name(facts.name)[1].lower()
     if SIMPLE_EXTENSION.fullmatch(ext):
         expected = ext.upper() if "{ext:upper}" in template.text else ext
         assert rendered.path(number).name.endswith(expected)
+
+
+@settings(max_examples=100, deadline=None)
+@given(template=st.sampled_from(TEMPLATES), facts=FACTS)
+def test_tags_change_nothing_for_templates_that_do_not_use_them(
+    template: Template, facts: FileFacts
+) -> None:
+    assert template.render(facts) == template.render(replace(facts, tags=MusicTags()))
+
+
+@settings(max_examples=300, deadline=None)
+@given(facts=FACTS)
+def test_music_names_are_sensible_and_never_hidden(facts: FileFacts) -> None:
+    rendered = MUSIC.render(facts)
+    path = rendered.path()
+    assert len(path.parts) == 3
+    assert not any(part.startswith(".") for part in path.parts[:2]), "a hidden folder"
+    if facts.tags.value("title") is None:
+        expected = Template.parse("{name}{ext}").render(facts).path().name
+        assert path.name == expected, "without a title the file keeps its own name"
+    elif facts.tags.track is None:
+        assert path.name == Template.parse("{title}{ext}").render(facts).path().name
+        assert not path.name.startswith("."), "a hidden file"
+    else:
+        assert path.name.startswith(f"{facts.tags.track:02}")
 
 
 @settings(max_examples=300, deadline=None)
@@ -266,7 +341,9 @@ def _os_path(path: Path) -> str:
     suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow],
 )
 @given(
-    entries=st.lists(st.tuples(st.sampled_from(TEMPLATES), FACTS), min_size=1, max_size=8),
+    entries=st.lists(
+        st.tuples(st.sampled_from(TEMPLATES + MUSIC_TEMPLATES), FACTS), min_size=1, max_size=8
+    ),
     existing=st.lists(st.tuples(VALUES, EXTENSIONS).map("".join), max_size=4),
 )
 def test_planned_paths_can_be_created_here(

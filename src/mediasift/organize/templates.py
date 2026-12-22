@@ -10,6 +10,16 @@ Templates are parsed here by hand rather than with ``str.format``, which would a
 attribute and index access on user input, and they are checked completely when parsed: a bad
 template fails before the first file, never in the middle of a run.
 
+Music tags are often missing, and a name made from nothing (``00 Unknown.mp3``) helps nobody.
+So a template that uses them follows one rule for each kind of field when the tag is missing:
+
+* text gives a word that says what is missing (``Unknown artist``);
+* a number leaves the name together with the text that belongs to it: its brackets and what
+  is in them when it stands in brackets, otherwise the text up to the next field, or, when no
+  field follows, the text on both sides (``{track:02} {title}`` gives ``Song``,
+  ``{album} ({release_year})`` gives ``Album``). A folder of which nothing is left is left out;
+* ``{title}`` in the file name, or a file name with no field left, keeps the file's own name.
+
 Everything here is pure. Nothing reads the database or touches a file; what is already on
 disk reaches the planner through a function the caller gives it.
 """
@@ -27,23 +37,37 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from mediasift.core.errors import ConfigError
-from mediasift.core.types import MediaType
+from mediasift.core.types import MediaMetadata, MediaType
 
 DEFAULT_TEMPLATE = (
     "{year}/{month:02}/{year}-{month:02}-{day:02} {hour:02}.{minute:02}.{second:02}{ext}"
 )
+MUSIC_TEMPLATE = "{albumartist}/{album}/{track:02} {title}{ext}"
 UNKNOWN_DATE = "Unknown date"
 UNKNOWN = "Unknown"
+UNKNOWN_ARTIST = "Unknown artist"
+UNKNOWN_ALBUM = "Unknown album"
+VARIOUS_ARTISTS = "Various Artists"
 
 # Longest component: 255 bytes of UTF-8 on Linux, 255 UTF-16 code units on Windows.
 NAME_LIMIT = 255
 
 DATE_FIELDS = ("year", "month", "day", "hour", "minute", "second")
 TEXT_FIELDS = ("name", "ext", "type", "make", "model", "camera", "root")
+TAG_FIELDS = ("artist", "album", "title", "albumartist", "genre")
+TAG_NUMBER_FIELDS = ("track", "disc", "release_year")
 COUNTER = "counter"
-FIELDS = (*DATE_FIELDS, *TEXT_FIELDS, COUNTER)
+FIELDS = (*DATE_FIELDS, *TEXT_FIELDS, *TAG_FIELDS, *TAG_NUMBER_FIELDS, COUNTER)
 
-_NUMBER_FIELDS = frozenset((*DATE_FIELDS, COUNTER))
+_NUMBER_FIELDS = frozenset((*DATE_FIELDS, *TAG_NUMBER_FIELDS, COUNTER))
+# What a missing text tag is called where it is used.
+_MISSING_TAGS = {
+    "artist": UNKNOWN_ARTIST,
+    "album": UNKNOWN_ALBUM,
+    "title": "Unknown title",
+    "albumartist": UNKNOWN_ARTIST,
+    "genre": "Unknown genre",
+}
 _TEXT_SPECS: dict[str, Callable[[str], str]] = {"lower": str.lower, "upper": str.upper}
 _PADDING = re.compile(r"0[1-9]")
 # Escaped braces, a field, a separator, a run of plain text, or a brace on its own.
@@ -68,6 +92,15 @@ _KEEP_LIMIT = 100
 
 _ZWJ = "‍"
 
+# "3", "03", "3/12", "3 of 12". More digits than this are no track, disc or year.
+_LEADING_NUMBER = re.compile(r"\s*(\d{1,4})(?!\d)")
+_TOTAL = re.compile(r"\s*\d{1,4}\s*/\s*(\d{1,4})(?!\d)")
+# "2004", "2004-05-01", "20040501", "01/05/2004".
+_YEAR = re.compile(r"\s*(\d{4})(?:\d{4})?(?!\d)|.*?(?<!\d)(\d{4})(?!\d)", re.DOTALL)
+_YEARS = range(1000, 3000)
+
+_OPENING, _CLOSING = "([", ")]"
+
 
 class TemplateError(ConfigError):
     """A name template cannot be used. Raised when it is parsed, never for one file."""
@@ -83,6 +116,8 @@ class ChangeKind(StrEnum):
     EMPTY = "empty"
     SHORTENED = "shortened"
     NO_DATE = "no_date"
+    NO_TAG = "no_tag"
+    HIDDEN = "hidden"
     EXISTING = "existing"
     NUMBERED = "numbered"
 
@@ -95,6 +130,8 @@ _REASONS = {
     ChangeKind.EMPTY: "empty name replaced",
     ChangeKind.SHORTENED: f"shortened to {NAME_LIMIT} bytes and UTF-16 units",
     ChangeKind.NO_DATE: "no date, so placed in the unknown-date folder",
+    ChangeKind.NO_TAG: "the file has no such tag",
+    ChangeKind.HIDDEN: "leading dots removed, because such names are hidden",
     ChangeKind.EXISTING: "spelled like the folder already there or already planned",
     ChangeKind.NUMBERED: "name already taken, so numbered",
 }
@@ -119,6 +156,107 @@ class Change:
 
 
 @dataclass(frozen=True, slots=True)
+class MusicTags:
+    """The tags of a sound file as templates use them. Text is as the file has it."""
+
+    artist: str | None = None
+    album: str | None = None
+    title: str | None = None
+    album_artist: str | None = None
+    genre: str | None = None
+    track: int | None = None
+    disc: int | None = None
+    release_year: int | None = None
+    compilation: bool = False
+
+    @classmethod
+    def of(cls, metadata: MediaMetadata | None) -> MusicTags:
+        """The tags in a file's stored metadata; none when it was not read."""
+        if metadata is None:
+            return _NO_TAGS
+        extra = metadata.extra
+        return cls(
+            artist=metadata.artist,
+            album=metadata.album,
+            title=metadata.title,
+            album_artist=_optional_text(extra.get("album_artist")),
+            genre=_optional_text(extra.get("genre")),
+            track=tag_number(metadata.track),
+            disc=tag_number(_optional_text(extra.get("disc"))),
+            release_year=tag_year(_optional_text(extra.get("date"))),
+            compilation=extra.get("compilation") is True,
+        )
+
+    def value(self, field_name: str) -> str | int | None:
+        """The value of a music field of a template, or None when the file has none.
+
+        The album artist falls back to "Various Artists" for a compilation, then to the
+        artist.
+        """
+        match field_name:
+            case "track":
+                return self.track
+            case "disc":
+                return self.disc
+            case "release_year":
+                return self.release_year
+            case "artist":
+                return tag_text(self.artist)
+            case "album":
+                return tag_text(self.album)
+            case "title":
+                return tag_text(self.title)
+            case "genre":
+                return tag_text(self.genre)
+            case "albumartist":
+                various = VARIOUS_ARTISTS if self.compilation else None
+                return tag_text(self.album_artist) or various or tag_text(self.artist)
+        raise AssertionError(f"{field_name} is not a music field")
+
+
+_NO_TAGS = MusicTags()
+
+
+def _optional_text(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+def tag_text(value: str | None) -> str | None:
+    """A tag without the spaces around it, or None when there is nothing in it to see.
+
+    Dots, spaces, control and invisible characters alone make no name, so a tag of only
+    those counts as missing.
+    """
+    text = (value or "").strip().strip("\x00").strip()
+    for char in text:
+        if char != "." and unicodedata.category(char) not in _UNSEEN:
+            return text
+    return None
+
+
+_UNSEEN = frozenset({"Cc", "Cf", "Cs", "Zs", "Zl", "Zp"})
+
+
+def tag_number(value: str | None) -> int | None:
+    """The track or disc number: 3 for "3", "03" and "3/12". Zero means not set."""
+    found = _LEADING_NUMBER.match(value or "")
+    return (int(found[1]) or None) if found else None
+
+
+def tag_total(value: str | None) -> int | None:
+    """How many tracks there are in all: 12 for "3/12"."""
+    found = _TOTAL.match(value or "")
+    return (int(found[1]) or None) if found else None
+
+
+def tag_year(value: str | None) -> int | None:
+    """The year of a ``date`` tag, however the rest of it is written."""
+    found = _YEAR.match(value or "")
+    year = int(found[1] or found[2]) if found else 0
+    return year if year in _YEARS else None
+
+
+@dataclass(frozen=True, slots=True)
 class FileFacts:
     """What a template may use about one file. The caller decides the date (see ``dates``)."""
 
@@ -128,6 +266,7 @@ class FileFacts:
     make: str | None = None
     model: str | None = None
     root: str = ""
+    tags: MusicTags = _NO_TAGS
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,7 +472,8 @@ class Template:
     takes ``:lower`` or ``:upper``. The file name ends with ``{ext}``, so no file loses its
     extension. Without a date, the components that use a date field are replaced by one
     ``unknown_date`` folder and the file keeps its own name. An empty component becomes
-    ``unknown``. ``{counter}`` numbers files whose names would otherwise be equal, from 1;
+    ``unknown``. Missing music tags follow the rule in the module docstring.
+    ``{counter}`` numbers files whose names would otherwise be equal, from 1;
     without it the second file gets `` (2)`` before the extension.
     """
 
@@ -386,7 +526,7 @@ class Template:
         folders, file_part, changes = self._shape(facts)
         names: list[str] = []
         for index, part in enumerate(folders, 1):
-            text = "".join(values.text(piece) for piece in part)
+            text = _visible(part, values, f"folder {index}", changes)
             name, name_changes = _compose(
                 text, "", "", "", where=f"folder {index}", unknown=self.unknown
             )
@@ -397,7 +537,7 @@ class Template:
         cut = body.index(counter) if counter in body else len(body)
         return RenderedPath(
             folders=tuple(names),
-            head="".join(values.text(piece) for piece in body[:cut]),
+            head=_visible(body[:cut], values, "file name", changes),
             tail="".join(values.text(piece) for piece in body[cut + 1 :]),
             ext=values.text(file_part[-1]),
             counter=counter,
@@ -406,6 +546,23 @@ class Template:
         )
 
     def _shape(self, facts: FileFacts) -> tuple[list[_Part], _Part, list[Change]]:
+        """Components to fill in: what needs a date or a tag the file lacks is replaced."""
+        folders, file_part, changes = self._without_date(facts)
+        tags = facts.tags
+        used = self.fields
+        missing = [f for f in (*TAG_FIELDS, *TAG_NUMBER_FIELDS) if f in used and not tags.value(f)]
+        if not missing:
+            return folders, file_part, changes
+        gone = frozenset(missing).intersection(TAG_NUMBER_FIELDS)
+        folders = [kept for part in folders if (kept := _without_numbers(part, gone))]
+        body = _without_numbers(file_part[:-1], gone)
+        names = {piece.name for piece in body if isinstance(piece, _Field)}
+        if ("title" in missing and "title" in names) or not names - {COUNTER}:
+            body = _own_name(self.counter)
+        changes.extend(Change(ChangeKind.NO_TAG, f, "", _MISSING_TAGS.get(f, "")) for f in missing)
+        return folders, (*body, file_part[-1]), changes
+
+    def _without_date(self, facts: FileFacts) -> tuple[list[_Part], _Part, list[Change]]:
         """Components to fill in: without a date, the unknown-date folder replaces dates."""
         if facts.taken_at is not None or not self.uses_date:
             return list(self.folders), self.file_name, []
@@ -419,8 +576,7 @@ class Template:
                 placed = True
         file_part = self.file_name
         if _uses_date(file_part):
-            counter = self.counter
-            file_part = (_Field("name"), *([counter] if counter else []), file_part[-1])
+            file_part = (*_own_name(self.counter), file_part[-1])
             if not placed:
                 folders.append((self.unknown_date,))
         change = Change(ChangeKind.NO_DATE, "date", "", self.unknown_date)
@@ -429,6 +585,76 @@ class Template:
 
 def _uses_date(part: _Part) -> bool:
     return any(isinstance(piece, _Field) and piece.name in DATE_FIELDS for piece in part)
+
+
+def _own_name(counter: _Field | None) -> _Part:
+    """The file name that keeps the file's own name."""
+    return (_Field("name"), *([counter] if counter else []))
+
+
+def _without_numbers(part: _Part, gone: Collection[str]) -> _Part:
+    """``part`` without the fields in ``gone`` and the text that belongs to each.
+
+    See the module docstring for the rule. Empty when nothing is left.
+    """
+    kept: list[_Piece] = []
+    rest = list(part)
+    while rest:
+        piece = rest.pop(0)
+        if isinstance(piece, str) or piece.name not in gone:
+            kept.append(piece)
+            continue
+        before = kept.pop() if kept and isinstance(kept[-1], str) else ""
+        after = rest.pop(0) if rest and isinstance(rest[0], str) else ""
+        assert isinstance(before, str) and isinstance(after, str)
+        more = any(isinstance(later, _Field) for later in rest)
+        text = _text_left(before, after, starts=not kept, more=more)
+        if text:
+            kept.append(text)
+    return tuple(kept)
+
+
+def _text_left(before: str, after: str, *, starts: bool, more: bool) -> str:
+    """What stays of the text on both sides of a number that is left out.
+
+    ``starts``: nothing comes before it; ``more``: another field comes after it.
+    """
+    opened = _open_bracket(before)
+    closed = _close_bracket(after)
+    if opened is not None and closed is not None:
+        before, after = before[:opened].rstrip(" "), after[closed + 1 :]
+        if starts and not before:
+            return ""
+        return before + after if more or after else before.rstrip(" -_,.")
+    if closed is not None:  # the last thing inside brackets that hold something else too
+        return after[closed:]
+    return before if more else ""
+
+
+def _open_bracket(text: str) -> int | None:
+    """Where the last bracket opens that ``text`` does not close."""
+    depth = 0
+    for index in range(len(text) - 1, -1, -1):
+        if text[index] in _CLOSING:
+            depth += 1
+        elif text[index] in _OPENING:
+            if depth == 0:
+                return index
+            depth -= 1
+    return None
+
+
+def _close_bracket(text: str) -> int | None:
+    """Where the first bracket closes that ``text`` did not open."""
+    depth = 0
+    for index, char in enumerate(text):
+        if char in _OPENING:
+            depth += 1
+        elif char in _CLOSING:
+            if depth == 0:
+                return index
+            depth -= 1
+    return None
 
 
 def _parse_parts(text: str) -> list[_Part]:
@@ -588,7 +814,25 @@ class _Values:
         return text
 
 
+def _visible(part: _Part, values: _Values, where: str, changes: list[Change]) -> str:
+    """The text of a component, which a music tag at its start must not make hidden.
+
+    "...And Justice for All" as a folder is hidden on Linux, and a scan skips hidden names on
+    both systems: the songs would be gone from the library after organizing.
+    """
+    text = "".join(values.text(piece) for piece in part)
+    first = part[0] if part else ""
+    if not (text.startswith(".") and isinstance(first, _Field) and first.name in TAG_FIELDS):
+        return text
+    shown = text.lstrip(_TRAILING)
+    changes.append(Change(ChangeKind.HIDDEN, where, text, shown))
+    return shown
+
+
 def _raw_value(name: str, facts: FileFacts) -> str | int:
+    if name in _MISSING_TAGS or name in TAG_NUMBER_FIELDS:
+        # A missing number never gets here: ``Template`` leaves its field out.
+        return facts.tags.value(name) or _MISSING_TAGS[name]
     if name in DATE_FIELDS:
         taken = facts.taken_at
         return 0 if taken is None else int(getattr(taken, name))

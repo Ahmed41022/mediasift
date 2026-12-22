@@ -26,18 +26,18 @@ from __future__ import annotations
 
 import os
 import stat as stat_module
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 
 from mediasift.core import paths
-from mediasift.core.errors import JobCancelled, SafetyError
+from mediasift.core.errors import SafetyError
 from mediasift.core.paths import QUARANTINE_FOLDER, display_path, fs_path
 from mediasift.core.types import FileRecord, MediaMetadata, MediaType, Root
 from mediasift.db._util import chunked
 from mediasift.db.connection import Database
-from mediasift.db.dates import DateShift, DateShiftsRepo
+from mediasift.db.dates import DateShiftsRepo
 from mediasift.db.files import FilesRepo, media_filter
 from mediasift.db.metadata import MetadataRepo
 from mediasift.db.roots import RootsRepo
@@ -48,7 +48,9 @@ from mediasift.organize.templates import (
     FileFacts,
     ListFolder,
     Listing,
+    MusicTags,
     NamePlanner,
+    RenderedPath,
     Template,
     name_key,
 )
@@ -99,6 +101,21 @@ class OrganizePlan:
         return tuple(planned for planned in self.files if planned.in_place)
 
 
+@dataclass(frozen=True, slots=True)
+class RenderedFile:
+    """A file and the path the template gives it, before it is placed among the others."""
+
+    file: FileRecord
+    path: RenderedPath
+    date: DateInfo
+
+
+Refuse = Callable[[FileRecord, MediaMetadata | None], Refusal | None]
+"""Whether a file stays out of the plan, and why."""
+Arrange = Callable[[list[RenderedFile]], Iterable[RenderedFile]]
+"""A last look at all paths together, before names are handed out."""
+
+
 def organize_plan(
     db: Database,
     target: str | os.PathLike[str],
@@ -117,26 +134,87 @@ def organize_plan(
     ``TemplateError`` for a bad template, ``LibraryError`` for an unknown root and
     ``JobCancelled`` when stopped. ``not_after`` bounds dates in file names (see ``dates``).
     """
+    return build_plan(
+        db,
+        target,
+        template,
+        root_ids=root_ids,
+        media_types=media_types,
+        job=job,
+        not_after=not_after,
+    )
+
+
+def build_plan(
+    db: Database,
+    target: str | os.PathLike[str],
+    template: Template | str,
+    *,
+    root_ids: Iterable[int] | None = None,
+    media_types: Collection[MediaType] | None = None,
+    job: JobContext | None = None,
+    not_after: datetime | None = None,
+    refuse: Refuse | None = None,
+    arrange: Arrange | None = None,
+) -> OrganizePlan:
+    """``organize_plan`` with two places to step in, for plans of one kind of file (``music``).
+
+    ``refuse`` keeps files out of the plan; ``arrange`` sees every path together and may
+    change them before each file gets its final, unique name.
+    """
     job = job or JobContext()
     parsed = template if isinstance(template, Template) else Template.parse(template)
     target_root, folder = find_target(db, Path(target))
-    roots, refused = _chosen_roots(db, root_ids)
-    files, quarantined = _files(db, roots, media_types)
+    roots, refused = chosen_roots(db, root_ids)
+    files, quarantined = present_files(db, roots, media_types)
     refused.extend(quarantined)
-    builder = _Builder(target_root, folder, parsed, refused)
+    builder = _Builder(target_root, folder, refused)
     latest = not_after if not_after is not None else datetime.now() + timedelta(days=1)
     shifts = DateShiftsRepo(db).list()
-    metadata = MetadataRepo(db)
-    roots_by_id = {root.id: root for root in roots}
+    root_names = {root.id: root.path.name for root in roots}
+
+    def rendered() -> Iterator[RenderedFile]:
+        for file, metadata in with_metadata(db, files):
+            job.raise_if_cancelled()
+            refusal = None if refuse is None else refuse(file, metadata)
+            if refusal is None:
+                date = resolve_date(file, metadata, shifts, not_after=latest)
+                facts = _facts(file, metadata, date, root_names[file.root_id])
+                yield RenderedFile(file, parsed.render(facts), date)
+            else:
+                refused.append(refusal)
+            stage.advance(current=display_path(file.path))
+
     with job.stage(STAGE, len(files)) as stage:
-        for chunk in chunked(files):
-            known = metadata.get_many(file.id for file in chunk)
-            for file in chunk:
-                if job.cancelled:
-                    raise JobCancelled("cancelled")
-                builder.add(file, roots_by_id[file.root_id], known.get(file.id), shifts, latest)
-                stage.advance(current=display_path(file.path))
+        for item in rendered() if arrange is None else arrange(list(rendered())):
+            job.raise_if_cancelled()
+            builder.add(item)
     return OrganizePlan(folder, target_root, parsed.text, tuple(builder.files), tuple(refused))
+
+
+def with_metadata(
+    db: Database, files: Iterable[FileRecord]
+) -> Iterator[tuple[FileRecord, MediaMetadata | None]]:
+    """The files in order, each with its stored metadata."""
+    metadata = MetadataRepo(db)
+    for chunk in chunked(files):
+        known = metadata.get_many(file.id for file in chunk)
+        for file in chunk:
+            yield file, known.get(file.id)
+
+
+def _facts(
+    file: FileRecord, metadata: MediaMetadata | None, date: DateInfo, root: str
+) -> FileFacts:
+    return FileFacts(
+        name=file.rel_path.name,
+        taken_at=date.local,
+        media_type=file.media_type,
+        make=None if metadata is None else metadata.camera_make,
+        model=None if metadata is None else metadata.camera_model,
+        root=root,
+        tags=MusicTags.of(metadata),
+    )
 
 
 # --- the target -----------------------------------------------------------------------
@@ -195,7 +273,7 @@ def _expect_folder_or_nothing(folder: Path) -> None:
 # --- the files ------------------------------------------------------------------------
 
 
-def _chosen_roots(db: Database, root_ids: Iterable[int] | None) -> tuple[list[Root], list[Refusal]]:
+def chosen_roots(db: Database, root_ids: Iterable[int] | None) -> tuple[list[Root], list[Refusal]]:
     """Roots whose files may move, and a refusal for each chosen root whose files may not."""
     repo = RootsRepo(db)
     if root_ids is None:
@@ -215,7 +293,7 @@ def _chosen_roots(db: Database, root_ids: Iterable[int] | None) -> tuple[list[Ro
     return usable, refused
 
 
-def _files(
+def present_files(
     db: Database, roots: Sequence[Root], media_types: Collection[MediaType] | None
 ) -> tuple[list[FileRecord], list[Refusal]]:
     """Present files of the roots in a stable order: by root, then by path bytes."""
@@ -240,34 +318,18 @@ def _files(
 class _Builder:
     """Places files one by one with one ``NamePlanner`` for the whole target."""
 
-    def __init__(self, root: Root, folder: Path, template: Template, refused: list[Refusal]):
+    def __init__(self, root: Root, folder: Path, refused: list[Refusal]):
         self._root = root
         self._folder = folder
-        self._template = template
         self._refused = refused
         self._below = folder.relative_to(root.path).parts
         self._planner = NamePlanner(list_folder(folder))
         self.files: list[PlannedFile] = []
 
-    def add(
-        self,
-        file: FileRecord,
-        root: Root,
-        metadata: MediaMetadata | None,
-        shifts: Sequence[DateShift],
-        not_after: datetime,
-    ) -> None:
-        date = resolve_date(file, metadata, shifts, not_after=not_after)
-        facts = FileFacts(
-            name=file.rel_path.name,
-            taken_at=date.local,
-            media_type=file.media_type,
-            make=None if metadata is None else metadata.camera_make,
-            model=None if metadata is None else metadata.camera_model,
-            root=root.path.name,
-        )
+    def add(self, rendered: RenderedFile) -> None:
+        file = rendered.file
         current = self._current(file)
-        placement = self._planner.place(self._template.render(facts), current=current)
+        placement = self._planner.place(rendered.path, current=current)
         if any(part.casefold() == QUARANTINE_FOLDER for part in placement.path.parts):
             message = f"{display_path(file.path)} would go into a quarantine folder"
             self._refused.append(Refusal(file.path, "in_quarantine", message, file.id))
@@ -276,7 +338,9 @@ class _Builder:
         if not in_place and current is not None and self._case_only(placement.path, current):
             in_place, note = True, CASE_ONLY
         destination = file.path if in_place else self._folder.joinpath(*placement.path.parts)
-        self.files.append(PlannedFile(file, destination, in_place, date, placement.changes, note))
+        self.files.append(
+            PlannedFile(file, destination, in_place, rendered.date, placement.changes, note)
+        )
 
     def _current(self, file: FileRecord) -> PurePosixPath | None:
         """Where the file is now, below the target, if it is there."""
@@ -322,7 +386,12 @@ __all__ = [
     "OrganizePlan",
     "PlannedFile",
     "Refusal",
+    "RenderedFile",
+    "build_plan",
+    "chosen_roots",
     "find_target",
     "list_folder",
     "organize_plan",
+    "present_files",
+    "with_metadata",
 ]
