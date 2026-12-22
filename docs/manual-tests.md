@@ -99,3 +99,18 @@ Needs ffmpeg. Use a **copy** of a part of your music (50 to 200 songs) and of so
 6. `mediasift undo`: the old tags are back, and so are the dates of the files.
 7. `mediasift music "<folder>"`: the plan makes sense, with one folder for each album. Add `--yes`, look at the result, then `mediasift undo`.
 8. Write the number of songs, misses, wrong groups, refused files, the sound card or headphones used, and anything slow here.
+
+## G8: does it keep the right file? (phase 8)
+
+Status: **pending manual test**
+
+Needs ffmpeg. Everything here works on a **copy** of some of your files; nothing has to be removed to judge the choices, so stop before `apply --yes` until you trust them.
+
+1. Put in the copy: photos beside the versions you sent through WhatsApp or Telegram, edited versions, screenshots of photos, scans and downloads without camera data, raw files with their JPEGs; phone videos beside sent, trimmed, compressed and exported ones (HEVC and H.264); songs as FLAC and MP3, if you have one a FLAC that you suspect was made from an MP3, an old or quiet album beside its MP3 copies, and voice notes forwarded twice.
+2. `mediasift scan`, then `mediasift similar`, `mediasift videos` and `mediasift audio`. Suggest with `mediasift review --kind similar --auto --explain`, and the same with `--kind similar_video` and `--kind audio`. Note how long each takes: pictures of one size are measured at full size, some videos are looked at and some songs are listened to.
+3. Go through 50 groups, about 20 of pictures, 15 of videos and 15 of sounds, in the window. **Before** looking at the suggestion, say which file you would keep. Count: the same choice, another choice that is just as good, a wrong choice, and "left to you" that was right or needless.
+4. For every wrong one, press W ("Why?") and write down the rule that decided and what is wrong about it. The gate asks for at least 45 of 50 the same or just as good, and **no** case where the clearly better file was marked for removal.
+5. Look for these in particular: an honest soft or dark photo called less detailed than its copy; a genuine lossless album said to lack sound; a video original beaten by an enlarged or re-saved copy; a raw file or its JPEG marked for removal.
+6. On the page Rules: prefer a folder of your own, try it, and compare the numbers and examples with what you expect. Save, suggest again, and check that your own decisions are untouched. Then go back to the built-in rules. Do it once in Arabic too.
+7. Read the reasons and the page in the Arabic window: are they natural, and is anything still in English?
+8. Write the counts, the wrong ones with their rule, the times and the number of files here.
