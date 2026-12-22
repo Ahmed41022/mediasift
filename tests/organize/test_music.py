@@ -19,6 +19,7 @@ from mediasift.organize.music import (
     UNTAGGED,
     SpellingGroup,
     folders_with_leftovers,
+    propose_tag_edits,
     tag_report,
 )
 from mediasift.organize.templates import ChangeKind
@@ -381,3 +382,76 @@ def test_report_follows_the_plan_and_changes_nothing(world: MusicWorld) -> None:
     assert tag_report(world.db).files == 0
     changed = set(everything_below(world.folder)) ^ set(before)
     assert all("/library" in name for name, *_ in changed)
+
+
+# --- proposed edits -------------------------------------------------------------------
+
+
+def proposed(world: MusicWorld) -> dict[str, dict[str, tuple[str, str, str]]]:
+    """By file: each changed tag with its old text, its new text and the reason."""
+    found = {}
+    for proposal in propose_tag_edits(world.db):
+        assert proposal.changes.keys() == proposal.before.keys() == proposal.reasons.keys()
+        found[proposal.file.rel_path.as_posix()] = {
+            name: (proposal.before[name], text, proposal.reasons[name].value)
+            for name, text in proposal.changes.items()
+        }
+    return found
+
+
+def test_one_spelling_is_proposed_for_names_that_are_the_same(world: MusicWorld) -> None:
+    world.songs(
+        {
+            "1.mp3": song("A", artist="Björk"),
+            "2.mp3": song("B", artist="Björk", album="andaloussiyat"),
+            "3.mp3": song("C", artist=nfd("Björk")),
+            "4.mp3": song("D", artist="BJÖRK", album_artist="Björk"),
+            "5.mp3": song("E", artist="Guest", album_artist="björk"),
+            "6.mp3": song("F", artist="Someone else", album="ANDALOUSSIYAT"),
+        }
+    )
+    assert proposed(world) == {
+        "2.mp3": {"album": ("andaloussiyat", "Andaloussiyat", "spelling")},
+        "3.mp3": {"artist": (nfd("Björk"), "Björk", "spelling")},
+        "4.mp3": {"artist": ("BJÖRK", "Björk", "spelling")},
+        "5.mp3": {"album_artist": ("björk", "Björk", "spelling")},
+    }  # the album of 6 is by somebody else, so it is another album
+
+
+def test_text_in_the_wrong_character_set_is_repaired_first(world: MusicWorld) -> None:
+    garbled = "فيروز".encode("cp1256").decode("latin-1")
+    world.songs(
+        {
+            "1.mp3": song(garbled, artist=garbled, genre=garbled),
+            "2.mp3": song("B", artist="فيروز"),
+            "3.mp3": song("C", artist="فيروز"),
+        }
+    )
+    repair = (garbled, "فيروز", "encoding")
+    assert proposed(world) == {"1.mp3": {"artist": repair, "title": repair, "genre": repair}}
+
+
+def test_nothing_is_proposed_without_a_sure_answer(world: MusicWorld) -> None:
+    world.songs(
+        {
+            "1.mp3": song("A", artist="أحمد"),
+            "2.mp3": song("B", artist="احمد"),  # may be the same name; not for us to say
+            "3.mp3": song("C", None, artist=None, album=None),
+            "4.mp3": song(""),
+            "5.mp3": None,
+        }
+    )
+    before = everything_below(world.root().path)
+    assert proposed(world) == {}
+    assert everything_below(world.root().path) == before
+
+
+def test_proposals_follow_the_chosen_folders_and_can_be_cancelled(world: MusicWorld) -> None:
+    world.songs({"1.mp3": song("A"), "2.mp3": song("B", artist="FAIRUZ"), "3.mp3": song("C")})
+    world.songs({"4.mp3": song("D", artist="fairuz")}, root="archive")
+    [proposal] = propose_tag_edits(world.db, root_ids=[world.root().id])
+    assert proposal.changes == {"artist": "Fairuz"}
+    token = CancelToken()
+    token.cancel()
+    with pytest.raises(JobCancelled):
+        propose_tag_edits(world.db, job=JobContext(token))

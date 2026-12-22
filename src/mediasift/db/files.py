@@ -337,6 +337,34 @@ class FilesRepo:
             )
             return cursor.lastrowid or 0
 
+    def replace_content(
+        self, file_id: int, signature: FileSignature, *, keep: Collection[str] = ()
+    ) -> None:
+        """Record that MediaSift itself has put other content in this file's place.
+
+        The row keeps its id, so groups and decisions stay. What was computed from the old
+        content is forgotten here, not left to its size and time: the new file has the
+        modified time of the old one and may well have its size too. ``keep`` names the
+        features that are proven to be the same for the new content.
+        """
+        with self._db.transaction():
+            old = self.get(file_id).signature
+            same = f"feature IN ({marks(len(keep))}) AND src_size = ? AND src_mtime_ns = ?"
+            self._db.execute(
+                f"DELETE FROM features WHERE file_id = ? AND NOT ({same})",
+                (file_id, *keep, old.size, old.mtime_ns),
+            )
+            self._db.execute(
+                "UPDATE features SET src_size = ?, src_mtime_ns = ? WHERE file_id = ?",
+                (signature.size, signature.mtime_ns, file_id),
+            )
+            self._db.execute("DELETE FROM metadata WHERE file_id = ?", (file_id,))
+            self._db.execute(
+                "UPDATE files SET size = ?, mtime_ns = ?, dev = ?, inode = ?, nlink = ?,"
+                " status = 'present' WHERE id = ?",
+                (*_signature_row(signature), file_id),
+            )
+
     def _place_moved(self, move: FileMove, scan_id: int | None, sensitive: dict[int, bool]) -> None:
         if move.root_id not in sensitive:
             raise LibraryError(f"there is no folder with number {move.root_id} in the library")

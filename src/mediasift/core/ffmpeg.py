@@ -13,6 +13,8 @@ Everything goes through one runner, built so that a file can never do harm:
 * Every run has a time-out and may have a cancel check. Either one, an error, or a reader
   that stops early kills the process and waits for it: nothing is ever left running.
 * Only the last few kilobytes of the tool's messages are kept, for error messages.
+* Files are only read. The one exception, :func:`write_tagged_copy`, writes into an empty file
+  the caller has just made, and refuses any other.
 
 This module is in the core layer, so it uses the standard library only.
 """
@@ -1098,3 +1100,195 @@ def _samples(blocks: Generator[bytes, None, None]) -> Iterator[bytes]:
             whole = len(data) - len(data) % 2
             if whole:
                 yield data[:whole]
+
+
+# --------------------------------------------------------------------------- copying with new tags
+
+TAG_MUXERS: Mapping[str, str] = MappingProxyType(
+    {"mp3": "mp3", "flac": "flac", "mp4": "ipod", "ogg": "ogg"}
+)
+"""The containers :func:`write_tagged_copy` writes, and ffmpeg's name for writing each."""
+
+COPY_BYTES_PER_SECOND = 1_000_000
+"""Slowest copying that is still believed to be working (an old USB stick)."""
+
+_FULL_MESSAGES = re.compile(r"no space left|not enough space|quota exceeded", re.IGNORECASE)
+_BRAND = re.compile(r"[A-Za-z0-9 ]{4}")
+_STREAM_HASH = re.compile(r"\d+,([av]),SHA256=([0-9a-f]{64})")
+
+
+@dataclass(frozen=True, slots=True)
+class TagOptions:
+    """How a tagged copy is written, so that it comes out like its source.
+
+    ``id3_version`` (3 or 4), ``id3v1`` (also write the old 128-byte tag) and ``vbr_header``
+    (the first frame with the length and the gapless numbers) are for MP3. ``brand`` is the
+    four-letter kind of an MP4 file, such as "M4B " for audio books.
+    """
+
+    id3_version: int = 3
+    id3v1: bool = False
+    vbr_header: bool = True
+    brand: str | None = None
+
+
+def write_tagged_copy(
+    path: Path,
+    output: Path,
+    container: str,
+    tags: Mapping[str, str | None],
+    options: TagOptions | None = None,
+    *,
+    cancelled: Cancelled | None = None,
+) -> None:
+    """Write the sound, covers, chapters and tags of ``path`` to ``output``, with some tags changed.
+
+    Nothing is encoded again. ``tags`` are ffmpeg's names with their new text, None to leave
+    the tag out. ``output`` must be an empty regular file that the caller has just made: so
+    whatever goes wrong, only that file is ever written to. Its name is given to ffmpeg as
+    ``file:`` and the full path, so it is never an option, another protocol or a pattern.
+
+    ffmpeg drops what it does not know, silently: the caller has to compare the two files.
+    Raises ``ReaderError``: ``disk_full``, ``write`` for anything else that ffmpeg reports,
+    and the kinds of :func:`probe`; ``JobCancelled`` on cancel.
+    """
+    options = options or TagOptions()
+    muxer = TAG_MUXERS[container]
+    absolute, target = _input(path), _empty_output(output)
+    cmd = [
+        str(_tool("ffmpeg")),
+        "-nostdin",
+        "-y",  # into the empty file of the caller, checked above
+        *_COMMON,
+        *_INPUT_OPTIONS,
+        # Without this, chapters of an MP3 move by the silence its encoder put in front.
+        *(["-copyts"] if container == "mp3" else []),
+        "-i",
+        _url(absolute),
+        *("-map", "0:a", "-map", "0:v?", "-c", "copy"),
+        *("-map_metadata", "0"),  # else it leaves out when a recording was made
+        *("-fflags", "+bitexact"),  # no "written by ffmpeg" tag, no random numbers
+        *_tag_arguments(container, tags),
+        *_muxer_arguments(container, options),
+        "-f",
+        muxer,
+        _url(target),
+    ]
+    _run(
+        cmd,
+        timeout=_copy_timeout(absolute),
+        cancelled=cancelled,
+        what="writing the copy with new tags",
+        failed=_write_failure,
+        limit=STDERR_LIMIT,
+    )
+
+
+def _empty_output(path: Path) -> Path:
+    absolute = Path(path).absolute()
+    try:
+        st = os.lstat(fs_path(absolute))
+    except (OSError, ValueError) as exc:
+        raise ReaderError(f"cannot write the copy: {exc}", kind="write") from exc
+    if not stat.S_ISREG(st.st_mode) or st.st_size or st.st_nlink != 1:
+        raise ReaderError("the copy may only be written into a new, empty file", kind="write")
+    return absolute
+
+
+def _tag_arguments(container: str, tags: Mapping[str, str | None]) -> list[str]:
+    # Ogg keeps the tags of a file on its stream.
+    option = "-metadata:s:a:0" if container == "ogg" else "-metadata"
+    arguments = []
+    for key, value in tags.items():
+        if not key or "=" in key or "\0" in key + (value or ""):
+            raise ValueError(f"not a tag that can be written: {key!r}")
+        arguments += [option, f"{key}={value or ''}"]
+    return arguments
+
+
+def _muxer_arguments(container: str, options: TagOptions) -> list[str]:
+    if container == "mp3":
+        if options.id3_version not in (3, 4):
+            raise ValueError("only ID3v2.3 and ID3v2.4 can be written")
+        return [
+            *("-id3v2_version", str(options.id3_version)),
+            *("-write_id3v1", "1" if options.id3v1 else "0"),
+            *("-write_xing", "1" if options.vbr_header else "0"),
+        ]
+    if container == "mp4" and options.brand is not None:
+        if not _BRAND.fullmatch(options.brand):
+            raise ValueError(f"not an MP4 brand: {options.brand!r}")
+        return ["-brand", options.brand]
+    return []
+
+
+def _write_failure(code: int, stderr: str) -> ReaderError:
+    detail = stderr.splitlines()[-1] if stderr else f"exit code {code}"
+    kind = "disk_full" if _FULL_MESSAGES.search(stderr) else "write"
+    return ReaderError(f"ffmpeg could not write the copy: {detail}", kind=kind)
+
+
+def _copy_timeout(path: Path) -> float:
+    return DECODE_TIMEOUT_BASE + Path(fs_path(path)).stat().st_size / COPY_BYTES_PER_SECOND
+
+
+def stream_hashes(path: Path, *, cancelled: Cancelled | None = None) -> tuple[tuple[str, str], ...]:
+    """SHA-256 of the packets of each sound ("a") and picture ("v") stream, undecoded.
+
+    Two files with equal hashes hold the same encoded sound and covers, whatever container
+    or tags are around them. Raises as :func:`probe`.
+    """
+    absolute = _input(path)
+    outputs = ("-map", "0:a", "-map", "0:v?", "-c", "copy", "-f", "streamhash", "-hash", "sha256")
+    answer = _run(
+        _ffmpeg(absolute, 0.0, None, *outputs),
+        timeout=_copy_timeout(absolute),
+        cancelled=cancelled,
+        what="comparing the sound",
+        failed=_failure(absolute, "the file has no audio stream"),
+        limit=PROBE_OUTPUT_LIMIT,
+    )
+    found = tuple(
+        (match[1], match[2])
+        for match in map(_STREAM_HASH.fullmatch, answer.decode("ascii", "replace").split())
+        if match is not None
+    )
+    if not any(kind == "a" for kind, _digest in found):
+        raise ReaderError("ffmpeg gave no hash of the sound", kind="corrupt")
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class Chapter:
+    """One chapter of an audio book or a podcast, in milliseconds."""
+
+    start: int
+    end: int
+    title: str
+
+
+def chapters(path: Path, *, cancelled: Cancelled | None = None) -> tuple[Chapter, ...]:
+    """The chapters of a file, in order; none for most. Raises as :func:`probe`."""
+    absolute = _input(path)
+    cmd = [str(_tool("ffprobe")), *_COMMON, *_INPUT_OPTIONS, "-show_chapters", "-of", "json"]
+    answer = _run(
+        [*cmd, _url(absolute)],
+        timeout=PROBE_TIMEOUT,
+        cancelled=cancelled,
+        what="reading the chapters",
+        failed=_failure(absolute, "the file has no such stream"),
+        limit=PROBE_OUTPUT_LIMIT,
+    )
+    try:
+        listed = _sequence(_mapping(json.loads(answer.decode("utf-8", "replace"))).get("chapters"))
+    except ValueError as exc:
+        raise ReaderError(f"ffprobe gave an unreadable answer: {exc}", kind="corrupt") from exc
+    return tuple(
+        Chapter(
+            round((_float(item.get("start_time")) or 0.0) * 1000),
+            round((_float(item.get("end_time")) or 0.0) * 1000),
+            _tags(item).get("title", ""),
+        )
+        for item in listed
+        if isinstance(item, Mapping)
+    )

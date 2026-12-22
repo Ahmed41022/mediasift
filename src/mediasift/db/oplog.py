@@ -28,6 +28,7 @@ class SessionKind(StrEnum):
     UNDO = "undo"
     ORGANIZE = "organize"
     IMPORT = "import"
+    RETAG = "retag"
 
 
 class SessionState(StrEnum):
@@ -48,8 +49,9 @@ class OpAction(StrEnum):
 
     ``move`` renames a file on its own volume and ``copy`` makes a verified copy on another
     one; both come from organizing. ``import`` makes a verified copy of a file from outside
-    the library, whose source is never touched. ``restore`` brings back what a ``remove`` or
-    a ``move`` took away.
+    the library, whose source is never touched. ``retag`` puts a file with corrected tags in
+    the place of the original, which goes to the quarantine. ``restore`` brings back what a
+    ``remove``, a ``move`` or a ``retag`` took away.
     """
 
     REMOVE = "remove"
@@ -57,12 +59,17 @@ class OpAction(StrEnum):
     MOVE = "move"
     COPY = "copy"
     IMPORT = "import"
+    RETAG = "retag"
 
 
-UNDOABLE_KINDS = frozenset({SessionKind.REMOVE, SessionKind.ORGANIZE, SessionKind.IMPORT})
+UNDOABLE_KINDS = frozenset(
+    {SessionKind.REMOVE, SessionKind.ORGANIZE, SessionKind.IMPORT, SessionKind.RETAG}
+)
 """Sessions that undo can take back. An undo is never undone itself."""
 
-UNDOABLE_ACTIONS = frozenset({OpAction.REMOVE, OpAction.MOVE, OpAction.COPY, OpAction.IMPORT})
+UNDOABLE_ACTIONS = frozenset(
+    {OpAction.REMOVE, OpAction.MOVE, OpAction.COPY, OpAction.IMPORT, OpAction.RETAG}
+)
 """Operations that undo takes back, newest first."""
 
 
@@ -84,7 +91,7 @@ class OpState(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class OpSession:
-    """One run of the executor, of organizing, of an import or of undo."""
+    """One run of the executor, of organizing, of an import, of fixing tags or of undo."""
 
     id: int
     kind: SessionKind
@@ -232,7 +239,7 @@ class OpLogRepo:
         return None if row is None else _session(row)
 
     def latest_undoable(self) -> OpSession | None:
-        """The newest removal, organize or import session with something left to undo."""
+        """The newest session of an undoable kind with something left to undo."""
         kinds = sorted(kind.value for kind in UNDOABLE_KINDS)
         actions = sorted(action.value for action in UNDOABLE_ACTIONS)
         row = self._db.execute(

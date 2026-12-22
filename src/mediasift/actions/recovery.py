@@ -36,6 +36,13 @@ file by undo settles like any removal; when done, the import is ``undone`` and i
 missing. An import that stopped this way can simply be run again: what was imported is known
 content and is skipped.
 
+Fixed tags (``retag``), and the restore that undoes them: two moves, decided together by the
+content at the three places (``retag.swap_state``). Both done is ``done``. None done is
+``failed``. Between the two, the file that was there is put back at once, and that is
+``failed`` too, so the file's place is never left empty when it can be helped. A copy with new
+tags that is no longer needed, or that was still being made (the session names it), is
+MediaSift's own and is removed. Anything else needs attention.
+
 Sessions left ``running`` become ``partial``.
 """
 
@@ -65,6 +72,16 @@ from mediasift.actions.oplog import (
     temp_of,
 )
 from mediasift.actions.plan import BackendFactory
+from mediasift.actions.retag import (
+    RETAG,
+    SwapState,
+    drop_unfinished,
+    index_new_content,
+    read_metadata,
+    swap_of,
+    swap_state,
+    take_back,
+)
 from mediasift.actions.undo import index_after_restore, refresh_removal_session
 from mediasift.core.errors import LibraryError, MediaSiftError
 from mediasift.core.types import FileSignature, FileStatus, Root
@@ -115,6 +132,8 @@ def recover(db: Database, *, backends: BackendFactory = BACKENDS.get) -> Recover
             state, reason = _settle_copy(oplog, op)
         elif op.action is OpAction.IMPORT:
             state, reason = _settle_import(db, oplog, op, roots)
+        elif op.action is OpAction.RETAG or op.backend == RETAG:
+            state, reason = _settle_retag(db, oplog, op, roots)
         else:
             state, reason = _settle_restore(db, oplog, op, roots)
         log.warning("recovered operation %d (%s): %s, %s", op.id, op.action, state, reason)
@@ -122,6 +141,8 @@ def recover(db: Database, *, backends: BackendFactory = BACKENDS.get) -> Recover
     sessions = []
     undone = {_undone_session(oplog, s) for s in settled}
     for session in oplog.repo.sessions_in_state(SessionState.RUNNING):
+        if session.kind is SessionKind.RETAG:
+            drop_unfinished(oplog, session)
         oplog.repo.set_session_state(session.id, SessionState.PARTIAL, summary={"recovered": True})
         sessions.append(session.id)
         # An interrupted undo may have finished some files before the crash.
@@ -302,6 +323,71 @@ def _settle_import(
         oplog.settle(op, OpState.FAILED, error=reason)
         return OpState.FAILED, reason
     return _attention(oplog, op, "the copy is both in place and under its temporary name")
+
+
+# --- fixed tags -------------------------------------------------------------------------
+
+
+def _settle_retag(
+    db: Database, oplog: OperationLog, op: Operation, roots: dict[int, Root]
+) -> tuple[OpState, str]:
+    """A tag fix, or the restore that undoes one."""
+    swap, root = swap_of(op), roots.get(root_id_of(op) or 0)
+    if swap is None or root is None:
+        return _attention(oplog, op, "the log does not say enough to find the files")
+    try:
+        found = swap_state(swap)
+    except MediaSiftError as exc:
+        return _attention(oplog, op, f"the files could not be looked for: {exc}")
+    if found is SwapState.UNCLEAR:
+        where = next((p for p in (swap.away, swap.source) if _is_there(p)), None)
+        return _attention(oplog, op, "the files are not where either step leaves them", where)
+    if found is SwapState.DONE:
+        return _swapped(db, oplog, op)
+    reason = "interrupted before the file was replaced; nothing was moved"
+    if found is SwapState.HALFWAY:
+        try:
+            take_back(swap, root)
+        except MediaSiftError as exc:
+            return _attention(oplog, op, f"the file could not be put back: {exc}", swap.away)
+        reason = "interrupted while the file was replaced; it was put back"
+    if op.action is OpAction.RETAG:
+        try:
+            fsops.drop_own_temp(swap.source, max_size=swap.incoming.size)
+        except MediaSiftError as exc:
+            return _attention(oplog, op, f"the temporary copy was left: {exc}", swap.source)
+    oplog.settle(op, OpState.FAILED, error=reason)
+    return OpState.FAILED, reason
+
+
+def _is_there(path: Path) -> bool:
+    try:
+        return fsops.stat_or_none(path) is not None
+    except MediaSiftError:
+        return False
+
+
+def _swapped(db: Database, oplog: OperationLog, op: Operation) -> tuple[OpState, str]:
+    """Both moves were made: only the log and the index have to catch up."""
+    swap = swap_of(op)
+    assert swap is not None
+    place, digest = swap.place, swap.incoming_hash
+    try:
+        current = fsops.regular_signature(place)
+    except MediaSiftError as exc:
+        return _attention(oplog, op, f"the file could not be looked at: {exc}")
+    metadata = read_metadata(place)
+    undo_of = number_in(op, UNDO_OF)
+
+    def catch_up() -> None:
+        if undo_of is not None:
+            oplog.repo.finish_operation(undo_of, OpState.UNDONE)
+        index_new_content(db, op.file_id, place, current, digest, metadata)
+
+    oplog.settle(op, OpState.DONE, also=catch_up)
+    if undo_of is not None:
+        oplog.note(oplog.repo.get_operation(undo_of), OpState.UNDONE)
+    return OpState.DONE, "the file was replaced before the interruption"
 
 
 # --- restores -----------------------------------------------------------------------

@@ -129,3 +129,11 @@ def checked_request(
 ) -> RemovalRequest:
     result = checks.check_item(item, [keeper], [root])
     return RemovalRequest(planned, result.file.signature, result.keeper)
+
+
+@pytest.fixture(scope="session")
+def songs(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The generated songs of the tag tests (``retag_kit``), made once."""
+    from tests.actions.retag_kit import make_songs
+
+    return make_songs(tmp_path_factory.mktemp("songs"))

@@ -28,6 +28,12 @@ What an operation's ``detail`` holds (all plain JSON):
   source is outside the library); ``imported_id``, once done, the index row of the new file.
   Undo sends the imported file to the quarantine with a ``remove`` whose ``undo_of`` is the
   import and whose ``root_id`` is the target root.
+* fixing tags: ``planned.temp``, where the new file waited beside the original, and
+  ``planned.tagged_hash``, its full hash; ``tagged``, its size, time and identity. ``src`` is
+  the file's place and ``dst`` the original's in the quarantine; ``signature`` and
+  ``full_hash`` are the original's. ``changes`` holds each field's old and new text. The
+  ``restore`` that undoes it has the same ``tagged`` and ``planned.tagged_hash``, and
+  ``planned.away``, where the new file goes.
 """
 
 from __future__ import annotations
@@ -44,7 +50,7 @@ from mediasift.actions import manifest
 from mediasift.actions.backends.base import PlannedRemoval, StoredFile
 from mediasift.actions.manifest import ManifestEntry
 from mediasift.core.errors import ActionError
-from mediasift.core.types import Root
+from mediasift.core.types import FileSignature, Root
 from mediasift.db._util import now
 from mediasift.db.connection import Database
 from mediasift.db.oplog import (
@@ -75,6 +81,10 @@ TARGET_ROOT_ID = "target_root_id"
 TEMP = "temp"
 COPY_OP = "copy_op"
 IMPORTED_ID = "imported_id"
+AWAY = "away"
+TAGGED = "tagged"
+TAGGED_HASH = "tagged_hash"
+CHANGES = "changes"
 
 __all__ = [
     "NewOperation",
@@ -225,6 +235,36 @@ def temp_of(op: Operation) -> Path | None:
     """The temporary name of a copy, as it was planned."""
     value = _strings(op.detail.get(PLANNED)).get(TEMP)
     return None if value is None else Path(value)
+
+
+def away_of(op: Operation) -> Path | None:
+    """Where undoing a tag fix puts the file with the fixed tags, as it was planned."""
+    value = _strings(op.detail.get(PLANNED)).get(AWAY)
+    return None if value is None else Path(value)
+
+
+def tagged_file(signature: FileSignature) -> dict[str, int]:
+    """What the log keeps about a file with fixed tags, besides its hash."""
+    return {
+        "size": signature.size,
+        "mtime_ns": signature.mtime_ns,
+        "dev": signature.dev,
+        "inode": signature.inode,
+    }
+
+
+def tagged_of(op: Operation) -> tuple[FileSignature, bytes] | None:
+    """The file with fixed tags: its signature and full hash; None when the log lacks them."""
+    found, digest = op.detail.get(TAGGED), _strings(op.detail.get(PLANNED)).get(TAGGED_HASH)
+    if not isinstance(found, Mapping) or digest is None:
+        return None
+    numbers = [found.get(key) for key in ("size", "mtime_ns", "dev", "inode")]
+    if not all(isinstance(number, int) for number in numbers):
+        return None
+    try:
+        return FileSignature(*(int(number or 0) for number in numbers)), bytes.fromhex(digest)
+    except ValueError:
+        return None
 
 
 def _strings(value: object) -> dict[str, str]:

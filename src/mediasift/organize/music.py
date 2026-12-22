@@ -18,6 +18,11 @@ differs in two ways:
 ``tag_report`` reads stored metadata only. It also names what is *not* merged but may be the
 same: Arabic names that differ only by letter forms (أ/ا, ى/ي, ة/ه), tatweel or diacritics.
 
+``propose_tag_edits`` turns what can surely be put right into proposed tag edits: text that was
+read in the wrong character set, and one spelling for a name that differs only in case, outer
+spaces or Unicode form. They are proposals only: ``actions.retag`` carries out the ones the
+user chose.
+
 Nothing here changes a file or the database.
 """
 
@@ -26,9 +31,10 @@ from __future__ import annotations
 import os
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 
 from mediasift.core.paths import display_path, fs_path
@@ -56,8 +62,10 @@ from mediasift.organize.templates import (
     tag_text,
     tag_total,
 )
+from mediasift.readers.audio import suggest_tag_text
 
 STAGE_REPORT = "checking tags"
+STAGE_PROPOSE = "looking for tags to fix"
 UNTAGGED = "untagged"
 TAGS_UNREAD = "tags_unread"
 
@@ -423,6 +431,119 @@ def _gaps(numbers: Iterable[int], total: int) -> Iterator[tuple[int, int]]:
         yield expected, total
 
 
+# --- proposed edits -------------------------------------------------------------------
+
+
+class EditReason(StrEnum):
+    """Why a new text is proposed for a tag."""
+
+    ENCODING = "encoding"
+    """The text was read in the wrong character set; this is what it was meant to say."""
+    SPELLING = "spelling"
+    """Most files write the same name this way."""
+
+
+@dataclass(frozen=True, slots=True)
+class TagProposal:
+    """New text for some tags of one file, to be shown to the user before anything is done.
+
+    ``changes``, ``before`` and ``reasons`` have the same keys: ``artist``, ``album``,
+    ``title``, ``album_artist`` or ``genre``. A text that was repaired and then also brought
+    to the common spelling has the reason ``encoding``.
+    """
+
+    file: FileRecord
+    changes: Mapping[str, str]
+    before: Mapping[str, str]
+    reasons: Mapping[str, EditReason]
+
+
+@dataclass(slots=True)
+class _Texts:
+    """The text tags of one file: as written, and as they will be proposed."""
+
+    file: FileRecord
+    before: dict[str, str]
+    after: dict[str, str]
+    owner: str = ""
+
+
+def propose_tag_edits(
+    db: Database, *, root_ids: Iterable[int] | None = None, job: JobContext | None = None
+) -> tuple[TagProposal, ...]:
+    """Edits for the findings of ``tag_report`` that have one sure answer. Reads only.
+
+    From stored metadata, like the report. Names that only *may* be the same (Arabic letter
+    forms, diacritics) are never proposed, and neither are missing tags. Whether a file's
+    format can be changed at all is for ``actions.retag`` to say.
+    """
+    job = job or JobContext()
+    roots, _refused = chosen_roots(db, root_ids)
+    files, _quarantined = present_files(db, roots, _AUDIO)
+    found = []
+    with job.stage(STAGE_PROPOSE, len(files)) as stage:
+        for file, metadata in with_metadata(db, files):
+            job.raise_if_cancelled()
+            if metadata is not None:
+                found.append(_repaired(file, metadata))
+            stage.advance(current=display_path(file.path))
+    _unify(found)
+    return tuple(_proposal(texts) for texts in found if texts.after != texts.before)
+
+
+def _repaired(file: FileRecord, metadata: MediaMetadata) -> _Texts:
+    tags = MusicTags.of(metadata)
+    written = {
+        "artist": tags.artist,
+        "album": tags.album,
+        "title": tags.title,
+        "album_artist": tags.album_artist,
+        "genre": tags.genre,
+    }
+    before = {name: text for name, text in written.items() if text and tag_text(text)}
+    after = {name: tag_text(suggest_tag_text(text)) or text for name, text in before.items()}
+    known = replace(tags, artist=after.get("artist"), album_artist=after.get("album_artist"))
+    owner = known.value("albumartist")
+    return _Texts(file, before, after, "" if owner is None else _spelling_key(str(owner)))
+
+
+def _unify(found: list[_Texts]) -> None:
+    """Give each name the spelling most files use. Artists and album artists are one kind of
+    name; an album is the same only when it is by the same album artist."""
+    spellings: defaultdict[tuple[str, ...], Counter[str]] = defaultdict(Counter)
+    for texts in found:
+        for name, key in _name_keys(texts):
+            spellings[key][str(tag_text(texts.after[name]))] += 1
+    best = {key: _best(names) for key, names in spellings.items() if len(names) > 1}
+    for texts in found:
+        for name, key in list(_name_keys(texts)):
+            if key in best:
+                texts.after[name] = best[key]
+
+
+def _name_keys(texts: _Texts) -> Iterator[tuple[str, tuple[str, ...]]]:
+    for name in ("artist", "album_artist"):
+        if name in texts.after:
+            yield name, ("artist", _spelling_key(texts.after[name]))
+    if "album" in texts.after:
+        yield "album", ("album", texts.owner, _spelling_key(texts.after["album"]))
+
+
+def _proposal(texts: _Texts) -> TagProposal:
+    changed = [name for name, text in texts.after.items() if text != texts.before[name]]
+    return TagProposal(
+        file=texts.file,
+        changes={name: texts.after[name] for name in changed},
+        before={name: texts.before[name] for name in changed},
+        reasons={
+            name: EditReason.SPELLING
+            if suggest_tag_text(texts.before[name]) is None
+            else EditReason.ENCODING
+            for name in changed
+        },
+    )
+
+
 # --- Arabic letter forms --------------------------------------------------------------
 
 
@@ -470,11 +591,14 @@ __all__ = [
     "MUSIC_TEMPLATE",
     "TAGS_UNREAD",
     "UNTAGGED",
+    "EditReason",
     "Spelling",
     "SpellingGroup",
+    "TagProposal",
     "TagReport",
     "TrackProblem",
     "folders_with_leftovers",
     "music_plan",
+    "propose_tag_edits",
     "tag_report",
 ]

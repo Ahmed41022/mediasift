@@ -9,7 +9,10 @@ It holds only what restoring needs: paths, hashes, sizes, identities and times. 
 line, left by a crash in the middle of a write, is ignored when reading.
 
 Organizing writes there too: each move or copy goes to the manifest of the root the file
-comes from, so an organized file can be found by its old place without the database.
+comes from, so an organized file can be found by its old place without the database. Fixing
+tags writes one operation for its two moves: ``src`` is the file's place, ``dst`` the
+original's in the quarantine, and ``extra`` has the temporary name and the hash of the file
+with the new tags.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""Undo a removal, organize or import session: newest first, never overwriting or deleting.
+"""Undo a removal, organize, import or tag session: newest first, never overwriting or deleting.
 
 Undo is a session of its own, logged ahead like every other move and linked to what it undoes
 by ``detail.undo_of``. An undone operation becomes ``undone``; what could not be undone stays
@@ -14,6 +14,10 @@ by ``detail.undo_of``. An undone operation becomes ``undone``; what could not be
 * An imported file (``import``): it goes to the quarantine of its root, with a ``remove``,
   once it is checked to hold what was copied (a changed one needs attention). The source it
   came from is neither needed nor touched; its index row becomes missing.
+* Fixed tags (``retag``): the file with the fixed tags goes to the quarantine and the original
+  comes back to its place, byte for byte, with one ``restore`` for both moves. Both files are
+  checked first, and when either is not what was logged nothing moves. A file that was
+  organized after its tags were fixed is refused (``moved_since``): undo that session first.
 
 Whatever comes back:
 
@@ -25,7 +29,8 @@ Whatever comes back:
 
 The index row of a removed file becomes ``present`` again, at its new place if it was renamed,
 unless the index has moved on (a rescan gave that row to another file meanwhile); then the next
-scan finds the restored file. The row of an organized file goes back with it, keeping its id.
+scan finds the restored file. The row of an organized file goes back with it, keeping its id;
+so does the row of a file whose tags were fixed, with the original's size and hash.
 """
 
 from __future__ import annotations
@@ -49,6 +54,7 @@ from mediasift.actions.checks import VerifiedFile
 from mediasift.actions.importing import forget_imported
 from mediasift.actions.move import place_index_row, return_moved
 from mediasift.actions.oplog import (
+    AWAY,
     CODE,
     COPY_OP,
     MANIFEST,
@@ -57,6 +63,8 @@ from mediasift.actions.oplog import (
     ROOT_ID,
     SESSION,
     STORED,
+    TAGGED,
+    TAGGED_HASH,
     TARGET_ROOT_ID,
     UNDO_OF,
     WHERE,
@@ -64,8 +72,10 @@ from mediasift.actions.oplog import (
     number_in,
     root_id_of,
     stored_file,
+    tagged_file,
 )
 from mediasift.actions.plan import BackendFactory
+from mediasift.actions.retag import Swap, carry_out, index_new_content, prepare_undo, read_metadata
 from mediasift.core.errors import (
     ActionError,
     FileChanged,
@@ -158,7 +168,7 @@ def undo(
     *,
     backends: BackendFactory = BACKENDS.get,
 ) -> UndoReport:
-    """Undo a removal, organize or import session; the latest one with anything left by default.
+    """Undo a session that changed files; the latest one with anything left by default.
 
     Raises ``SafetyError`` with code ``nothing_to_undo``, ``undo_of_undo`` or ``pending`` (a
     crash was not recovered yet), and ``LibraryError`` for a library opened for reading.
@@ -297,6 +307,8 @@ class _Undo:
             self._take_back_copy(op)
         elif op.action is OpAction.IMPORT:
             self._take_back_import(op)
+        elif op.action is OpAction.RETAG:
+            self._take_back_tags(op)
         else:
             self._restore_removal(op)
 
@@ -581,6 +593,63 @@ class _Undo:
             original=op.src,
         )
 
+    # --- fixed tags ---
+
+    def _take_back_tags(self, retag: Operation) -> None:
+        """The file with the fixed tags goes to the quarantine, the original to its place."""
+        root = self._roots.get(root_id_of(retag) or 0)
+        new = _restore_operation(retag, root)
+        if root is None:
+            self._outside(retag, new)
+            return
+        try:
+            swap, planned = prepare_undo(self._db, retag, root, self._is_cancelled)
+            make_quarantine_folder(planned)
+        except SafetyError as exc:
+            state = OpState.NEEDS_ATTENTION if exc.code in _ATTENTION_CODES else OpState.SKIPPED
+            new = replace(new, detail={**new.detail, CODE: exc.code})
+            message = f"{exc}; nothing was moved"
+            self._log.log_settled(self._session_id, new, state, message)
+            self._add(retag, None, state, code=exc.code, message=message)
+            return
+        except ActionError as exc:
+            self._log.log_settled(self._session_id, new, OpState.FAILED, str(exc))
+            self._add(retag, None, OpState.FAILED, message=str(exc))
+            return
+        places = {AWAY: str(swap.away), TAGGED_HASH: swap.outgoing_hash.hex()}
+        detail = {**new.detail, PLANNED: places, TAGGED: tagged_file(swap.outgoing)}
+        op = self._log.log_pending(self._session_id, replace(new, detail=detail), strict=False)
+        self._swap_back(retag, op, swap)
+
+    def _swap_back(self, retag: Operation, op: Operation, swap: Swap) -> None:
+        try:
+            placed = carry_out(swap)
+        except fsops.MisplacedFile as exc:
+            state = OpState.NEEDS_ATTENTION
+            self._log.settle(op, state, detail={WHERE: str(exc.path)}, error=str(exc))
+            self._add(retag, op.id, state, message=str(exc))
+            return
+        except SafetyError as exc:
+            self._log.settle(op, OpState.SKIPPED, detail={CODE: exc.code}, error=str(exc))
+            self._add(retag, op.id, OpState.SKIPPED, code=exc.code, message=str(exc))
+            return
+        except ActionError as exc:
+            self._log.settle(op, OpState.FAILED, error=str(exc))
+            self._add(retag, op.id, OpState.FAILED, message=str(exc))
+            return
+        metadata = read_metadata(swap.place)
+
+        def mark() -> None:
+            self._log.repo.finish_operation(retag.id, OpState.UNDONE)
+            index_new_content(
+                self._db, retag.file_id, swap.place, placed, swap.incoming_hash, metadata
+            )
+
+        self._log.settle(op, OpState.DONE, also=mark)
+        self._log.note(self._log.repo.get_operation(retag.id), OpState.UNDONE)
+        message = f"the file with the fixed tags went to {display_path(swap.away)}"
+        self._add(retag, op.id, OpState.DONE, restored=swap.place, message=message)
+
     # --- shared ---
 
     def _outside(self, undone: Operation, new: NewOperation) -> None:
@@ -782,7 +851,7 @@ def restore_index_row(db: Database, removal: Operation, restored: Path, root: Ro
 
 
 def refresh_removal_session(repo: OpLogRepo, session_id: int) -> None:
-    """Mark a removal, organize or import session ``undone`` or ``partially_undone``."""
+    """Mark a session with something undone ``undone`` or ``partially_undone``."""
     undoable = [op for op in repo.operations(session_id) if op.action in UNDOABLE_ACTIONS]
     undone = any(op.state is OpState.UNDONE for op in undoable)
     left = any(op.state is OpState.DONE for op in undoable)

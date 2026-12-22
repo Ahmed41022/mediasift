@@ -9,10 +9,11 @@ from pathlib import Path
 import pytest
 
 from mediasift.core.errors import LibraryError
-from mediasift.core.types import FileSignature, FileStatus, MediaType, Root
+from mediasift.core.types import FileSignature, FileStatus, MediaMetadata, MediaType, Root
 from mediasift.db.connection import Database
 from mediasift.db.features import FeaturesRepo, FeatureValue
 from mediasift.db.files import FileMove, FilesRepo, FoundFile
+from mediasift.db.metadata import MetadataRepo, MetadataValue
 from mediasift.db.roots import RootsRepo
 from mediasift.db.scans import ScansRepo
 from tests.core.test_paths import UNDECODABLE
@@ -303,3 +304,37 @@ def test_pages_never_sort(files: FilesRepo, db: Database, root: Root) -> None:
         plans += [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {sql}")]
     assert not [line for line in plans if "TEMP B-TREE" in line]
     assert not [line for line in plans if line.startswith("SCAN")], plans
+
+
+def test_replaced_content_keeps_the_row_and_only_what_is_proven(
+    files: FilesRepo, db: Database, root: Root, scan_id: int
+) -> None:
+    old, new = FileSignature(100, 1000, 7, 1), FileSignature(100, 1000, 7, 2)
+    files.upsert_many([found(root, name, old) for name in ("a.mp3", "b.mp3")], scan_id)
+    changed, other = files.iter_root(root.id)
+    features = FeaturesRepo(db)
+    features.put_many(
+        [
+            FeatureValue(changed.id, "afp", 1, b"sound", 100, 1000),
+            FeatureValue(changed.id, "stale", 1, b"of an older state", 100, 999),
+            FeatureValue(changed.id, "full", 1, b"old", 100, 1000),
+            FeatureValue(other.id, "full", 1, b"other", 100, 1000),
+        ]
+    )
+    MetadataRepo(db).put_many(
+        [
+            MetadataValue(file.id, "t", 1, MediaMetadata(artist="A"), 100, 1000)
+            for file in (changed, other)
+        ]
+    )
+    files.replace_content(changed.id, new, keep=("afp", "stale"))
+    assert files.get(changed.id).signature == new
+    assert db.execute(
+        "SELECT feature FROM features WHERE file_id = ?", (changed.id,)
+    ).fetchall() == [("afp",)]
+    assert features.get(changed.id, "afp", 1) == b"sound"
+    assert features.get(other.id, "full", 1) == b"other"
+    assert set(MetadataRepo(db).get_many([changed.id, other.id])) == {other.id}
+    assert files.get(other.id) == other
+    files.replace_content(changed.id, old)
+    assert features.get(changed.id, "afp", 1) is None
