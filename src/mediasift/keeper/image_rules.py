@@ -14,8 +14,7 @@ from __future__ import annotations
 
 import math
 import struct
-from abc import abstractmethod
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import MappingProxyType
 
@@ -24,14 +23,15 @@ from PIL import Image
 
 from mediasift.core.errors import ReaderError
 from mediasift.core.plugins import Reader
-from mediasift.core.types import FileRecord, FileStatus, MediaType, RuleScore
+from mediasift.core.types import FileRecord, FileStatus, MediaType
 from mediasift.db.connection import Database
 from mediasift.db.features import FeaturesRepo
 from mediasift.db.files import FilesRepo
 from mediasift.db.roots import RootsRepo
 from mediasift.hashing.store import FeatureSummary, ensure_features
 from mediasift.jobs.context import JobContext
-from mediasift.keeper.engine import Candidate, Rule
+from mediasift.keeper.engine import Candidate
+from mediasift.keeper.values import ValueRule
 from mediasift.readers.registry import reader_for as default_reader_for
 
 FEATURE_SHARPNESS = "sharpness"
@@ -130,36 +130,6 @@ def ensure_quality_features(
 # --------------------------------------------------------------------------- rules
 
 
-def _filled(values: Sequence[float | None]) -> list[float]:
-    """Unknown values become the mean of the known ones: no opinion, neither good nor bad."""
-    known = [value for value in values if value is not None]
-    neutral = math.fsum(known) / len(known) if known else 0.0
-    return [neutral if value is None else value for value in values]
-
-
-class _ValueRule(Rule):
-    """A rule over one optional number per candidate; unknown values are neutral."""
-
-    @abstractmethod
-    def value(self, candidate: Candidate) -> float | None:
-        """The candidate's number, or None when it is unknown."""
-
-    @abstractmethod
-    def reason(self, candidate: Candidate, value: float) -> str:
-        """What the value says in favour of the candidate, in plain words."""
-
-    def score(self, candidate: Candidate, group: Sequence[Candidate]) -> RuleScore:
-        return self.score_group([candidate])[0]
-
-    def score_group(self, group: Sequence[Candidate]) -> Sequence[RuleScore]:
-        raw = [self.value(c) for c in group]
-        filled = _filled(raw)
-        return [
-            RuleScore(value, "" if known is None else self.reason(c, value))
-            for c, known, value in zip(group, raw, filled, strict=True)
-        ]
-
-
 def _pixels(candidate: Candidate) -> tuple[int, int] | None:
     meta = candidate.metadata
     if candidate.record.media_type is not MediaType.IMAGE or meta is None:
@@ -174,7 +144,7 @@ def _is_jpeg(candidate: Candidate) -> bool:
     return meta is not None and (meta.codec or "").upper() in {"JPEG", "MPO"}
 
 
-class ResolutionRule(_ValueRule):
+class ResolutionRule(ValueRule):
     """More pixels: the full-size original beats resized copies.
 
     Compared on a log scale rounded to a tenth of a doubling, so a crop of a few pixels
@@ -193,7 +163,7 @@ class ResolutionRule(_ValueRule):
         return f"higher resolution ({size[0]}×{size[1]})"
 
 
-class JpegQualityRule(_ValueRule):
+class JpegQualityRule(ValueRule):
     """A JPEG saved at higher quality is likelier the original than a recompressed copy."""
 
     name = "jpeg_quality"
@@ -211,7 +181,7 @@ class JpegQualityRule(_ValueRule):
         return f"less compressed (JPEG quality about {round(value)})"
 
 
-class BytesPerPixelRule(_ValueRule):
+class BytesPerPixelRule(ValueRule):
     """Among JPEGs, more bytes per pixel means more detail kept: a weak hint of the original."""
 
     name = "bytes_per_pixel"
@@ -227,7 +197,7 @@ class BytesPerPixelRule(_ValueRule):
         return "more detail stored per pixel"
 
 
-class SharpnessRule(_ValueRule):
+class SharpnessRule(ValueRule):
     """A sharper picture (no blur, not enlarged from a small copy) is kept first."""
 
     name = "sharpness"
@@ -242,7 +212,7 @@ class SharpnessRule(_ValueRule):
         return "sharper"
 
 
-class ExposureRule(_ValueRule):
+class ExposureRule(ValueRule):
     """Fewer blown highlights and blocked shadows, counted in whole percent."""
 
     name = "exposure"
@@ -256,7 +226,7 @@ class ExposureRule(_ValueRule):
         return "better exposed (less clipped)"
 
 
-class MetadataRule(_ValueRule):
+class MetadataRule(ValueRule):
     """Copies made by chat apps and editors lose the camera's facts: keep the complete one."""
 
     name = "metadata"
@@ -284,7 +254,7 @@ def _facts(candidate: Candidate) -> list[str]:
     return [name for name, present in facts.items() if present]
 
 
-class FormatRule(_ValueRule):
+class FormatRule(ValueRule):
     """Camera raw, HEIC, PNG and TIFF are more often originals than WebP or JPEG re-encodes.
 
     Only a weak hint: a PNG may as well be a screenshot.
