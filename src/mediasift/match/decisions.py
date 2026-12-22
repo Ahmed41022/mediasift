@@ -13,6 +13,9 @@ What is written, per group:
   ``name-edited`` beside ``name``) when the group holds both: KEEP, "edited version of ..." and
   "original of ...". A suggestion never removes an original in favour of its own edited copy
   or the other way round; the user may still choose to;
+- in a group of similar pictures with camera raw files and developed ones (JPEG, HEIC and
+  so on): the best of each is KEPT. The raw holds more, but the camera's or the user's own
+  development cannot be made from it again, and most programs show only that one;
 - every other available file: REMOVE ("duplicate of <keeper>"), except in bursts, where they
   stay UNDECIDED: a burst is a "pick the best" group and is never thinned out automatically;
 - members that are missing or in a disabled folder: UNDECIDED. They are never keepers.
@@ -69,6 +72,7 @@ from typing import Protocol
 
 from mediasift.core import paths
 from mediasift.core.types import (
+    RAW_EXTENSIONS,
     Choice,
     DecisionSource,
     FileRecord,
@@ -416,6 +420,8 @@ def _decide_group(
         reason = _only_whole_reason(keeper.id, available, roles) or reason
     decisions = [Decision(group.id, keeper.id, Choice.KEEP, DecisionSource.AUTO, reason)]
     halves = _edited_halves(available, keeper.id)
+    if group.kind is MatchKind.SIMILAR_IMAGE:
+        halves |= _raw_and_developed(available, keeper, own, halves, engine)
     for candidate in candidates:
         if candidate.id == keeper.id:
             continue
@@ -506,6 +512,39 @@ def _edited_halves(available: list[Candidate], keeper_id: int) -> dict[int, str]
             if own not in reasons or other == keeper_id:
                 reasons[own] = f"{what} {_name(by_id[other])}"
     return reasons
+
+
+def _raw_and_developed(
+    available: list[Candidate],
+    keeper: Candidate,
+    own: Mapping[int, Decision],
+    halves: Mapping[int, str],
+    engine: Chooser,
+) -> dict[int, str]:
+    """The best file of the sort the keeper is not (raw or developed), and why it is kept.
+
+    Empty when there is none, when one is kept already, or when the user decided them all.
+    """
+    others = [c for c in available if _is_raw(c) is not _is_raw(keeper)]
+    if any(_stays(c, own, halves) for c in others):
+        return {}
+    free = {c.id for c in others if c.id not in own}
+    if not free:
+        return {}
+    best = engine.choose(available, eligible=free).keeper_id
+    what = "the best developed picture beside" if _is_raw(keeper) else "the raw file beside"
+    return {best: f"{what} {_name(keeper)}"}
+
+
+def _is_raw(candidate: Candidate) -> bool:
+    return candidate.record.path.suffix.lower() in RAW_EXTENSIONS
+
+
+def _stays(candidate: Candidate, own: Mapping[int, Decision], halves: Mapping[int, str]) -> bool:
+    """Whether this file is kept anyway: by the user, by its folder or by its edited pair."""
+    if candidate.id in own:
+        return own[candidate.id].choice is Choice.KEEP
+    return candidate.root.read_only or candidate.id in halves
 
 
 def _other(

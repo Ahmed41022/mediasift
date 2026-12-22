@@ -30,7 +30,7 @@ from PIL import Image, TiffImagePlugin
 
 from mediasift.core.errors import ReaderError
 from mediasift.core.paths import fs_path
-from mediasift.core.types import MediaMetadata
+from mediasift.core.types import RAW_EXTENSIONS, MediaMetadata
 from mediasift.readers.image import (
     DECODE_ERRORS,
     DEFAULT_MAX_PIXELS,
@@ -45,9 +45,7 @@ from mediasift.readers.image import (
     translate_decode_error,
 )
 
-EXTENSIONS = frozenset(
-    {".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf", ".pef", ".srw"}
-)
+EXTENSIONS = RAW_EXTENSIONS
 
 # LibRaw's "flip" (0 none, 3 turn 180, 5 turn 90 counter-clockwise, 6 turn 90 clockwise)
 # written as the EXIF orientation that means the same.
