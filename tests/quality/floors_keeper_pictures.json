@@ -1,0 +1,9 @@
+{
+  "_comment": "Share of groups in which the planted best picture is suggested to be kept (docs/PLAN.md, phase 8). Lowering a number needs an entry in DECISIONS.md. no_camera_facts are originals without any EXIF beside copies without any.",
+  "files": 0.98,
+  "no_camera_facts": 0.98,
+  "phones": 0.98,
+  "cameras": 0.98,
+  "exact_copies": 0.98,
+  "bursts": 0.98
+}

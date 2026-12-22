@@ -27,6 +27,7 @@ from mediasift.keeper.image_rules import (
     ExposureRule,
     FormatRule,
     JpegQualityRule,
+    LesserCopyRule,
     MetadataRule,
     ResolutionRule,
     SharpnessRule,
@@ -109,7 +110,8 @@ def built_in_engine(kind: MatchKind, settings: KeeperSettings | None = None) -> 
     Still, avoided plus preferred folder outweigh every other rule that is not about the
     picture, so of two equally good pictures one in a folder of copies never beats one in a
     preferred folder. In both, a file in a read-only folder is kept first: it cannot be
-    removed anyway.
+    removed anyway. A similar picture that another one beats in what is known about the picture
+    itself is ranked below it wherever either lies (a hard rule, ``LesserCopyRule``).
 
     Videos are ranked by quality before anything else, each rule before everything after it (hard
     rules): having the sound; a larger picture; twice the frames a second; HDR or 10-bit colour;
@@ -148,8 +150,10 @@ def built_in_engine(kind: MatchKind, settings: KeeperSettings | None = None) -> 
         return video_engine(kind, avoid, common)
     if kind in (MatchKind.SIMILAR_AUDIO, MatchKind.AUDIO_TAGS):
         return sound_engine(avoid, common)
+    # The frames of a burst are different shots: their fine detail does not compare.
+    same_shot = kind is not MatchKind.BURST
     pictures: list[tuple[GroupRule, float]] = [
-        (ResolutionRule(), 12.0),
+        (ResolutionRule(detail=same_shot), 12.0),
         (JpegQualityRule(), 8.0),
         (SharpnessRule(), 6.0),
         (MetadataRule(), 5.0),
@@ -158,4 +162,5 @@ def built_in_engine(kind: MatchKind, settings: KeeperSettings | None = None) -> 
         (ExposureRule(), 2.0),
         (FormatRule(), 1.0),
     ]
-    return KeeperEngine(pictures + common, hard=[ReadOnlyRule()])
+    hard = [ReadOnlyRule(), LesserCopyRule(detail=same_shot)]
+    return KeeperEngine(pictures + common, hard=hard)

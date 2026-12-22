@@ -270,8 +270,8 @@ class KeeperEngine:
         ]
         lead.sort(key=lambda item: (-item[0], item[1]))
         found.extend(best.scores[name].reason for _, _, name in lead)
-        unique = dict.fromkeys(reason for reason in found if reason)
-        return tuple(unique)[:MAX_REASONS]
+        wordings = {score.reason for score in best.scores.values()}
+        return _said_once(found, wordings)
 
     def _margin(self, best: Ranked, rival: Ranked) -> float:
         if best.hard != rival.hard:
@@ -279,6 +279,29 @@ class KeeperEngine:
         if self._total_weight <= 0:
             return 0.0
         return max(0.0, min(1.0, (best.soft - rival.soft) / self._total_weight))
+
+
+def _said_once(found: Sequence[str], wordings: Collection[str]) -> tuple[str, ...]:
+    """The first reasons, without those that an earlier one already contains.
+
+    One rule may join the ``wordings`` of others ("higher resolution (4000×3000), sharper"):
+    each of them then counts towards MAX_REASONS.
+    """
+    kept: list[str] = []
+    points = 0
+    for reason in found:
+        if points >= MAX_REASONS:
+            break
+        if reason and not any(_contains(earlier, reason) for earlier in kept):
+            kept.append(reason)
+            joined = [w for w in wordings if w != reason and _contains(reason, w)]
+            points += max(1, len(joined))
+    return tuple(kept)
+
+
+def _contains(reason: str, part: str) -> bool:
+    """Whether ``part`` is one or more whole items of the comma-separated ``reason``."""
+    return bool(part) and f", {part}, " in f", {reason}, "
 
 
 def _stable_key(candidate: Candidate) -> tuple[int, str]:

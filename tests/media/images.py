@@ -484,3 +484,134 @@ def variant_size(name: str, size: tuple[int, int]) -> tuple[int, int]:
         "exif_rotated": (h, w),
     }
     return table.get(name, size)
+
+
+# ------------------------------------------------------------------- an original, its copies
+
+PHOTO_KINDS = ("detailed", "smooth", "dark", "contrast")
+# What is done to a copy that is worse than its original, whatever else is done to it.
+FAULTS = (
+    "chat",
+    "recompressed",
+    "enlarged",
+    "blurred",
+    "overexposed",
+    "underexposed",
+    "stripped",
+    "screenshot",
+    "webp",
+)
+
+
+def _soft_noise(rng: np.random.Generator, size: tuple[int, int], cells: int) -> _F32:
+    """One octave of smooth noise in -0.5..0.5, cheap enough for many large pictures."""
+    w, h = size
+    grid = rng.random((max(2, cells * h // w) + 1, cells + 1)).astype(np.float32)
+    layer = Image.fromarray(grid, mode="F").resize(size, Image.Resampling.BICUBIC)
+    return np.asarray(layer, dtype=np.float32) - 0.5
+
+
+def photo(seed: int, kind: str, size: tuple[int, int]) -> Image.Image:
+    """A photo-like picture of one of :data:`PHOTO_KINDS`, with detail down to single pixels."""
+    w, h = size
+    rng = _rng(seed, 31)
+    ys = np.linspace(0, 1, h, dtype=np.float32)[:, None, None]
+    top, bottom = rng.uniform(70, 220, size=3), rng.uniform(40, 200, size=3)
+    canvas = top * (1 - ys) + bottom * ys + _soft_noise(rng, size, 5)[..., None] * 70
+    img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8), "RGB")
+    draw = ImageDraw.Draw(img)
+    smooth = kind == "smooth"
+    for _ in range(4 if smooth else 60):
+        x, y = rng.uniform(0, w), rng.uniform(h * 0.6 if smooth else 0, h)
+        rx, ry = rng.uniform(0.01, 0.12, size=2) * w
+        colour = tuple(int(c) for c in _colour(rng))
+        shape = draw.ellipse if rng.random() < 0.5 else draw.rectangle
+        shape((x - rx, y - ry, x + rx, y + ry), fill=colour)
+    arr = np.asarray(img, dtype=np.float32).copy()
+    if not smooth:
+        arr += _soft_noise(rng, size, w // 6)[..., None] * 45
+    arr += rng.normal(0, 1.2 if smooth else 3.0, size=(h, w, 1)).astype(np.float32)
+    out = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB")
+    if kind == "dark":
+        return ImageEnhance.Brightness(out).enhance(0.28)
+    if kind == "contrast":
+        return ImageEnhance.Contrast(out).enhance(1.9)
+    return out
+
+
+def _misexposed(img: Image.Image, over: bool, lost: float) -> Image.Image:
+    """``img`` shifted until about ``lost`` of it is pure white (or pure black).
+
+    A picture that is only brighter or darker is an edit; a wrong exposure loses detail.
+    """
+    pixels = np.asarray(img, dtype=np.float32)
+    # A pixel is lost when all three channels are: the least bright one when overexposing.
+    deciding = pixels.min(axis=2) if over else pixels.max(axis=2)
+    edge = float(np.quantile(deciding, 1 - lost if over else lost))
+    shifted = pixels + (255 - edge) if over else pixels - edge
+    return Image.fromarray(np.clip(shifted, 0, 255).astype(np.uint8), "RGB")
+
+
+def worse_copy(
+    original: Image.Image,
+    fault: str,
+    rng: random.Random,
+    *,
+    quality: int,
+    exif: Image.Exif | None,
+) -> EncodedImage:
+    """A copy of ``original`` (saved at ``quality`` with ``exif``) that is worse in ``fault``.
+
+    Edits that a photo tool makes keep the EXIF now and then; chat apps, screenshots and
+    conversions lose it.
+    """
+    size = original.size
+    kept = {"exif": exif} if exif is not None and rng.random() < 0.5 else {}
+    same = quality - rng.choice((0, 0, 3, 8))
+    if fault == "chat":
+        small = original.resize(
+            (round(size[0] * 0.4), round(size[1] * 0.4)), Image.Resampling.LANCZOS
+        )
+        return _jpeg(small, quality=rng.randint(65, 75))
+    if fault == "recompressed":
+        return _jpeg(original, quality=rng.randint(45, quality - 10), **kept)
+    if fault == "enlarged":
+        small = _resized(original, rng.uniform(0.3, 0.5))
+        return _jpeg(small.resize(size, Image.Resampling.BICUBIC), quality=rng.randint(88, 97))
+    if fault == "blurred":
+        blurred = original.filter(ImageFilter.GaussianBlur(rng.uniform(1.5, 3.0)))
+        return _jpeg(blurred, quality=same, **kept)
+    if fault in ("overexposed", "underexposed"):
+        lost = rng.uniform(0.1, 0.3)
+        return _jpeg(_misexposed(original, fault == "overexposed", lost), quality=same, **kept)
+    if fault == "stripped":
+        return _jpeg(original, quality=same)
+    if fault == "screenshot":
+        small = _resized(original, rng.uniform(0.45, 0.7))
+        return EncodedImage(to_bytes(small, "PNG", compress_level=1), ".png")
+    if fault == "webp":
+        return EncodedImage(
+            to_bytes(original, "WEBP", quality=rng.randint(70, 85), method=0), ".webp"
+        )
+    raise ValueError(fault)
+
+
+SOFT_KINDS = ("out of focus", "denoised", "dark", "noisy", "smooth", "sharpened")
+
+
+def soft_photo(seed: int, kind: str, size: tuple[int, int]) -> Image.Image:
+    """An original as cameras often make them: little fine detail, or detail that is only noise."""
+    rng = _rng(seed, 57)
+    base = "smooth" if kind == "smooth" else ("detailed", "contrast")[seed % 2]
+    img = photo(seed, base, size).filter(ImageFilter.GaussianBlur(float(rng.uniform(0.5, 1.8))))
+    if kind == "dark":
+        img = ImageEnhance.Brightness(img).enhance(float(rng.uniform(0.12, 0.35)))
+    strength = rng.uniform(3, 12) if kind == "noisy" else rng.uniform(0.3, 2.5)
+    noise = rng.normal(0, strength, size=(size[1], size[0], 3)).astype(np.float32)
+    noisy = np.asarray(img, dtype=np.float32) + noise
+    img = Image.fromarray(np.clip(noisy, 0, 255).astype(np.uint8), "RGB")
+    if kind == "denoised":
+        img = img.filter(ImageFilter.MedianFilter(3)).filter(ImageFilter.GaussianBlur(0.8))
+    if kind == "sharpened":
+        img = img.filter(ImageFilter.UnsharpMask(1.5, 100, 2))
+    return img

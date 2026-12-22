@@ -85,6 +85,21 @@ def test_reasons_are_the_largest_leads_at_most_three() -> None:
     assert choice.reason == "kept: reason b, reason d, reason c"
 
 
+def test_a_reason_that_joins_others_is_said_once_and_counts_for_each() -> None:
+    hard = Fixed("hard", {1: 1}, "larger (4×3), sharper")
+    names = ["sharper", "larger (4×3)", "in Pictures", "older"]
+    rules = [(Fixed(n, {1: 1}, n), 9.0 - i) for i, n in enumerate(names)]
+    choice = KeeperEngine(rules, hard=[hard]).choose(group(1, 2))
+    assert choice.reason == "kept: larger (4×3), sharper, in Pictures"
+
+
+def test_only_whole_reasons_are_left_out_as_already_said() -> None:
+    hard = Fixed("hard", {1: 1}, "in Pictures/Trip")
+    rules = [(Fixed("a", {1: 1}, "in Pictures"), 2.0), (Fixed("b", {1: 1}, "b"), 1.0)]
+    choice = KeeperEngine(rules, hard=[hard]).choose(group(1, 2))
+    assert choice.reasons == ("in Pictures/Trip", "in Pictures", "b")
+
+
 def test_only_rules_where_the_keeper_beats_the_runner_up_give_reasons() -> None:
     # The keeper is worse than the runner-up on "c"; that is no reason to keep it.
     rules = [(Fixed("a", {1: 1}), 5.0), (Fixed("c", {2: 1}), 1.0)]
