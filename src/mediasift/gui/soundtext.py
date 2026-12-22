@@ -1,10 +1,9 @@
 """What the window says about sound files: their format, how each matched, what to listen for.
 
-The library explains a match (``MemberInfo.match_note``) and a suggestion
-(``MemberInfo.reason``) in English sentences. The window needs facts out of them, such as
-whether the match is a close one, and it says both sentences in its own language. So they are
-read here, in one place; ``tests/gui/test_soundtext.py`` holds this reading against the
-library's own wording. A sentence that is not known is shown as it is.
+The library explains a match (``MemberInfo.match_note``) in an English sentence. The window
+needs facts out of it, such as whether the match is a close one, and it says it in its own
+language. So it is read here, in one place; ``tests/gui/test_soundtext.py`` holds this reading
+against the library's own wording. The reason of a suggestion is read in ``reasons``.
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ from dataclasses import dataclass
 from mediasift.api import AUDIO_TAGS, MemberInfo, bitrate_text, codec_text
 from mediasift.gui.common import SOUND_KINDS, clock
 from mediasift.gui.i18n import is_right_to_left, isolate_left_to_right, tr
+from mediasift.gui.reasons import member_reason
 
 _HAS = re.compile(r"\bhas (\d+)% of the compared one\b")
 _EXTRA = re.compile(r"\b(\d+)% of it is not in the compared one\b")
@@ -75,29 +75,6 @@ def match_text(kind: str, member: MemberInfo) -> tuple[str, bool]:
     return " · ".join(parts), found.nearly or found.extra is not None
 
 
-def reason_text(reason: str) -> str:
-    """Why a sound file is kept or left open, in the language in use.
-
-    The keeper's other reasons are the library's own words, in English, as everywhere.
-    """
-    known = {
-        "kept: has sound the others lack": tr("kept: has sound the others lack"),
-        "has sound the kept file lacks: check before removing": tr(
-            "has sound the kept file lacks: check before removing"
-        ),
-        "may have sound the kept file lacks: check before removing": tr(
-            "may have sound the kept file lacks: check before removing"
-        ),
-        "nearly the same sound: listen before deciding": tr(
-            "nearly the same sound: listen before deciding"
-        ),
-        "same artist and title in the tags, sound not compared: listen before deciding": tr(
-            "same artist and title in the tags, sound not compared: listen before deciding"
-        ),
-    }
-    return known.get(reason, reason)
-
-
 def open_question(kind: str, member: MemberInfo) -> str | None:
     """Why a file waits for a person to listen; None when nothing is left open.
 
@@ -107,7 +84,7 @@ def open_question(kind: str, member: MemberInfo) -> str | None:
     if kind not in SOUND_KINDS or kind == AUDIO_TAGS or member.decided_by == "user":
         return None
     if member.decision == "undecided" and member.reason:
-        return reason_text(member.reason)
+        return member_reason(member)
     if member.decision is None:
         found = read_match(member)
         if found.nearly:

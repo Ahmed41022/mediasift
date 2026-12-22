@@ -274,6 +274,19 @@ def test_the_reason_says_what_the_keeper_is_better_in(copy: Candidate, reason: s
     assert choice.reason == reason
 
 
+def test_beside_one_file_only_what_is_better_than_that_file_is_said() -> None:
+    """The original has more pixels than the small copy, and not more than the blurred one."""
+    engine = default_engine(MatchKind.SIMILAR_IMAGE)
+    files = [shot(1), shot(2, width=1600), shot(3, sharpness=20.0)]
+    best, *others = engine.rank(files)
+    said = {o.file_id: engine.compare(best, o)[0] for o in others}
+    assert {lead.name for lead in said.values()} == {"lesser_copy"}
+    assert said[2].reason == "higher resolution (4000×3000)"
+    assert said[3].reason == "sharper"
+    assert engine.choose(files, against={2}).reason == "kept: higher resolution (4000×3000)"
+    assert engine.choose(files, against={3}).reason == "kept: sharper"
+
+
 def test_the_lesser_copy_reason_names_only_what_the_file_beats_others_in() -> None:
     files = [shot(1), shot(2, width=1600, facts=False), shot(3, sharpness=20.0)]
     reasons = [score.reason for score in LesserCopyRule().score_group(files)]

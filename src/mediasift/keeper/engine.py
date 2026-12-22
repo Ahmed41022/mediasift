@@ -67,6 +67,8 @@ class Rule(ABC):
 
     name = "rule"
     features: Mapping[str, int] = MappingProxyType({})
+    about_others = False
+    """The reason says in what a file is better than others of the group, not a fact of its own."""
 
     @abstractmethod
     def score(self, candidate: Candidate, group: Sequence[Candidate]) -> RuleScore:
@@ -140,8 +142,8 @@ class RuleLead:
     """How one rule tells a file from another file of its group.
 
     ``ahead``: the rule prefers the first file; ``reason`` is always the wording of the file it
-    prefers, as a rule words what speaks for a file (it may be empty). ``hard``: the rule comes
-    before everything after it. ``counted``, 0..1, is how much the rule had to say: 1 for the
+    prefers, true beside the other one (it may be empty). ``hard``: the rule comes before
+    everything after it. ``counted``, 0..1, is how much the rule had to say: 1 for the
     first hard rule that tells the two apart, as nothing after it counts; 0 for every rule after
     that one; else the lead as a share of all soft weight, as in ``KeeperChoice.margin``.
     ``decided``: it is on the winning side, and counted.
@@ -241,7 +243,7 @@ class KeeperEngine:
         for i, rule in enumerate(self.hard):
             if one.hard[i] != other.hard[i]:
                 ahead, first = one.hard[i] > other.hard[i], not found
-                reason = (one if ahead else other).scores[rule.name].reason
+                reason = _between(rule, one, other) if ahead else _between(rule, other, one)
                 found.append(RuleLead(rule.name, ahead, True, float(first), first, reason))
         settled = bool(found)
         soft: list[tuple[float, RuleLead]] = []
@@ -262,7 +264,7 @@ class KeeperEngine:
         found: list[str] = []
         for i, rule in enumerate(self.hard):
             if best.hard[i] > rival.hard[i]:
-                found.append(best.scores[rule.name].reason)
+                found.append(_between(rule, best, rival) or best.scores[rule.name].reason)
         lead = [
             (weight * (best.spread[rule.name] - rival.spread[rule.name]), n, rule.name)
             for n, (rule, weight) in enumerate(self.rules)
@@ -279,6 +281,20 @@ class KeeperEngine:
         if self._total_weight <= 0:
             return 0.0
         return max(0.0, min(1.0, (best.soft - rival.soft) / self._total_weight))
+
+
+def _between(rule: GroupRule, better: Ranked, worse: Ranked) -> str:
+    """What ``rule`` says for ``better`` beside ``worse``.
+
+    Most rules state a fact of the file, which is true beside any other. One that says in what a
+    file is better than others of its group (``about_others``) is asked about these two alone:
+    "higher resolution" is true beside a small copy, and not beside a blurred one of the same
+    size. It is empty when these two alone are not told apart: a third file showed the difference.
+    """
+    if not getattr(rule, "about_others", False):
+        return better.scores[rule.name].reason
+    first, second = _checked(rule, [better.candidate, worse.candidate])
+    return first.reason if _quantize(first.value) > _quantize(second.value) else ""
 
 
 def _said_once(found: Sequence[str], wordings: Collection[str]) -> tuple[str, ...]:

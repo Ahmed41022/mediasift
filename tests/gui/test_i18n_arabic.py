@@ -14,7 +14,7 @@ from mediasift.actions import executor, importing, move, retag, undo
 from mediasift.api import ATTENTION, DONE, FAILED, SKIPPED
 from mediasift.cli.gui import LANGUAGES as CLI_LANGUAGES
 from mediasift.gui import i18n
-from mediasift.gui.i18n import ar
+from mediasift.gui.i18n import ar, ar_reasons
 from mediasift.gui.i18n.bidi import FSI, LRI, PDI, RLM
 from mediasift.gui.jobs import stage_title
 from mediasift.gui.review import result_state_title
@@ -49,6 +49,9 @@ SAME_IN_ARABIC = {
     "{subject}: {detail}",
     "{width} × {height}",
 }
+# Names of formats and standards, which have no Arabic form.
+FORMATS = re.compile(r"\b(?:JPEG|EXIF|HDR)\b")
+CATALOG = {**ar.CATALOG, **ar_reasons.CATALOG}
 
 
 @pytest.fixture
@@ -62,16 +65,16 @@ def test_every_text_of_the_window_has_an_arabic_entry() -> None:
     texts, problems = gui_tr_calls()
     assert not problems
     assert len(texts) > 200  # the scan found the window's texts, not an empty folder
-    missing = sorted(texts - set(ar.CATALOG))
+    missing = sorted(texts - set(CATALOG))
     assert not missing, f"no Arabic for: {missing}"
-    unused = sorted(set(ar.CATALOG) - texts)
+    unused = sorted(set(CATALOG) - texts)
     assert not unused, f"Arabic for texts the window no longer has: {unused}"
 
 
 def test_every_arabic_entry_keeps_the_placeholders_of_its_english_text() -> None:
     wrong = {
         english: arabic
-        for english, arabic in ar.CATALOG.items()
+        for english, arabic in CATALOG.items()
         if placeholders(english) != placeholders(arabic)
     }
     assert not wrong
@@ -85,12 +88,13 @@ def test_the_scan_refuses_a_text_it_cannot_read() -> None:
 
 
 def test_arabic_entries_are_arabic() -> None:
-    for english, arabic in ar.CATALOG.items():
+    assert not set(ar.CATALOG) & set(ar_reasons.CATALOG), "one text, one place"
+    for english, arabic in CATALOG.items():
         if english in SAME_IN_ARABIC:
             assert i18n.strip_isolates(arabic) == english
             continue
         assert ARABIC_LETTER.search(arabic), english
-        without_fields = re.sub(r"\{\w+\}", " ", arabic)
+        without_fields = FORMATS.sub(" ", re.sub(r"\{\w+\}", " ", arabic))
         assert not latin_left(without_fields), (english, arabic)
         assert not re.search(r"[٠-٩۰-۹]", arabic), "Western digits only"
 

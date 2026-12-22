@@ -19,7 +19,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QImage, QKeyEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -261,7 +261,21 @@ class CompareView(QWidget):
         self._current = index
         pane = self.panes[index]
         pane.set_current(True)
-        self.scroll_area.ensureWidgetVisible(pane, 0, 0)
+        self._scroll_to(pane)
+
+    def _scroll_to(self, pane: MemberPane) -> None:
+        """Bring ``pane`` into view. Qt's own way forgets that in a right-to-left window the
+        scroll bar counts from the right, and leaves the last files out of sight."""
+        if self.layoutDirection() != Qt.LayoutDirection.RightToLeft:
+            self.scroll_area.ensureWidgetVisible(pane, 0, 0)
+            return
+        left = pane.mapTo(self.scroll_area.viewport(), QPoint(0, 0)).x()
+        over = left + pane.width() - self.scroll_area.viewport().width()
+        bar = self.scroll_area.horizontalScrollBar()
+        if left < 0:
+            bar.setValue(bar.value() - left)
+        elif over > 0:
+            bar.setValue(bar.value() - over)
 
     def _activated(self, index: int) -> None:
         if 0 <= index < len(self.panes):

@@ -9,6 +9,8 @@ button (which presses it):
 - R: mark this file "remove"; U: back to undecided;
 - Down, J or Space: the next group; Up or F: the previous one. Down and Up are the list's
   own keys too, so they are handled once, here, and still page forward;
+- W: why each file of the group is kept, removed or left open (``compare.why``); W again or
+  Escape goes back;
 - Ctrl+Z undoes the last decision made on this page, Ctrl+Shift+Z or Ctrl+Y redoes it.
 
 On the pages of videos (``VIDEO_KINDS``) the files play side by side (``VideoCompareView``)
@@ -62,6 +64,7 @@ from mediasift.api import (
     ApplyInfo,
     AudioSummary,
     ClipSummary,
+    FileExplanation,
     GroupInfo,
     JobContext,
     Library,
@@ -83,8 +86,10 @@ from mediasift.gui.common import (
     one_search_text,
 )
 from mediasift.gui.compare import AudioCompareView, CompareView, VideoCompareView
+from mediasift.gui.compare.why import WhyPanel, why_lines
 from mediasift.gui.groups import GroupsPage
 from mediasift.gui.i18n import tr
+from mediasift.gui.reasons import reason_text
 from mediasift.gui.waveforms import let_go_of_files
 from mediasift.gui.worker import LibraryWorker
 
@@ -211,14 +216,14 @@ def place_text(backend: str) -> str:
 
 def goes_with_text(item: PlanFile) -> str | None:
     """Why a file no decision asked to remove is in the plan: a Live Photo's movie goes with
-    its photo. The library's own words when it gives another reason; None for neither."""
+    its photo. Another reason the library gives as it is; None for neither."""
     if item.goes_with is not None:
         return tr(
             "    goes with {name}: a Live Photo's movie moves with its photo",
             name=item.goes_with.name,
         )
     if item.reason:
-        return f"    {item.reason}"
+        return f"    {reason_text(item.reason)}"
     return None
 
 
@@ -432,6 +437,7 @@ class ReviewPage(QWidget):
         self._plan: PlanInfo | None = None
         self._applying = False
         self._plan_generation = 0
+        self._why_generation = 0
         # The choice the preview was made with, as the library takes it ("quarantine" or
         # "trash"); the plan itself names this system's bin, such as "recycle_bin".
         self.planned_backend: str | None = None
@@ -481,7 +487,8 @@ class ReviewPage(QWidget):
         self.only_hints.setWordWrap(True)
         self.only_hints.setStyleSheet(WARNING_STYLE)
         self.only_hints.setVisible(self.kind == AUDIO_TAGS)
-        self.hint = QLabel(self._hint_text())
+        why = tr("W why").replace(" ", "\u00a0")  # the key and its word on one line
+        self.hint = QLabel(f"{self._hint_text()} · {why}")
         self.hint.setObjectName("reviewHint")
         self.hint.setWordWrap(True)
         self.summary = QLabel("")
@@ -543,6 +550,9 @@ class ReviewPage(QWidget):
         self._stack = QStackedLayout()
         self._stack.addWidget(review)
         self._stack.addWidget(self.panel)
+        self.why = WhyPanel()
+        self.why.closed.connect(self.close_why)
+        self._stack.addWidget(self.why)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.only_hints)
@@ -566,6 +576,12 @@ class ReviewPage(QWidget):
             ("reviewUndecided", tr("Undecided"), tr("Back to undecided (U)"), self.undecide),
             ("reviewUndo", tr("Undo"), tr("Take back the last decision (Ctrl+Z)"), self.undo),
             ("reviewRedo", tr("Redo"), tr("Do it again (Ctrl+Y or Ctrl+Shift+Z)"), self.redo),
+            (
+                "reviewWhy",
+                tr("Why?"),
+                tr("Why each file is kept, removed or left open (W)"),
+                self.toggle_why,
+            ),
         ]
 
     def _build_panel(self) -> QFrame:
@@ -678,6 +694,7 @@ class ReviewPage(QWidget):
             (key.Key_K, shift): self.keep,
             (key.Key_R, none): self.remove,
             (key.Key_U, none): self.undecide,
+            (key.Key_W, none): self.toggle_why,
             (key.Key_Down, none): self.next_group,
             (key.Key_J, none): self.next_group,
             (key.Key_Space, none): space,
@@ -700,6 +717,11 @@ class ReviewPage(QWidget):
         if self._applying or self._stack.currentWidget() is self.panel:
             return False  # the review is out of sight; the panel's own keys apply
         modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if self.why_open:  # the other keys scroll it; none may decide about files out of sight
+            if modifiers or event.key() not in (Qt.Key.Key_Escape, Qt.Key.Key_W):
+                return False
+            self.close_why()
+            return True
         action = self._keys.get((event.key(), modifiers))
         if action is None or not self._wants(event.key()):
             return False
@@ -745,6 +767,8 @@ class ReviewPage(QWidget):
         if self._updating:
             return  # the badges are updated in place, the pictures stay
         self.compare.show_group(group if isinstance(group, GroupInfo) else None)
+        self._update_buttons()
+        self._explain_again()
 
     # --- deciding ---
 
@@ -883,6 +907,69 @@ class ReviewPage(QWidget):
             self.tally = self.tally + tally_of(group) - tally_of(before)
             self._show_summary()
         self._update_buttons()
+        self._explain_again()
+
+    # --- why ---
+
+    @property
+    def why_open(self) -> bool:
+        return self._stack.currentWidget() is self.why
+
+    def toggle_why(self) -> None:
+        """Open "Why?" for the selected group, or go back from it to the files."""
+        if self.why_open:
+            self.close_why()
+        elif self.compare.group is not None and self._stack.currentWidget() is not self.panel:
+            self._stack.setCurrentWidget(self.why)
+            self._explain_again()
+            self.why.setFocus()
+
+    def close_why(self) -> None:
+        if self.why_open:
+            self._why_generation += 1  # an answer still on its way is not wanted
+            self._stack.setCurrentIndex(0)
+            self.setFocus()
+
+    def _explain_again(self) -> None:
+        """Read the reasons of the group shown, when "Why?" is open; no group, nothing to say."""
+        if not self.why_open:
+            return
+        group = self.compare.group
+        if group is None:
+            self.close_why()
+            return
+        self._why_generation += 1
+        self.why.show_message(tr("Reading the reasons"))
+        # In turn with the decisions, so that it tells what the last key press decided.
+        self._enqueue(partial(self._start_explain, self._why_generation, group))
+
+    def _start_explain(self, generation: int, group: GroupInfo) -> None:
+        if generation != self._why_generation:
+            self._op_finished()  # closed, or another group by now
+            return
+
+        def work(library: Library, _job: JobContext) -> tuple[FileExplanation, ...]:
+            return library.explain_group(group.id)
+
+        self.worker.submit(
+            tr("Reading the reasons"),
+            work,
+            on_done=partial(self._explained, generation, group.kind),
+            on_error=partial(self._not_explained, generation),
+            quiet=True,
+        )
+
+    def _explained(self, generation: int, kind: str, files: object) -> None:
+        if generation == self._why_generation and isinstance(files, tuple):
+            self.why.show_lines(why_lines(kind, files))
+        self._op_finished()
+
+    def _not_explained(self, generation: int, error: BaseException) -> None:
+        if generation == self._why_generation:
+            self.why.show_message(
+                tr("The reasons cannot be read: {error}", error=describe_error(error))
+            )
+        self._op_finished()
 
     # --- finding ---
 
@@ -1066,6 +1153,7 @@ class ReviewPage(QWidget):
         self.apply_button.setEnabled(self.can_apply())
         self.buttons["reviewUndo"].setEnabled(bool(self._undo))
         self.buttons["reviewRedo"].setEnabled(bool(self._redo))
+        self.buttons["reviewWhy"].setEnabled(self.compare.group is not None)
         self.confirm_button.setEnabled(
             self._plan is not None and bool(self._plan.files) and not busy and not self._applying
         )

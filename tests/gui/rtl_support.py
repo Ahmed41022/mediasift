@@ -25,7 +25,7 @@ from mediasift.gui.i18n import strip_isolates
 GUI_SOURCE = Path(__file__).resolve().parents[2] / "src" / "mediasift" / "gui"
 
 # What Latin an Arabic text may hold, besides paths and file names the test names exactly:
-_KEY = r"(?<![A-Za-z])(?:(?:Ctrl|Shift)\+)*[A-Z](?![A-Za-z+])"  # K, Shift+K, Ctrl+Shift+Z
+_KEY = r"(?<![A-Za-z])(?:(?:Ctrl|Shift)\+)*(?:[A-Z]|Esc)(?![A-Za-z+])"  # K, Ctrl+Shift+Z, Esc
 _SIZE = r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)\b"  # 1.5 MiB, 812 B
 _PRODUCT = r"\bMediaSift\b"
 _ALLOWED = [re.compile(pattern) for pattern in (_KEY, _SIZE, _PRODUCT)]
@@ -34,7 +34,8 @@ _ALLOWED = [re.compile(pattern) for pattern in (_KEY, _SIZE, _PRODUCT)]
 def tr_calls(source: str, filename: str = "<source>") -> tuple[list[str], list[str]]:
     """The literal texts passed to ``tr`` in ``source``, and where a call passes anything else.
 
-    A call is ``tr(...)`` or ``<anything>.tr(...)``. A first argument that is not a plain
+    A call is ``tr(...)`` or ``<anything>.tr(...)``, or the same with ``mark``, which marks the
+    texts of a table that ``tr_marked`` translates later. A first argument that is not a plain
     string literal (a name, an f-string, a concatenation) is reported: such a text could not
     be checked against the catalogue.
     """
@@ -45,13 +46,13 @@ def tr_calls(source: str, filename: str = "<source>") -> tuple[list[str], list[s
             continue
         func = node.func
         name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-        if name != "tr":
+        if name not in ("tr", "mark"):
             continue
         first = node.args[0] if node.args else None
         if isinstance(first, ast.Constant) and isinstance(first.value, str):
             texts.append(first.value)
         else:
-            problems.append(f"{filename}:{node.lineno}: tr() without a string literal")
+            problems.append(f"{filename}:{node.lineno}: {name}() without a string literal")
     return texts, problems
 
 

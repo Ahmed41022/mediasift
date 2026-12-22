@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from mediasift.api import MemberInfo
 from mediasift.gui.compare.picture import PictureView
 from mediasift.gui.i18n import isolate_in_rtl, tr
-from mediasift.gui.soundtext import reason_text
+from mediasift.gui.reasons import member_reason
 
 PANE_MIN_WIDTH = 320
 
@@ -132,7 +132,7 @@ class MemberPane(QFrame):
         self.badge.setText(badge_text(member.decision, member.decided_by))
         self.badge.setProperty("decision", member.decision or "undecided")
         self._restyle(self.badge)
-        self.reason.setText(reason_text(member.reason))
+        self.reason.setText(member_reason(member))
         self.reason.setVisible(bool(member.reason))
 
     def set_role(self, text: str, *, warn: bool = False, detail: str = "") -> None:

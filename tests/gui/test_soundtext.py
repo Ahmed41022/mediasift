@@ -12,13 +12,11 @@ import pytest
 from mediasift import api
 from mediasift.api import AUDIO_TAGS, EXACT, SIMILAR_AUDIO, VOICE_NOTE, MemberInfo
 from mediasift.core.types import MatchKind
-from mediasift.gui import i18n
 from mediasift.gui.soundtext import (
     SoundMatch,
     match_text,
     open_question,
     read_match,
-    reason_text,
     song_name,
     sound_line,
 )
@@ -56,20 +54,6 @@ def test_nothing_is_read_from_the_note_of_the_centre() -> None:
 def test_what_is_missing_on_either_side_is_read_too() -> None:
     found = read_match(noted(coverage=0.8, centre_coverage=0.6))
     assert (found.has, found.extra) == (60, 20)
-
-
-def test_every_reason_the_keeper_gives_for_listening_is_known() -> None:
-    """In Arabic a reason that is not known would be left in English."""
-    i18n.set_language(i18n.ARABIC)
-    for reason in (
-        decisions.MORE_SOUND_REASON,
-        decisions.MAYBE_MORE_SOUND_REASON,
-        decisions.CLOSE_CALL_REASON,
-        decisions.TAG_HINT_REASON,
-        decisions.FULL_SOUND_REASON,
-    ):
-        assert reason_text(reason) != reason
-    assert reason_text("larger picture") == "larger picture"
 
 
 def test_a_close_match_stands_out_before_and_after_a_suggestion_until_the_user_decides() -> None:

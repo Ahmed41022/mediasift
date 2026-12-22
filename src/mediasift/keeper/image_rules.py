@@ -745,6 +745,7 @@ class LesserCopyRule(Rule):
     """
 
     name = "lesser_copy"
+    about_others = True
 
     def __init__(self, *, detail: bool = True) -> None:
         """``detail`` False as for :class:`ResolutionRule`."""

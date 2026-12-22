@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from mediasift.gui.i18n import ar
+from mediasift.gui.i18n import ar, ar_reasons
 from mediasift.gui.i18n.bidi import (
     isolate,
     isolate_left_to_right,
@@ -36,11 +36,14 @@ __all__ = [
     "language",
     "language_name",
     "languages",
+    "mark",
     "match_language",
     "register",
+    "rule_title",
     "set_language",
     "strip_isolates",
     "tr",
+    "tr_marked",
 ]
 
 ENGLISH = "en"
@@ -51,6 +54,7 @@ RIGHT_TO_LEFT = frozenset({"ar", "fa", "he", "ur"})
 _NAMES = {ENGLISH: "English", ARABIC: "العربية"}
 
 _catalogs: dict[str, Mapping[str, str]] = {ENGLISH: {}}
+_rule_titles: Mapping[str, Mapping[str, str]] = {ARABIC: ar_reasons.RULE_TITLES}
 _current = ENGLISH
 
 
@@ -103,8 +107,22 @@ def isolate_in_rtl(value: object) -> str:
     return isolate_right_to_left_line(value) if is_right_to_left() else str(value)
 
 
+def mark(text: str) -> str:
+    """``text`` itself, marked as one that ``tr_marked`` translates later.
+
+    For a table of texts made before the language is known. The tests find these texts by the
+    call, as they find those of ``tr``, and ask for a translation of each.
+    """
+    return text
+
+
 def tr(text: str, /, **values: object) -> str:
     """``text`` in the current language, with ``values`` filled in."""
+    return tr_marked(text, **values)
+
+
+def tr_marked(text: str, /, **values: object) -> str:
+    """As ``tr``, for a ``text`` that is not written in the call but was marked with ``mark``."""
     template = _catalogs.get(_current, {}).get(text) or text
     if not values:
         return template
@@ -113,4 +131,12 @@ def tr(text: str, /, **values: object) -> str:
     return template.format(**values)
 
 
-register(ARABIC, ar.CATALOG)
+def rule_title(code: str, title: str) -> str:
+    """The name of a keeper rule by its stable ``code``; ``title``, the library's own, if unknown.
+
+    By code and not by the English title, as rules of pictures and of videos share some titles.
+    """
+    return _rule_titles.get(_current, {}).get(code, title)
+
+
+register(ARABIC, {**ar.CATALOG, **ar_reasons.CATALOG})
