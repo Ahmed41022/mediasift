@@ -18,8 +18,9 @@ What is in it (shares of all files): 80% pictures, 8% videos, 12% sounds.
 - Sounds are albums with tags (some missing, misspelt or in the wrong character set) and voice
   notes, with copies of both.
 
-The same number of files and seed always give the same library. Files are in the order a scan
-finds them, folder by folder, so a file's id is its place in that order.
+The same number of files and seed give the same library with one version of numpy; another
+version may make a few files differently, so compare results of the same kept library only. Files
+are in the order a scan finds them, folder by folder, so a file's id is its place in that order.
 """
 
 from __future__ import annotations

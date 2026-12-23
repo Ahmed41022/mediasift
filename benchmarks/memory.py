@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import tracemalloc
+from pathlib import Path
 
 
 def _windows_peak() -> int | None:
@@ -35,6 +36,18 @@ def _windows_peak() -> int | None:
     return int(counters.PeakWorkingSetSize) if ok else None
 
 
+def _linux_peak() -> int | None:
+    """Peak resident memory since this program was started, from the kernel.
+
+    Not ``ru_maxrss``: a process begins with the peak of the one that started it, so every
+    step of a benchmark would report the memory that making the library took.
+    """
+    for line in Path("/proc/self/status").read_text(encoding="ascii", errors="replace").split("\n"):
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1]) * 1024
+    return None
+
+
 def _posix_peak() -> int | None:
     import resource
 
@@ -45,7 +58,11 @@ def _posix_peak() -> int | None:
 
 def _native_peak() -> int | None:
     try:
-        return _windows_peak() if sys.platform == "win32" else _posix_peak()
+        if sys.platform == "win32":
+            return _windows_peak()
+        if sys.platform == "linux":
+            return _linux_peak()
+        return _posix_peak()
     except (ImportError, OSError, AttributeError):
         return None
 

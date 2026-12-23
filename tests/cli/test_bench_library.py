@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -76,3 +78,19 @@ def test_a_step_over_its_limit_is_told(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_every_step_has_a_limit() -> None:
     assert set(bench_library.LIMITS) == {*bench_library.STEPS, *bench_library.LIST_STEPS}
+
+
+def test_peak_memory_is_that_of_the_step_itself() -> None:
+    """On Linux ``ru_maxrss`` begins with the peak of the process that started this one."""
+    child = "from benchmarks.memory import MemoryProbe; print(MemoryProbe().peak())"
+    parent = (
+        "import subprocess, sys\n"
+        "held = b'x' * (300 << 20)\n"
+        f"subprocess.run([sys.executable, '-c', {child!r}], check=True)\n"
+        "print(len(held))"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", parent], capture_output=True, text=True, check=True
+    )
+    peak = int(done.stdout.split()[0])
+    assert 1 << 20 < peak < 100 << 20
