@@ -222,6 +222,51 @@ def test_a_launcher_is_killed_with_the_program_it_started() -> None:
     assert time.monotonic() - started < 4
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are a Windows thing")
+def test_no_other_program_is_needed_to_end_a_launcher(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On a busy computer ``taskkill`` once took longer than its time limit: the child ran on."""
+
+    def no_taskkill(*args: object, **kwargs: object) -> None:
+        raise AssertionError("taskkill was used")
+
+    monkeypatch.setattr(ffmpeg.subprocess, "run", no_taskkill)
+    note = tmp_path / "alive"
+    child = (
+        "import pathlib, time\n"
+        "for n in range(300):\n"
+        f"    pathlib.Path({str(note)!r}).write_text(str(n))\n"
+        "    time.sleep(0.05)"
+    )
+    launcher = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+    with pytest.raises(JobCancelled):
+        list(stream(python(launcher), cancelled=note.exists))
+    time.sleep(0.2)
+    before = note.read_text()
+    time.sleep(0.5)
+    assert note.read_text() == before
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are a Windows thing")
+def test_without_a_job_object_programs_still_run_and_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Refused:
+        def __init__(self) -> None:
+            raise OSError("no job objects here")
+
+    monkeypatch.setattr(ffmpeg, "_JobObject", Refused)
+    assert b"".join(stream(python("print('hello')"))).strip() == b"hello"
+    started = time.monotonic()
+    with pytest.raises(JobCancelled):
+        list(
+            stream(
+                python("import time; time.sleep(30)"),
+                cancelled=lambda: time.monotonic() - started > 0.3,
+            )
+        )
+    assert time.monotonic() - started < 20
+
+
 def test_closing_early_kills_an_endless_producer(
     processes: list[subprocess.Popen[bytes]],
 ) -> None:

@@ -458,6 +458,7 @@ def ensure_detail_features(
             job=job,
             stage=stage,
             workers=workers,
+            hdd_workers=0,  # little is read of each file, and decoding it takes longer
         )
 
 

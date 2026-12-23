@@ -628,7 +628,14 @@ def ensure_audio_fingerprints(
 
     with job.stage(STAGE_AUDIO, total, size) as stage:
         summary = ensure_features(
-            db, lacking(), compute, VERSIONS, job=job, stage=stage, workers=workers
+            db,
+            lacking(),
+            compute,
+            VERSIONS,
+            job=job,
+            stage=stage,
+            workers=workers,
+            hdd_workers=0,  # a song takes about a second to decode and a moment to read
         )
     return AudioFingerprintSummary(
         computed=summary.computed,

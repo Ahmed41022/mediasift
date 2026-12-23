@@ -41,7 +41,7 @@ from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 
 from mediasift.core.errors import JobCancelled, ReaderError
 from mediasift.core.paths import fs_path
@@ -204,7 +204,7 @@ class _Process:
 
     def __init__(self, cmd: Sequence[str], chunk_size: int) -> None:
         try:
-            self._proc = _start(cmd)
+            self._proc, self._family = _start(cmd)
         except OSError as exc:
             raise ReaderError(f"cannot start {cmd[0]}: {exc}", kind="unavailable") from exc
         self.chunks: queue.Queue[object] = queue.Queue(_QUEUE_CHUNKS)
@@ -266,7 +266,9 @@ class _Process:
         """Kill the process if it still runs, wait for it and release everything."""
         self._stop.set()
         if self._proc.poll() is None:
-            _kill(self._proc)
+            _kill(self._proc, self._family)
+        if self._family is not None:
+            self._family.close()
         self._proc.wait()
         for thread in self._threads:
             thread.join(timeout=5.0)
@@ -275,37 +277,138 @@ class _Process:
                 pipe.close()
 
 
-def _start(cmd: Sequence[str]) -> subprocess.Popen[bytes]:
+class _Family(Protocol):
+    """A program and everything it starts, ended together."""
+
+    def end(self) -> bool:
+        """End them all; False when that was not possible."""
+        ...
+
+    def close(self) -> None: ...
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    _CREATE_SUSPENDED = 0x4
+    _EXTENDED_LIMITS = 9  # JobObjectExtendedLimitInformation
+    _KILL_ON_CLOSE = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+
+    class _Limits(ctypes.Structure):
+        """JOBOBJECT_EXTENDED_LIMIT_INFORMATION; only ``flags`` is used."""
+
+        _fields_ = (
+            ("times", ctypes.c_int64 * 2),
+            ("flags", wintypes.DWORD),
+            ("sizes", ctypes.c_size_t * 2),
+            ("active", wintypes.DWORD),
+            ("affinity", ctypes.c_size_t),
+            ("classes", wintypes.DWORD * 2),
+            ("counters", ctypes.c_uint64 * 6),
+            ("memory", ctypes.c_size_t * 4),
+        )
+
+    class _JobObject:
+        """A Windows job object: it holds a process and everything that process starts.
+
+        Windows ends them all when the last handle is closed, so nothing is left running even
+        when MediaSift itself is killed.
+        """
+
+        def __init__(self) -> None:
+            self._dll = ctypes.WinDLL("kernel32", use_last_error=True)
+            self._dll.CreateJobObjectW.restype = wintypes.HANDLE
+            self._handle: wintypes.HANDLE | None = None
+            handle = self._dll.CreateJobObjectW(None, None)
+            if not handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+            self._handle = wintypes.HANDLE(handle)
+            limits = _Limits(flags=_KILL_ON_CLOSE)
+            if not self._dll.SetInformationJobObject(
+                self._handle, _EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)
+            ):
+                error = ctypes.WinError(ctypes.get_last_error())
+                self.close()
+                raise error
+
+        def add(self, process: int) -> None:
+            if not self._dll.AssignProcessToJobObject(self._handle, wintypes.HANDLE(process)):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        def end(self) -> bool:
+            return bool(self._dll.TerminateJobObject(self._handle, 1))
+
+        def close(self) -> None:
+            if self._handle is not None:
+                self._dll.CloseHandle(self._handle)
+                self._handle = None
+
+    def _in_a_job(process: subprocess.Popen[bytes]) -> _JobObject | None:
+        """Put a suspended process into a job object and let it run.
+
+        Suspended, because it could otherwise start a child before it is in the job. Without a
+        job (an unusual system may refuse one) it runs all the same, and ``taskkill`` ends it.
+        """
+        handle = int(process._handle)  # type: ignore[attr-defined]
+        family: _JobObject | None = None
+        try:
+            family = _JobObject()
+            family.add(handle)
+        except OSError:
+            if family is not None:
+                family.close()
+            family = None
+        # A process started by subprocess has no thread handle left to resume it by.
+        if ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(handle)) < 0:
+            process.kill()
+            process.wait()
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
+            if family is not None:
+                family.close()
+            raise OSError("the program could not be resumed after its start")
+        return family
+
+
+def _start(cmd: Sequence[str]) -> tuple[subprocess.Popen[bytes], _Family | None]:
     """Start ``cmd`` (an argument list, never a shell) with no input and piped output.
 
-    On Windows without a console window, so the window app never flashes one. Elsewhere in
-    a session of its own, so that :func:`_kill` can end it together with anything it started.
+    On Windows without a console window, so the window app never flashes one, and in a job
+    object; elsewhere in a session of its own. Both let :func:`_kill` end it together with
+    anything it started.
     """
     if sys.platform == "win32":
-        return subprocess.Popen(
+        process = subprocess.Popen(
             list(cmd),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=subprocess.CREATE_NO_WINDOW | _CREATE_SUSPENDED,
         )
-    return subprocess.Popen(
+        return process, _in_a_job(process)
+    process = subprocess.Popen(
         list(cmd),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
+    return process, None
 
 
-def _kill(process: subprocess.Popen[bytes]) -> None:
+def _kill(process: subprocess.Popen[bytes], family: _Family | None = None) -> None:
     """End ``process`` and the programs it started, then make sure of the process itself.
 
     The programs on PATH are often launchers: Chocolatey's and Scoop's shims on Windows start
     the real ffmpeg as a child and wait for it; wrapper scripts do the same on Linux. Killing
     only the launcher would leave the decoder running, holding our pipes.
     """
+    if family is not None and family.end():
+        return
     if sys.platform == "win32":
+        # Another program, which a busy computer may take many seconds to start.
         taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
         with suppress(OSError, subprocess.SubprocessError):
             subprocess.run(

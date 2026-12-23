@@ -49,6 +49,13 @@ photos. Border trimming looks at the same pixels, and bars thinner than a pixel 
 size are not worth trimming.
 """
 
+HDD_PICTURES = 2
+"""Pictures of one hard disk worked on at a time: one is decoded while the other is read.
+
+From a model of a hard disk (``tests/jobs/disk_model.py``), not from a real one. There, two were the
+best number for photos of 2 to 4 MB when the system reads small pieces (250 kB) at a time; with
+pieces of 1 MB more would be better."""
+
 # Metadata waiting to be written, flushed in batches of this size.
 _METADATA_BATCH = 200
 
@@ -124,7 +131,14 @@ def ensure_image_features(
     try:
         with job.stage(STAGE_IMAGES, total) as stage:
             summary = ensure_features(
-                db, readable(), compute, VERSIONS, job=job, stage=stage, workers=workers
+                db,
+                readable(),
+                compute,
+                VERSIONS,
+                job=job,
+                stage=stage,
+                workers=workers,
+                hdd_workers=HDD_PICTURES,
             )
     finally:
         metadata.flush(0)

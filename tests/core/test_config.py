@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from mediasift.core.config import Settings, config_path, library_dir, load_settings
+from mediasift.core.config import Settings, config_path, library_dir, load_settings, parse_settings
 from mediasift.core.errors import ConfigError, ExitCode
 
 
@@ -149,3 +149,11 @@ def test_library_dir_is_absolute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert library_dir("~/x") == Path.home() / "x"
     with pytest.raises(ConfigError):
         library_dir("")
+
+
+def test_the_io_profile() -> None:
+    assert Settings().jobs.profile == "auto"
+    for profile in ("auto", "ssd", "hdd", "network"):
+        assert parse_settings({"jobs": {"profile": profile}}).jobs.profile == profile
+    with pytest.raises(ConfigError, match=r"jobs\.profile: must be one of auto, ssd, hdd"):
+        parse_settings({"jobs": {"profile": "HDD"}})

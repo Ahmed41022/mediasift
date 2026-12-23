@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import signal
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,9 @@ import pytest
 
 from mediasift.api import Library
 from mediasift.cli.main import cli
+from mediasift.core import storage
 from mediasift.core.errors import ExitCode
+from mediasift.core.storage import Disk, StorageKind
 from mediasift.db.connection import Database
 from mediasift.db.roots import RootsRepo
 from tests.cli.conftest import Cli, listed_groups, norm, planted_groups
@@ -44,6 +47,24 @@ def test_roots_add_list_disable_enable(cli_run: Cli, tmp_path: Path) -> None:
     assert "disabled" in human and "read-only" in human
     assert cli_run.doc("roots enable", "1")["root"]["enabled"] is True
     assert "Enabled folder" in cli_run.run("roots", "enable", "1").stdout
+
+
+@pytest.mark.parametrize(
+    ("kind", "shown"),
+    [("ssd", "[SSD]"), ("hdd", "[hard disk]"), ("network", "[network]"), ("unknown", "[unknown")],
+)
+def test_roots_list_shows_what_a_folder_is_on(
+    cli_run: Cli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, shown: str
+) -> None:
+    class Probe:
+        def disk_of(self, folder: str) -> Disk:
+            return Disk(StorageKind(kind), "a disk")
+
+    monkeypatch.setattr(storage, "_system_probe", Probe)
+    (tmp_path / "a").mkdir()
+    cli_run.run("roots", "add", str(tmp_path / "a"))
+    assert cli_run.doc("roots list")["roots"][0]["storage"] == kind
+    assert shown in cli_run.run("roots", "list").stdout
 
 
 def test_roots_list_empty(cli_run: Cli, tmp_path: Path) -> None:
@@ -271,7 +292,8 @@ def test_dupes_without_scan_finds_nothing(cli_run: Cli) -> None:
 def test_dupes_arabic_paths_stay_readable_in_json(cli_run: Cli, scanned: Expected) -> None:
     result = cli_run.run("--json", "dupes", "--all")
     assert ARABIC_DIR in result.stdout  # not \uXXXX escapes
-    assert "\\u" not in result.stdout
+    # An escaped letter, and not a Windows folder whose name begins with "u".
+    assert not re.search(r"(?<!\\)\\u[0-9a-f]{4}", result.stdout)
     assert any(
         ARABIC_DIR in f["path"] for g in cli_run.doc("dupes", "--all")["groups"] for f in g["files"]
     )

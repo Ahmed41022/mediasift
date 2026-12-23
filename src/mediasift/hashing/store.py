@@ -16,7 +16,7 @@ from mediasift.db.features import FeaturesRepo, FeatureValue
 from mediasift.hashing.exact import PLACEHOLDER, check_unchanged
 from mediasift.jobs.batch import batched_commit
 from mediasift.jobs.context import JobContext, Stage
-from mediasift.jobs.runner import Outcome, run_bounded
+from mediasift.jobs.runner import HDD_WORKERS, Outcome, run_bounded
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +75,7 @@ def ensure_features(
     job: JobContext,
     stage: Stage,
     workers: int = 0,
+    hdd_workers: int = HDD_WORKERS,
     verify: bool = True,
     issue_limit: int = MAX_ISSUES,
 ) -> FeatureSummary:
@@ -84,7 +85,9 @@ def ensure_features(
     of the features named in ``versions``, which gives each one's version. It may count the
     bytes it reads with ``stage.advance(0, bytes=n)``; files and errors are counted here.
     ``verify`` checks the file before and after ``compute``; turn it off only when ``compute``
-    checks the file it reads itself, as the exact hashes do.
+    checks the file it reads itself, as the exact hashes do. ``hdd_workers`` is how many files
+    of one hard disk are worked on at a time when ``workers`` is 0; more than one, or 0 for no
+    limit of its own, where decoding takes longer than reading (see ``run_bounded``).
 
     One bad file never stops the job:
 
@@ -108,7 +111,15 @@ def ensure_features(
         return values
 
     def rows() -> Iterator[list[FeatureValue]]:
-        with closing(run_bounded(records, work, job=job, workers=workers)) as outcomes:
+        running = run_bounded(
+            records,
+            work,
+            job=job,
+            workers=workers,
+            file_of=lambda record: record,
+            hdd_workers=hdd_workers,
+        )
+        with closing(running) as outcomes:
             for outcome in outcomes:
                 if outcome.ok:
                     found = _values(outcome.item, outcome.unwrap(), versions)

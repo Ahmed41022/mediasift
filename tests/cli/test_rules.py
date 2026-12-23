@@ -136,7 +136,8 @@ def test_a_preview_saves_nothing(cli_run: Cli, suggested: Path) -> None:
     assert (
         next(line[0] for line in lines if any(part.endswith("صورة.jpg") for part in line)) == "now"
     )
-    assert next(line for line in lines if "then" in line)[2].endswith("IMG_0001.jpg")
+    then = next(line for line in text.splitlines() if "then" in line.split())
+    assert "IMG_0001.jpg" in then  # the folder of the test may have a space in its name
     document = cli_run.doc("rules", *args)
     assert document["saved"] is False
     (example,) = document["preview"]["examples"]

@@ -260,7 +260,15 @@ def _read_metadata(
         return metadata
 
     with job.stage(STAGE_DATES, len(chosen)) as stage:
-        for outcome in run_bounded(chosen, read, job=job, workers=workers):
+        outcomes = run_bounded(
+            chosen,
+            read,
+            job=job,
+            workers=workers,
+            file_of=lambda pair: pair[0],
+            hdd_workers=0,  # one short read a file: more readers cost no more seeks
+        )
+        for outcome in outcomes:
             stage.advance(errors=0 if outcome.ok else 1)
             if outcome.ok and outcome.value is not None:
                 found[outcome.item[0].path] = outcome.value

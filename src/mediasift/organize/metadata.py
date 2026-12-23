@@ -55,7 +55,14 @@ def ensure_metadata(
     with job.stage(STAGE_METADATA, total) as stage:
         for reader in usable:
             batch: list[MetadataValue] = []
-            outcomes = run_bounded(lacking(reader), _reader_of(reader), job=job, workers=workers)
+            outcomes = run_bounded(
+                lacking(reader),
+                _reader_of(reader),
+                job=job,
+                workers=workers,
+                file_of=lambda record: record,
+                hdd_workers=0,  # one short read a file: more readers cost no more seeks
+            )
             for outcome in outcomes:
                 stage.advance(1, errors=0 if outcome.ok else 1)
                 if outcome.ok and outcome.value is not None:

@@ -229,7 +229,14 @@ def ensure_sound_quality(
         if not lacking:
             return FeatureSummary()
         return ensure_features(
-            db, lacking, compute, _VERSIONS, job=job, stage=stage, workers=workers
+            db,
+            lacking,
+            compute,
+            _VERSIONS,
+            job=job,
+            stage=stage,
+            workers=workers,
+            hdd_workers=0,  # little is read of each file, and decoding it takes longer
         )
 
 

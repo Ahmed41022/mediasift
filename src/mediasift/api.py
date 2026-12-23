@@ -24,7 +24,7 @@ from mediasift.actions.recovery import recover
 from mediasift.actions.retag import RetagReport, TagEdit, plan_retag, retag_files
 from mediasift.actions.undo import UndoReport
 from mediasift.actions.undo import undo as undo_session
-from mediasift.core import ffmpeg, paths
+from mediasift.core import ffmpeg, paths, storage
 from mediasift.core.config import Settings, config_path, library_dir, load_settings
 from mediasift.core.errors import (
     ActionError,
@@ -1243,6 +1243,7 @@ class Library:
         folder = library_dir(path)
         chosen = settings if settings is not None else load_settings(config_path(folder))
         ffmpeg.configure(chosen.tools.ffmpeg, chosen.tools.ffprobe)
+        storage.configure(chosen.jobs.profile)
         db = Database.open(folder, write=write)
         try:
             if write:

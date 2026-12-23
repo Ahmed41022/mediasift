@@ -235,6 +235,28 @@ The window has an Import page after Organize: choose the source and the folder, 
 template, Preview (the table and the known content under it), then "Import…". The History page
 shows it as "Importing from ..." and Undo takes the copies back.
 
+### Hard disks, SSDs and network folders
+
+MediaSift asks the system what each folder is stored on and reads accordingly: up to eight files
+at a time from an SSD, one at a time from a hard disk (two when they are pictures, so that one
+is decoded while the next is read), and four from a network folder. Several disks are read at the
+same time, each at its own pace. What is found is the same in every case, only the speed differs.
+
+`mediasift roots list` shows what was found for each folder. USB drives and virtual machines often
+do not tell, and macOS is not asked yet: such a folder is an "unknown disk" and is read like an
+SSD. If yours is a hard disk, or the answer is wrong, say so in the library's `config.toml`:
+
+```
+[jobs]
+profile = "hdd"    # "auto" (the default), "ssd", "hdd" or "network", for all folders
+workers = 0        # a number above 0 wins over the profile: so many files at a time
+```
+
+Sound and video are decoded as many at a time as on an SSD, since decoding takes far longer than
+reading. These numbers were chosen with a **model** of a hard disk and of a network folder (in the
+model one reader hashes files about 2.5 times as fast as eight). They have not been measured on a
+real hard disk or network folder yet.
+
 ### The window
 
 ```

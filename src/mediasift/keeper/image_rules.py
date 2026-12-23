@@ -52,6 +52,7 @@ from mediasift.db.files import FilesRepo
 from mediasift.db.matches import MatchesRepo
 from mediasift.db.metadata import MetadataRepo
 from mediasift.db.roots import RootsRepo
+from mediasift.hashing.images import HDD_PICTURES
 from mediasift.hashing.store import FeatureSummary, ensure_features
 from mediasift.jobs.context import JobContext
 from mediasift.keeper.engine import Candidate, Rule
@@ -286,7 +287,14 @@ def _ensure(
         if not lacking:
             return FeatureSummary()
         return ensure_features(
-            db, lacking, compute, versions, job=job, stage=stage, workers=workers
+            db,
+            lacking,
+            compute,
+            versions,
+            job=job,
+            stage=stage,
+            workers=workers,
+            hdd_workers=HDD_PICTURES,
         )
 
 

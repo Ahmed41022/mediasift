@@ -11,6 +11,7 @@ from typing import Any
 
 import platformdirs
 
+from mediasift.core import storage
 from mediasift.core.errors import ConfigError
 
 CONFIG_FILE = "config.toml"
@@ -32,10 +33,15 @@ class ScanSettings:
 
 @dataclass(frozen=True, slots=True)
 class JobSettings:
-    """How work is spread. ``workers`` 0 means automatic."""
+    """How work is spread. ``workers`` 0 means automatic.
+
+    ``profile`` says what the folders are on (``core.storage.PROFILES``), where MediaSift cannot
+    find out or is wrong. ``workers`` wins over it.
+    """
 
     workers: int = 0
     batch_size: int = 200
+    profile: str = storage.AUTO
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +145,11 @@ _SECTIONS: dict[str, tuple[Callable[..., Any], dict[str, Check]]] = {
     ),
     "jobs": (
         JobSettings,
-        {"workers": _integer(0, 256), "batch_size": _integer(1, 100_000)},
+        {
+            "workers": _integer(0, 256),
+            "batch_size": _integer(1, 100_000),
+            "profile": _one_of(*storage.PROFILES),
+        },
     ),
     "similar": (
         SimilarSettings,

@@ -16,6 +16,14 @@ from mediasift.cli.common import (
     root_json,
     root_line,
 )
+from mediasift.core.storage import AUTO, Disks, StorageKind
+
+_ON = {
+    StorageKind.SSD: "SSD",
+    StorageKind.HDD: "hard disk",
+    StorageKind.NETWORK: "network",
+    StorageKind.UNKNOWN: "unknown disk",
+}
 
 
 @click.group()
@@ -41,14 +49,24 @@ def add(path: str, read_only: bool, prefer_rank: int) -> None:
 
 @roots.command("list", cls=Leaf)
 def list_roots() -> None:
-    """Show the folders."""
+    """Show the folders, and what each one is stored on.
+
+    Files of a hard disk are read one or two at a time, of a network folder four. If the disk
+    shown is wrong, set profile under [jobs] in config.toml to "ssd", "hdd" or "network".
+    """
     with open_library(write=False) as library:
         found = library.list_roots()
+    disks = Disks(AUTO)  # what is there, whatever the settings say
+    kinds = [disks.of(root.path).kind for root in found]
     if env_of().json:
-        emit_json("roots list", {"roots": [root_json(r) for r in found]})
+        rows = [
+            {**root_json(root), "storage": kind.value}
+            for root, kind in zip(found, kinds, strict=True)
+        ]
+        emit_json("roots list", {"roots": rows})
     elif found:
-        for root in found:
-            out(root_line(root))
+        for root, kind in zip(found, kinds, strict=True):
+            out(f"{root_line(root)}  [{_ON[kind]}]")
     else:
         out("No folders yet. Add one with: mediasift roots add PATH")
 
