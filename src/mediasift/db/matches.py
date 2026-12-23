@@ -232,6 +232,23 @@ class MatchesRepo:
 
     # --- decisions ---
 
+    def tally(self, kind: MatchKind) -> tuple[int, int, int]:
+        """Over all groups of a kind: how many have a file to keep or to remove, how many files
+        are to be removed, and their bytes. Another name of a hard-linked file has none, as
+        removing it frees nothing.
+        """
+        row = self._db.execute(
+            "SELECT count(DISTINCT d.group_id), coalesce(sum(d.choice = 'remove'), 0),"
+            " coalesce(sum(CASE WHEN d.choice = 'remove'"
+            " AND json_type(m.evidence, '$.hardlink_of') IS NOT 'integer' THEN f.size END), 0)"
+            " FROM match_groups g CROSS JOIN decisions d ON d.group_id = g.id"
+            " CROSS JOIN match_members m ON m.group_id = d.group_id AND m.file_id = d.file_id"
+            " CROSS JOIN files f ON f.id = d.file_id"
+            " WHERE g.kind = ? AND d.choice IN ('keep', 'remove')",
+            (kind.value,),
+        ).fetchone()
+        return row[0], row[1], row[2]
+
     def set_decisions(self, decisions: Iterable[Decision]) -> int:
         """Store decisions. An automatic one never replaces the user's.
 

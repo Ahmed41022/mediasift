@@ -9,9 +9,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from mediasift.core.errors import JobCancelled
 from mediasift.db.connection import Database
 from mediasift.hashing.video import VideoSignature
-from mediasift.jobs.context import JobContext
+from mediasift.jobs.context import CancelToken, JobContext
 from mediasift.match import clips as c
 from mediasift.match.clips import (
     COMMON_VIDEOS,
@@ -286,6 +287,10 @@ def test_clips_of_whole_copies_of_one_video_end_in_one_group() -> None:
     # Different videos of the same length are not merged.
     other = sig(2, content(15, 40))
     assert merge_copies([original, other, first, second], clips, DEFAULT_THRESHOLD) == clips
+    cancelled = CancelToken()
+    cancelled.cancel()
+    with pytest.raises(JobCancelled):
+        merge_copies(signatures, clips, DEFAULT_THRESHOLD, cancelled)
 
 
 @pytest.mark.parametrize("threshold", [-1, c.MAX_THRESHOLD + 1])

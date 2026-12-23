@@ -151,7 +151,38 @@ def test_groups(features: FeaturesRepo, add_files: AddFiles, page_size: int) -> 
     images = list(features.iter_groups("full", 1, IMAGE, page_size=page_size))
     assert images == [FeatureGroup(b"x", (a.id, d.id))]
     pairs = list(features.iter_values("full", 1, IMAGE, page_size=page_size))
-    assert pairs == [(a.id, b"x"), (d.id, b"x"), (b.id, b"y"), (e.id, b"z")]
+    assert pairs == [(a.id, b"x"), (b.id, b"y"), (d.id, b"x"), (e.id, b"z")]
+
+
+@pytest.mark.parametrize("page_size", [1, 2, 1000])
+def test_values_that_lie_together(
+    features: FeaturesRepo, add_files: AddFiles, page_size: int
+) -> None:
+    """Only files with every feature asked for, each value current and of the right version."""
+    a, b, c, d, e = add_files("a.jpg", "b.jpg", "c.mp4", "d.jpg", "e.jpg")
+
+    def put(record: FileRecord, name: str, data: bytes, version: int = 1, size: int = 0) -> None:
+        sig = record.signature
+        features.put_many(
+            [FeatureValue(record.id, name, version, data, sig.size + size, sig.mtime_ns)]
+        )
+
+    for record in (a, b, c, e):
+        put(record, "one", b"1%d" % record.id)
+        put(record, "two", b"2%d" % record.id)
+    put(d, "one", b"alone")
+    put(b, "two", b"old", version=2)
+    put(e, "one", b"of another size", size=1)
+    together = list(features.iter_together(["two", "one"], 1, page_size=page_size))
+    assert together == [(r.id, (b"2%d" % r.id, b"1%d" % r.id)) for r in (a, c)]
+    images = list(features.iter_together(["one"], 1, IMAGE, page_size=page_size))
+    assert [file_id for file_id, _ in images] == [a.id, b.id, d.id]
+
+
+def test_only_content_features_are_grouped_by_value(features: FeaturesRepo) -> None:
+    """The others are not in the index: they would silently be none."""
+    with pytest.raises(ValueError, match="not indexed"):
+        next(features.iter_groups("phash", 1))
 
 
 def test_groups_hold_present_files_of_enabled_roots(

@@ -8,7 +8,14 @@ uses ``current_group``, ``select_next``, ``select_previous``, ``select_group`` a
 
 from __future__ import annotations
 
-from PySide6.QtCore import QItemSelectionModel, QModelIndex, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QItemSelectionModel,
+    QModelIndex,
+    QSize,
+    QSortFilterProxyModel,
+    Qt,
+    Signal,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QLabel,
@@ -43,10 +50,12 @@ from mediasift.gui.common import (
 )
 from mediasift.gui.groups.model import (
     PAGE_SIZE,
+    SOUND_PAGE_SIZE,
     THUMBNAIL_SIDE,
     GroupRole,
     GroupsModel,
     PageSource,
+    RowSizes,
     WorkerPageSource,
 )
 from mediasift.gui.i18n import tr
@@ -93,7 +102,7 @@ class GroupsPage(QWidget):
         *,
         source: PageSource | None = None,
         loader: ImageLoader | None = None,
-        page_size: int = PAGE_SIZE,
+        page_size: int | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName(f"groups_{kind}")
@@ -101,7 +110,15 @@ class GroupsPage(QWidget):
         self.kind = kind
         self.loader = loader or ImageLoader(parent=self)
         self._source = source or WorkerPageSource(worker, kind, self._read_failed)
+        if page_size is None:
+            page_size = SOUND_PAGE_SIZE if kind in SOUND_KINDS else PAGE_SIZE
         self.model = GroupsModel(self._source, self.loader, page_size, parent=self)
+        # The view asks for every row again when a page is added. This passes the model on
+        # unchanged, but answers that itself, where the model would run Python for each row:
+        # with 50,000 rows a page took a third of a second.
+        self._rows = QSortFilterProxyModel(self)
+        self._rows.setSourceModel(self.model)
+        self._sizes = RowSizes(self)
         self._count: GroupCount | None = None
         self.ffmpeg_problem: str | None = None  # on a page of videos or sounds
         self._first_page_in = False
@@ -118,9 +135,11 @@ class GroupsPage(QWidget):
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.list = QListView()
         self.list.setObjectName("groupList")
-        self.list.setModel(self.model)
+        self.list.setModel(self._rows)
         # A row of sounds has a line for each file, so rows differ in height there.
         self.list.setUniformItemSizes(kind not in SOUND_KINDS)
+        if kind in SOUND_KINDS:
+            self.list.setItemDelegate(self._sizes)
         self.list.setWordWrap(True)
         self.list.setIconSize(QSize(THUMBNAIL_SIDE, THUMBNAIL_SIDE))
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -164,6 +183,7 @@ class GroupsPage(QWidget):
             on_error=self._read_failed_error,
             quiet=True,
         )
+        self._sizes.forget()
         self.model.reload()
 
     def _counted(self, counted: object) -> None:
@@ -278,7 +298,7 @@ class GroupsPage(QWidget):
             self._announce(group)
 
     def _select_row(self, row: int, *, force: bool = False) -> None:
-        index = self.model.index(row)
+        index = self._rows.mapFromSource(self.model.index(row))
         flags = QItemSelectionModel.SelectionFlag.ClearAndSelect
         self.list.selectionModel().setCurrentIndex(index, flags)
         self.list.scrollTo(index, QAbstractItemView.ScrollHint.EnsureVisible)

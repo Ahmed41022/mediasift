@@ -61,7 +61,7 @@ def as_list(result: tuple[NDArray[np.int64], NDArray[np.uint8]]) -> list[tuple[i
     return list(zip(result[0].tolist(), result[1].tolist(), strict=True))
 
 
-@pytest.mark.parametrize("radius", range(13))
+@pytest.mark.parametrize("radius", range(20))
 def test_pairs_and_queries_equal_brute_force(radius: int) -> None:
     rng = np.random.default_rng(radius)
     hashes = np.concatenate([clustered_hashes(rng, 12, 15), random_hashes(rng, 150)])
@@ -114,6 +114,22 @@ def test_batches_stay_exact(monkeypatch: pytest.MonkeyPatch) -> None:
     pairs = list(HashIndex(ids, hashes).pairs(10))
     assert len(pairs) == len(set(pairs))
     assert set(pairs) == brute_pairs(ids, hashes, 10)
+
+
+@pytest.mark.parametrize("radius", [0, 2, 10, 14, 21])
+def test_many_queries_at_once(radius: int) -> None:
+    rng = np.random.default_rng(radius)
+    hashes = np.concatenate([clustered_hashes(rng, 8, 15), random_hashes(rng, 100)])
+    ids = shuffled_ids(rng, len(hashes))
+    index = HashIndex(ids, hashes)
+    values = np.concatenate([hashes[::9], random_hashes(rng, 5), hashes[:1]])
+    owners, found, distances = index.query_many(values, radius)
+    assert list(owners) == sorted(owners)
+    for number, value in enumerate(values):
+        mine = owners == number
+        assert as_list((found[mine], distances[mine])) == brute_query(ids, hashes, value, radius)
+    nothing = index.query_many(np.zeros(0, dtype=np.uint64), radius)
+    assert [len(part) for part in nothing] == [0, 0, 0]
 
 
 def test_empty_and_single() -> None:

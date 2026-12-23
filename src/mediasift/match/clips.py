@@ -63,7 +63,7 @@ three seconds cannot tell its video from a copy of it played a little slower or 
 so few samples the drift stays inside the scenes. With the original present the clip goes to
 the one it fits more closely, which on generated sets was the original for clips of 3.2 s
 and more, and for most shorter ones; alone with such a copy, a short clip may be reported in
-it. Lookups cost one ``HashIndex.query`` per sample looked up (up to ``VOTE_SAMPLES`` a video).
+it. The samples of a video (up to ``VOTE_SAMPLES``) are looked up in one go.
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ from mediasift.hashing.video import (
     load_video_signatures,
     nearest_samples,
 )
-from mediasift.jobs.context import JobContext
+from mediasift.jobs.context import CancelToken, JobContext
 from mediasift.match.index import HashIndex
 from mediasift.match.video import DURATION_SECONDS, DURATION_SHARE, durations_agree
 
@@ -336,15 +336,15 @@ class _Library:
         )
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class _Votes:
-    """What the look-ups of one clip's samples found: one row per (sample, hit)."""
+    """What the look-ups of one clip's samples found: one entry per (sample, hit)."""
 
-    rows: list[_Ints] = field(default_factory=list)
-    videos: list[_Ints] = field(default_factory=list)
-    offsets: list[_F64] = field(default_factory=list)
-    looked_up: int = 0
-    common: int = 0
+    rows: _Ints
+    videos: _Ints
+    offsets: _F64
+    looked_up: int
+    common: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,39 +368,39 @@ def _spread(rows: _Ints, count: int) -> _Ints:
 def _look_up(library: _Library, clip: int, threshold: int) -> _Votes:
     """Look up a spread of the clip's usable samples; keep the hits in longer videos."""
     short = library.signatures[clip]
-    found = _Votes()
     longer = library.durations > short.duration
     longer &= np.abs(library.durations - short.duration) > np.maximum(
         SAME_LENGTH_SECONDS, SAME_LENGTH_SHARE * library.durations
     )
     if not longer.any():
-        return found
-    for row in _spread(np.flatnonzero(short.usable), VOTE_SAMPLES):
-        ids, _ = library.index.query(short.phash[row], threshold)
-        videos = library.videos[ids]
-        if len(np.unique(videos)) > COMMON_VIDEOS:
-            found.common += 1
-            continue
-        found.looked_up += 1
-        keep = longer[videos]
-        keep &= np.bitwise_count(library.dhash[ids] ^ short.dhash[row]) <= threshold
-        if not keep.any():
-            continue
-        ids = ids[keep]
-        found.rows.append(np.full(len(ids), row, dtype=np.intp))
-        found.videos.append(library.videos[ids])
-        found.offsets.append(library.times[ids] - short.times[row])
-    return found
+        nothing = np.zeros(0, dtype=np.intp)
+        return _Votes(nothing, nothing, np.zeros(0), 0, 0)
+    rows = _spread(np.flatnonzero(short.usable), VOTE_SAMPLES)
+    owners, ids, _ = library.index.query_many(short.phash[rows], threshold)
+    videos = library.videos[ids]
+    # How many different videos each sample was seen in; ids of one video lie together.
+    first = np.ones(len(ids), dtype=np.bool_)
+    first[1:] = (owners[1:] != owners[:-1]) | (videos[1:] != videos[:-1])
+    common = np.bincount(owners[first], minlength=len(rows)) > COMMON_VIDEOS
+    keep = np.flatnonzero(~common[owners] & longer[videos])
+    asked = rows[owners[keep]]
+    alike = np.bitwise_count(library.dhash[ids[keep]] ^ short.dhash[asked]) <= threshold
+    keep, asked = keep[alike], asked[alike]
+    return _Votes(
+        rows=asked,
+        videos=videos[keep],
+        offsets=library.times[ids[keep]] - short.times[asked],
+        looked_up=len(rows) - int(common.sum()),
+        common=int(common.sum()),
+    )
 
 
 def candidates(library: _Library, clip: int, threshold: int) -> tuple[list[Candidate], _Votes]:
     """Longer videos whose best offset bin (with its neighbours) has enough votes."""
     found = _look_up(library, clip, threshold)
-    if not found.rows or found.looked_up < MIN_SAMPLES:
+    if not len(found.rows) or found.looked_up < MIN_SAMPLES:
         return [], found
-    rows = np.concatenate(found.rows)
-    videos = np.concatenate(found.videos)
-    offsets = np.concatenate(found.offsets)
+    rows, videos, offsets = found.rows, found.videos, found.offsets
     width = np.maximum(library.intervals[videos], library.signatures[clip].interval)
     bins = np.rint(offsets / width).astype(np.int64)
     # Each vote counts for its bin and both neighbours; a sample votes once per bin.
@@ -588,7 +588,7 @@ class ClipMatcher:
     def _groups(
         self, signatures: Sequence[VideoSignature], clips: Mapping[int, Clip], job: JobContext
     ) -> list[MatchGroup]:
-        resolved = merge_copies(signatures, resolve_chains(clips), self.threshold)
+        resolved = merge_copies(signatures, resolve_chains(clips), self.threshold, job.cancel)
         by_centre: dict[int, list[Clip]] = {}
         for clip in resolved:
             by_centre.setdefault(clip.long, []).append(clip)
@@ -602,13 +602,17 @@ class ClipMatcher:
         prints = load_fingerprints(self._db, {*members, *(ids[c] for c in by_centre)})
         groups = []
         for centre, inside in sorted(by_centre.items(), key=lambda item: ids[item[0]]):
+            job.raise_if_cancelled()
             inside.sort(key=lambda clip: (clip.offset, ids[clip.short]))
             groups.append(_match_group(signatures, centre, inside, sizes, prints))
         return groups
 
 
 def merge_copies(
-    signatures: Sequence[VideoSignature], clips: Sequence[Clip], threshold: int
+    signatures: Sequence[VideoSignature],
+    clips: Sequence[Clip],
+    threshold: int,
+    cancel: CancelToken | None = None,
 ) -> list[Clip]:
     """Clips whose containers are whole copies of each other moved to one of them.
 
@@ -620,11 +624,13 @@ def merge_copies(
     the copies, and the copy they came from added to ``via``. Whole copies themselves are
     left to the whole-video matcher.
     """
+    asked = cancel if cancel is not None else CancelToken()
     order = sorted({clip.long for clip in clips}, key=lambda v: (-signatures[v].duration, v))
     home: dict[int, tuple[int, float]] = {}
     kept: list[int] = []
     for centre in order:
         mine = signatures[centre]
+        asked.raise_if_cancelled()
         for other in reversed(kept):  # closest in length first, until past the tolerance
             theirs = signatures[other]
             if not same_length(mine.duration, theirs.duration):

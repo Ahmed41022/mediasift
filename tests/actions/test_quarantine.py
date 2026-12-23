@@ -208,6 +208,29 @@ def test_restore_when_the_name_differs_by_case(lib: Library) -> None:
     assert (lib.folder / "A.JPG").read_bytes() == b"other"
 
 
+def test_spare_names_are_made_only_when_needed(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There are thousands for each file, which made plans and undos of many files slow."""
+    keeper, item = lib.add("k.jpg", b"x"), lib.add("sub/photo.jpg", b"x")
+    made: list[str] = []
+    real = fsops.numbered_name
+
+    def counted(name: str, number: int, label: str = "", *, limit: int = 255) -> str:
+        made.append(name)
+        return real(name, number, label, limit=limit)
+
+    monkeypatch.setattr(fsops, "numbered_name", counted)
+    stored = remove(lib, item, keeper)
+    assert Q.restore(restore_request(lib, item, stored)).path == item.record.path
+    assert made == []
+
+    stored = remove(lib, item, keeper, "s2")
+    write(item.record.path, b"newcomer")
+    assert Q.restore(restore_request(lib, item, stored)).path.name == "photo (restored 1).jpg"
+    assert len(made) == 1
+
+
 def test_restore_recreates_folders(lib: Library) -> None:
     item, keeper = lib.add("x/y/a.jpg"), lib.add("keep.jpg")
     stored = remove(lib, item, keeper)

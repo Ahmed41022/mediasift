@@ -20,6 +20,7 @@ from mediasift.db.matches import MatchesRepo
 from mediasift.hashing.audio_fp import Fingerprint, compare, same_sound
 from mediasift.hashing.video import VideoSignature
 from mediasift.jobs.context import CancelToken, JobContext, Progress
+from mediasift.match import video as video_module
 from mediasift.match.exact import ExactMatcher
 from mediasift.match.video import (
     AGREE_SHARE,
@@ -33,6 +34,7 @@ from mediasift.match.video import (
     durations_agree,
     may_share_sound,
     picture_match,
+    sharing_sounds,
 )
 from tests.match.library import Library
 from tests.match.video_kit import DURATION, PICTURE_COPIES, copies, original, same_song
@@ -434,3 +436,53 @@ def test_the_sound_prefilter_never_rules_out_a_pair_the_comparison_would_confirm
             outcomes.add((same, may_share_sound(a, b)))
     assert outcomes >= {(True, True), (False, False)}
     assert not may_share_sound(Fingerprint.empty(), made_up_sound(rng, 50, 0.0))
+
+
+@pytest.mark.parametrize("length", [44, 130, 700])
+def test_many_sounds_at_once_give_the_answers_of_one_pair_at_a_time(length: int) -> None:
+    """All pairs that may share a sound are found, among lengths that vary, silence, sounds far
+    longer or shorter than the rest, and copies close to the limit; and hardly any others."""
+    rng = np.random.default_rng(length)
+    sounds = [
+        made_up_sound(rng, length + int(rng.integers(-20, 21)), float(rng.uniform(0, 0.4)))
+        for _ in range(60)
+    ]
+    for _ in range(80):
+        sound = sounds[int(rng.integers(60))]
+        ber, shift = float(rng.uniform(0.2, 0.34)), int(rng.integers(0, 25))
+        sounds.append(copy_of(rng, sound, ber, shift, int(rng.integers(0, 8))))
+    sounds[5] = made_up_sound(rng, 9 * length, 0.0)
+    sounds.append(copy_of(rng, sounds[5], 0.1, 3, 0))
+    sounds.append(Fingerprint(sounds[7].values[:43], np.zeros(43, np.bool_)))
+    order = rng.permutation(len(sounds))
+    sounds = [sounds[int(n)] for n in order]
+    firsts = 100
+    stops = [min(len(sounds), row + 90) for row in range(firsts)]
+    found = sharing_sounds(sounds, firsts, stops)
+    wanted = {
+        (a, b)
+        for a in range(firsts)
+        for b in range(a + 1, stops[a])
+        if may_share_sound(sounds[a], sounds[b])
+    }
+    assert len(wanted) > 10
+    assert found == sorted(set(found))
+    assert wanted <= set(found)
+    assert all(a < firsts and a < b < stops[a] for a, b in found)
+    # A sound far longer than the others goes through with all of them.
+    extra = [(a, b) for a, b in set(found) - wanted if len(sounds[a]) < 5 * length]
+    assert len(extra) < 0.02 * len(wanted) + 5
+
+
+def test_blocks_of_any_size_give_the_same_pairs(monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = np.random.default_rng(3)
+    sounds = [made_up_sound(rng, 90, 0.1) for _ in range(20)]
+    sounds += [copy_of(rng, sound, 0.2, 2, 1) for sound in sounds]
+    whole = sharing_sounds(sounds, 30, [40] * 30)
+    assert len(whole) >= 18
+    monkeypatch.setattr(video_module, "_ROWS", 7)
+    monkeypatch.setattr(video_module, "_COLUMNS", 11)
+    assert sharing_sounds(sounds, 30, [40] * 30) == whole
+    assert sharing_sounds(sounds, 30, [40] * 30, threads=3) == whole
+    monkeypatch.setattr(video_module, "_BLOCK_BYTES", 1)
+    assert sharing_sounds(sounds, 30, [40] * 30) == whole

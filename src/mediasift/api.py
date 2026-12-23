@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -958,6 +959,20 @@ class GroupCount:
 
 
 @dataclass(frozen=True, slots=True)
+class DecisionTally:
+    """What is decided about the groups of a kind.
+
+    ``groups`` have a file to keep or to remove; ``files`` are to be removed and ``bytes`` is
+    their size, each file at its own (similar pictures differ in size). Another name of a
+    hard-linked file frees nothing, so it adds none.
+    """
+
+    groups: int
+    files: int
+    bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class CompanionInfo:
     """The other file of a phone pair (``match.pairs``), seen from one file.
 
@@ -1232,6 +1247,7 @@ class Library:
         *,
         write: bool = True,
         settings: Settings | None = None,
+        on_upgrade: Callable[[], None] | None = None,
     ) -> Self:
         """Open the library in ``path``, or in the default place (see ``library_dir``).
 
@@ -1239,15 +1255,28 @@ class Library:
         the ffmpeg and ffprobe this process uses from now on. Writing creates the
         library when it is new and raises ``LibraryBusy`` when another process writes;
         reading needs an existing library and never waits for a writer.
+
+        ``on_upgrade`` is called, on this thread, when the library was made by an older version
+        and is about to be upgraded: that happens once and may take a minute for a large one.
         """
         folder = library_dir(path)
         chosen = settings if settings is not None else load_settings(config_path(folder))
         ffmpeg.configure(chosen.tools.ffmpeg, chosen.tools.ffprobe)
         storage.configure(chosen.jobs.profile)
-        db = Database.open(folder, write=write)
+        upgraded: list[float] = []
+
+        def upgrading() -> None:
+            upgraded.append(time.monotonic())
+            if on_upgrade is not None:
+                on_upgrade()
+
+        db = Database.open(folder, write=write, on_upgrade=upgrading)
         try:
             if write:
                 set_up_logging(folder)
+            for started in upgraded:
+                took = time.monotonic() - started
+                log.info("upgraded the library of an older version in %.1f s", took)
             library = cls(db, chosen)
             if write:
                 library.recovery = _recovery_info(recover(db))
@@ -2137,6 +2166,10 @@ class Library:
         groups, reclaimable = matches.count_groups(_kind(kind))
         run = matches.latest_run(_kind(kind))
         return GroupCount(kind, groups, reclaimable, None if run is None else run.created_at)
+
+    def decision_tally(self, kind: str = EXACT) -> DecisionTally:
+        """How far the decisions about the groups of ``kind`` go, the suggested ones included."""
+        return DecisionTally(*MatchesRepo(self._db).tally(_kind(kind)))
 
     def file_details(self, file_id: int) -> FileDetails:
         """A file and its stored metadata. Raises ``LibraryError`` for an unknown id."""

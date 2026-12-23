@@ -433,6 +433,26 @@ def test_counter_skips_numbers_on_disk() -> None:
     ]
 
 
+def test_thousands_of_files_with_one_name_are_numbered_quickly() -> None:
+    """Each goes on from the number of the one before instead of trying all of them."""
+    names = place_all("{year}{ext}", ["a.jpg", "b.JPG", "c.png"] * 1000, taken_at=WHEN)
+    assert names[:4] == ["2024.jpg", "2024 (2).jpg", "2024.png", "2024 (3).jpg"]
+    assert names[-1] == "2024 (1000).png" and names[-2] == "2024 (2000).jpg"
+    assert len(set(names)) == 3000
+
+
+def test_a_file_with_a_low_number_keeps_it_after_others_were_numbered() -> None:
+    """The numbers already given are skipped, but not the one that is the file's own."""
+    planner = NamePlanner(lambda folder: Listing(files=["a (2).jpg", "a (3).jpg"]))
+    rendered = Template.parse("{name}{ext}").render(FileFacts("a.jpg"))
+    others = [planner.place(rendered).path.name for _ in range(3)]
+    assert others == ["a.jpg", "a (4).jpg", "a (5).jpg"]
+    own = planner.place(rendered, current=PurePosixPath("a (3).jpg"))
+    assert (own.path.name, own.in_place) == ("a (3).jpg", True)
+    elsewhere = planner.place(rendered, current=PurePosixPath("x/a (2).jpg"))
+    assert elsewhere.path.name == "a (6).jpg"
+
+
 def test_a_file_already_in_place_is_not_a_collision() -> None:
     planner = NamePlanner(lambda folder: Listing(files=["a.jpg", "a (2).jpg"]))
     rendered = Template.parse("{name}{ext}").render(FileFacts("a.jpg"))

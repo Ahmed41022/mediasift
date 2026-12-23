@@ -395,6 +395,24 @@ def test_detail_is_only_compared_where_it_can_say_something(original: Image.Imag
     assert detail_shares([with_facts, detailed(2, original)]) == [1.0, 1.0]
 
 
+def test_the_shares_of_a_group_are_those_of_its_pairs(original: Image.Image) -> None:
+    """A group is judged in one go: each picture gets the least that any other one shows."""
+    files = [
+        detailed(1, original),
+        detailed(2, saved(enlarged(original, 0.35), 95)),
+        detailed(3, saved(enlarged(original, 0.6, HOWS.NEAREST), 95)),
+        detailed(4, saved(enlarged(original, 0.6), 95), codec="WEBP"),
+        cand(5, meta=jpeg_meta(*DETAIL_SIZE)),
+        detailed(6, original.resize((1200, 900), HOWS.LANCZOS)),
+        detailed(7, saved(original, 60)),
+    ]
+    beside = [
+        min(detail_shares([one, other])[0] for other in files if other is not one) for one in files
+    ]
+    assert detail_shares(files) == beside
+    assert len(set(beside)) > 2
+
+
 def test_words_written_over_a_soft_picture_are_not_its_detail() -> None:
     soft = photo(3, "detailed", DETAIL_SIZE).filter(ImageFilter.GaussianBlur(2))
     captioned = soft.copy()

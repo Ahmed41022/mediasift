@@ -114,3 +114,18 @@ Needs ffmpeg. Everything here works on a **copy** of some of your files; nothing
 6. On the page Rules: prefer a folder of your own, try it, and compare the numbers and examples with what you expect. Save, suggest again, and check that your own decisions are untouched. Then go back to the built-in rules. Do it once in Arabic too.
 7. Read the reasons and the page in the Arabic window: are they natural, and is anything still in English?
 8. Write the counts, the wrong ones with their rule, the times and the number of files here.
+
+## G9: the real library (phase 9)
+
+Status: **pending manual test**
+
+Scanning and searching change nothing on your disks, so this can run on the real library. Do not use `--yes` here. Use a library folder of its own (`--library`), and note the number of files, their total size and the kind of disk with every time you write down.
+
+1. If you used an older version: make a copy of its library folder, then open that library once. The command line and the window say that it is being upgraded; note how long it takes.
+2. `mediasift --library <folder> roots add <your folders>`, then `roots list`: the kind of disk is right for an SSD, a hard disk, a USB drive, a mapped network drive and a `\\server\share` path, as far as you have them. A USB drive should say unknown. Switch the server off, or pull the cable, and try `roots list` again: it answers within a few seconds.
+3. `mediasift scan`, then the same again without changing anything. The second one is the rescan: under 60 seconds for 100,000 files on an SSD.
+4. During the first scan and during `similar`, `videos` and `audio`, watch the memory of the program in the Task Manager (or `top`): it stays under 500 MB with up to 100,000 files. Note the highest number, and add up the ffmpeg processes separately.
+5. Press Ctrl+C in the middle of each of these, and Cancel in the window: it stops within a second or two. Start it again: it goes on from what was already read.
+6. In the window: open every page with groups. The first rows are there in under a second, also for the page with the most groups; scroll to the end, open the largest group, and go through it with Left and Right. Preview an Organize plan of everything, without applying it. Note anything that freezes.
+7. On a hard disk or a network share, if you have one: time `dupes` and `similar` with the settings as they are, and with `workers = 8` under `[jobs]` in `config.toml`. Use a new library folder for each run, and restart the computer before each, because the system remembers files it has read. The settings as they are should be faster for `dupes`; for pictures it is open whether 2 readers are better than 8, so the numbers are wanted. For a USB hard disk, compare with `profile = "hdd"`.
+8. Write the counts, times, memory and disks here, and anything that felt slow.

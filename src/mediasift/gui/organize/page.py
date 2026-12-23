@@ -53,6 +53,7 @@ from mediasift.gui.organize.text import (
     TEMPLATE_FIELDS,
     confirmation_text,
     describe_result,
+    folder_count,
     left_out_text,
     leftovers_text,
     plan_summary,
@@ -359,10 +360,11 @@ class OrganizePage(QWidget):
         generation = self._generation
         self.result.hide()
 
-        def work(library: Library, job: JobContext) -> tuple[OrganizePlanInfo, str | None]:
+        def work(library: Library, job: JobContext) -> tuple[OrganizePlanInfo, int, str | None]:
             plan = wanted.plan(library, job)
             unread = any(refusal.code == TAGS_UNREAD for refusal in plan.refused)
-            return plan, ffmpeg_problem() if unread else None
+            # The folders are counted here, as many files would hold up the window.
+            return plan, folder_count(plan.moves), ffmpeg_problem() if unread else None
 
         self.worker.submit(
             tr("Planning where the files would go"),
@@ -376,14 +378,14 @@ class OrganizePage(QWidget):
     def _planned(self, generation: int, answer: object) -> None:
         if generation != self._generation or not isinstance(answer, tuple):
             return
-        plan, problem = answer
+        plan, folders, problem = answer
         if not isinstance(plan, OrganizePlanInfo):
             return
         self.plan = plan
         moves = plan.moves
         self.model.set_files(moves)
         why = [] if problem is None else [no_ffmpeg_text(problem, SIMILAR_AUDIO)]
-        self.summary.setText("\n".join([plan_summary(plan), *why]))
+        self.summary.setText("\n".join([plan_summary(plan, folders), *why]))
         self.leftovers.setText(leftovers_text(plan))
         self.leftovers.setToolTip("\n".join(isolate_in_rtl(f) for f in plan.leftovers[:40]))
         self.leftovers.setVisible(bool(plan.leftovers))

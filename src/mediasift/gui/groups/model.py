@@ -16,11 +16,17 @@ from PySide6.QtCore import (
     QModelIndex,
     QObject,
     QPersistentModelIndex,
+    QSize,
     Qt,
     Signal,
 )
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import QApplication, QStyle
+from PySide6.QtWidgets import (
+    QApplication,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+)
 
 from mediasift.api import (
     AUDIO_TAGS,
@@ -49,6 +55,9 @@ from mediasift.gui.soundtext import song_name, sound_line
 from mediasift.gui.worker import LibraryWorker
 
 PAGE_SIZE = 200
+SOUND_PAGE_SIZE = 50
+"""A row of sounds takes a millisecond to measure (its height depends on its text), so a page of
+them is kept to what the window can lay out without a pause that is felt."""
 THUMBNAIL_SIDE = 96
 TOOLTIP_PATHS = 12
 ICON_CACHE = 512
@@ -183,6 +192,33 @@ def thumbnail_member_path(group: GroupInfo) -> tuple[str, str] | None:
     ordered = sorted(centre_first(group.members), key=lambda m: m.decision != "keep")
     chosen = next((m for m in ordered if m.has_cover), ordered[0])
     return str(chosen.path), chosen.media_type
+
+
+class RowSizes(QStyledItemDelegate):
+    """Draws rows as Qt does, and measures each one once for a width.
+
+    The view asks for the size of every row whenever a page is added. Laying out the text of
+    all of them again made each page slower than the one before.
+    """
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._known: dict[int, tuple[GroupInfo, int, QSize]] = {}
+
+    def forget(self) -> None:
+        """For a list that starts again."""
+        self._known.clear()
+
+    def sizeHint(self, option: QStyleOptionViewItem, index: _Index) -> QSize:
+        group = index.data(GroupRole)
+        width = option.rect.width()
+        known = self._known.get(group.id) if isinstance(group, GroupInfo) else None
+        if known is not None and known[0] is group and known[1] == width:
+            return known[2]
+        size = super().sizeHint(option, index)
+        if isinstance(group, GroupInfo):
+            self._known[group.id] = (group, width, size)
+        return size
 
 
 class GroupsModel(QAbstractListModel):

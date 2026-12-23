@@ -41,11 +41,12 @@ the same thing from start to end. The pipeline:
    sound was compared too, the sound's agreement is recorded as evidence.
 
    The sound pass looks at every pair of videos with sound inside the 1-second window: an
-   index like the picture's does not exist for sound under another picture. Each pair is
-   first checked by :func:`may_share_sound`, which counts the differing bits at all 45
-   offsets at once and rules out a pair only when no offset could pass; the few pairs left
-   are compared by :func:`audio_fp.compare`. A library with many videos of one length still
-   pays for every pair in the window, a few tens of microseconds each for short videos.
+   index like the picture's does not exist for sound under another picture. Whole blocks of
+   sounds are compared at once (:func:`sharing_sounds`), which rules out a pair only when no
+   offset could pass; the few pairs left are checked by :func:`may_share_sound` and compared
+   by :func:`audio_fp.compare`. A library with many videos of one length still pays for every
+   pair in the window, but only some microseconds each: 1.9 million pairs among 8,000 videos
+   took half a minute.
 6. Pairs of identical files (equal full hashes, as the exact matcher stores them) are left
    out unless ``include_exact``, as for pictures.
 7. Groups are stars (:func:`match.similar.star_groups`), centre first. A member must not
@@ -65,11 +66,15 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+from bisect import bisect_left
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from mediasift.core.types import MatchGroup, MatchKind, MatchMember
 from mediasift.db.connection import Database
@@ -99,7 +104,7 @@ from mediasift.hashing.video import (
     frame_index,
     load_video_signatures,
 )
-from mediasift.jobs.context import JobContext
+from mediasift.jobs.context import CancelToken, JobContext
 from mediasift.match.index import HashIndex
 from mediasift.match.similar import Star, star_groups
 
@@ -252,6 +257,137 @@ def may_share_sound(a: Fingerprint, b: Fingerprint) -> bool:
     return False
 
 
+_ROWS, _COLUMNS = 16, 64
+_WAVES = 200
+"""Sounds compared, and frequencies added up, in one product of matrices. From about twice
+as many on, the library that multiplies shares the work out over all processors. For numbers this
+small, starting and waiting for them takes ten times longer than the work."""
+_Spectrum = NDArray[np.complex64]
+_BLOCK_BYTES = 32 << 20
+"""Memory of the spectra of the sounds of one block, and of the products of two."""
+
+
+def sharing_sounds(
+    sounds: Sequence[Fingerprint],
+    firsts: int,
+    stops: Sequence[int],
+    threads: int = 1,
+    cancel: CancelToken | None = None,
+) -> list[tuple[int, int]]:
+    """The pairs ``(a, b)`` with ``a < firsts`` and ``a < b < stops[a]`` whose sounds may be the
+    same: at least all for which :func:`may_share_sound` holds, and hardly any other. ``stops``
+    must not fall.
+
+    There are millions of such pairs in a library with some thousand videos of one length
+    (stories, the movies of Live Photos). With every bit written as 1 or -1, and as 0 where it is
+    silent, the sum of the products of two sounds is the number of bits that agree less those
+    that differ. The Fourier transform gives this sum for all shifts at once, from one product
+    for each frequency, and products of matrices do that for whole blocks of sounds: a few
+    microseconds a pair. The rounding is far below the one bit that is allowed for it here.
+
+    ``cancel`` is asked before every product of two blocks, in every thread, as all of them
+    together may take a quarter of a minute. The blocks still waiting then end at once.
+    """
+    asked = cancel if cancel is not None else CancelToken()
+    reach = math.ceil(SOUND_MAX_OFFSET / HOP_SECONDS - 1e-9)
+    needed = math.ceil(MIN_COMPARED_SECONDS / HOP_SECONDS)
+    # One sound may be far longer than its video: it must not make the others wait.
+    usual = _usual_length(sounds[:firsts])
+    found = [
+        (a, b) for a in range(firsts) if len(sounds[a]) > usual for b in range(a + 1, stops[a])
+    ]
+    longest = max(len(sound) for sound in sounds[:firsts] if len(sound) <= usual)
+    size = longest + 2 * reach
+    size += -size % 16
+    back = _shifts_back(size, reach)
+    wide = max(1, min(_COLUMNS, _BLOCK_BYTES // (size // 2 * (BITS + 1) * 8)))
+    high = max(1, min(_ROWS, _BLOCK_BYTES // (size // 2 * wide * 8)))
+    mine: list[tuple[int, _Spectrum, _Spectrum]] = []
+    for at in range(0, firsts, high):
+        asked.raise_if_cancelled()
+        block = _spectra(sounds[at : min(at + high, firsts)], size, longest)
+        signs, heard = (np.ascontiguousarray(part.transpose(0, 2, 1).conj()) for part in block)
+        mine.append((at, signs, heard))
+
+    def compare_with(start: int) -> list[tuple[int, int]]:
+        """The pairs of all of the first sounds with the block of others at ``start``."""
+        asked.raise_if_cancelled()
+        pairs: list[tuple[int, int]] = []
+        their_signs, their_heard = _spectra(sounds[start : start + wide], size, longest + reach)
+        end = start + their_signs.shape[2]
+        for first, signs, heard in mine:
+            last = first + signs.shape[1]
+            if first >= end - 1 or stops[last - 1] <= start:
+                continue
+            asked.raise_if_cancelled()
+            agreeing = _at_shifts(signs @ their_signs, back)
+            compared = _at_shifts(heard * their_heard, back)
+            wrong = (compared * BITS - agreeing) / 2
+            near = (compared >= needed - 0.5) & (wrong <= (SAME_BER * BITS + 1e-3) * compared + 1)
+            rows, columns = np.nonzero(near.any(axis=0).reshape(last - first, end - start))
+            pairs += [
+                (a, b)
+                for a, b in zip((rows + first).tolist(), (columns + start).tolist(), strict=True)
+                if a < b < stops[a] and len(sounds[a]) <= usual
+            ]
+        return pairs
+
+    with ThreadPoolExecutor(threads) as pool:
+        for pairs in pool.map(compare_with, range(0, len(sounds), wide)):
+            found += pairs
+    return sorted(found)
+
+
+def _usual_length(sounds: Sequence[Fingerprint]) -> int:
+    """The length of most of these sounds and somewhat more, in sub-fingerprints."""
+    middle = sorted(len(sound) for sound in sounds)[len(sounds) // 2]
+    return middle + middle // 4 + 2 * math.ceil(SOUND_DURATION / HOP_SECONDS)
+
+
+def _spectra(sounds: Sequence[Fingerprint], size: int, longest: int) -> tuple[_Spectrum, _Spectrum]:
+    """The spectra (frequency, bit, sound) of the first ``longest`` sub-fingerprints of each
+    sound as signs, and (frequency, 1, sound) of where it is heard."""
+    values = np.zeros((len(sounds), size), dtype=">u4")
+    heard = np.zeros((len(sounds), 1, size), dtype=np.float32)
+    for row, sound in enumerate(sounds):
+        count = min(len(sound), longest)
+        values[row, :count] = sound.values[:count]
+        heard[row, 0, :count] = ~sound.silent[:count]
+    bits = np.unpackbits(values.view(np.uint8).reshape(len(sounds), size, BITS // 8), axis=2)
+    signs = bits.transpose(0, 2, 1).astype(np.float32)
+    signs *= 2
+    signs -= 1
+    signs *= heard
+    spectra = (np.fft.rfft(part, axis=2).transpose(2, 1, 0) for part in (signs, heard))
+    first, second = (np.ascontiguousarray(part, dtype=np.complex64) for part in spectra)
+    return first, second
+
+
+def _shifts_back(size: int, reach: int) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """What turns a spectrum into the values at the shifts up to ``reach`` either way, for its
+    real and its imaginary part."""
+    waves = np.arange(size // 2 + 1)
+    weight = np.where((waves == 0) | (waves == size // 2), 1.0, 2.0) / size
+    angles = 2 * np.pi * np.outer(np.arange(-reach, reach + 1), waves) / size
+    return (np.cos(angles) * weight).astype(np.float32), (np.sin(angles) * weight).astype(
+        np.float32
+    )
+
+
+def _at_shifts(
+    product: _Spectrum, back: tuple[NDArray[np.float32], NDArray[np.float32]]
+) -> NDArray[np.float32]:
+    """The sums (shift, pair) of the products (frequency, one sound, the other)."""
+    flat = product.reshape(len(product), -1).T
+    sums = np.zeros((len(flat), len(back[0])), dtype=np.float32)
+    for part, turn in ((flat.real, back[0]), (-flat.imag, back[1])):
+        columns = np.ascontiguousarray(part)[:, :, None]
+        for start in range(0, len(product), _WAVES):
+            waves = slice(start, start + _WAVES)
+            sums += np.matmul(turn[None, :, waves], columns[:, waves])[:, :, 0]
+    return sums.T
+
+
 # --------------------------------------------------------------------------- pairs
 
 
@@ -300,9 +436,11 @@ class _Edge:
 
 @dataclass(slots=True)
 class _Pairs:
-    """Confirmed pairs by (smaller row, larger row), and the counts of the work done."""
+    """Confirmed pairs by (smaller row, larger row), and the counts of the work done.
+    ``partners``: the rows that the picture has confirmed for each row."""
 
     edges: dict[tuple[int, int], _Edge] = field(default_factory=dict)
+    partners: dict[int, list[int]] = field(default_factory=dict)
     copies: set[tuple[int, int]] = field(default_factory=set)
     with_sound: set[int] = field(default_factory=set)
     candidates: int = 0
@@ -318,6 +456,14 @@ class _Pairs:
 
 def _key(a: int, b: int) -> tuple[int, int]:
     return (a, b) if a < b else (b, a)
+
+
+_SOUND_THREADS = max(1, min(4, os.cpu_count() or 1))
+"""Threads that compare sounds. Each needs some tens of MB for long ones."""
+_SOUND_ROWS = 256
+_SOUND_SECONDS = 10_000
+"""Videos whose sounds are compared together with all others within reach: so many at most, and
+of so many seconds in all (some 50 MB of spectra)."""
 
 
 class _SoundWindow:
@@ -460,6 +606,8 @@ class SimilarVideoMatcher:
                 found = picture_match(videos[a], videos[b], bits)
                 if found is not None and found.share >= self.thresholds.share:
                     pairs.edges[(a, b)] = _Edge("picture", found)
+                    pairs.partners.setdefault(a, []).append(b)
+                    pairs.partners.setdefault(b, []).append(a)
             stage.advance(len(videos))
 
     def _sound_pairs(
@@ -469,24 +617,72 @@ class SimilarVideoMatcher:
         order = sorted(range(len(videos)), key=lambda row: videos[row].duration)
         durations = [videos[row].duration for row in order]
         window = _SoundWindow(self._db, [videos[row].file_id for row in order])
-        bits = self.thresholds.bits
         with job.stage(STAGE_SOUND, len(order)) as stage:
-            for at, row in enumerate(order):
+            start = 0
+            while start < len(order):
                 job.raise_if_cancelled()
-                window.forget_before(at)
-                mine = window.get(at)
-                stage.advance()
-                if mine is None:
-                    continue
-                pairs.with_sound.add(row)
-                later = at + 1
-                while later < len(order) and durations[later] - durations[at] <= SOUND_DURATION:
-                    theirs = window.get(later)
-                    if theirs is not None:
-                        self._compare_sound(
-                            videos, pairs, (row, order[later]), (mine, theirs), bits
-                        )
-                    later += 1
+                window.forget_before(start)
+                stop = self._sound_run(videos, pairs, order, durations, window, start, job)
+                stage.advance(stop - start)
+                start = stop
+
+    def _sound_run(
+        self,
+        videos: Sequence[VideoSignature],
+        pairs: _Pairs,
+        order: Sequence[int],
+        durations: Sequence[float],
+        window: _SoundWindow,
+        start: int,
+        job: JobContext,
+    ) -> int:
+        """Compare some videos from position ``start`` on, of about one length, with all later
+        ones within reach. Returns the position after them."""
+        some = max(1, min(_SOUND_ROWS, int(_SOUND_SECONDS / max(1.0, durations[start]))))
+        stop = start + 1
+        while stop < min(start + some, len(order)) and (
+            durations[stop] - durations[start] <= SOUND_DURATION
+        ):
+            stop += 1
+        end = stop
+        while end < len(order) and durations[end] - durations[stop - 1] <= SOUND_DURATION:
+            end += 1
+        ats = [at for at in range(start, end) if window.get(at) is not None]
+        sounds = [sound for at in ats if (sound := window.get(at)) is not None]
+        firsts = bisect_left(ats, stop)
+        if not firsts:
+            return stop
+        stops, last = [], 0
+        for row in range(firsts):
+            while last < len(ats) and durations[ats[last]] - durations[ats[row]] <= SOUND_DURATION:
+                last += 1
+            stops.append(last)
+            pairs.with_sound.add(order[ats[row]])
+            pairs.sound_compared += last - row - 1
+        place = {order[at]: row for row, at in enumerate(ats)}
+        threads = min(self._workers or _SOUND_THREADS, _SOUND_THREADS)
+        wanted = set(sharing_sounds(sounds, firsts, stops, threads, job.cancel))
+        wanted.update(self._confirmed_among(pairs, place, stops))
+        for a, b in sorted(wanted):
+            job.raise_if_cancelled()
+            self._compare_sound(
+                videos, pairs, (order[ats[a]], order[ats[b]]), (sounds[a], sounds[b])
+            )
+        return stop
+
+    @staticmethod
+    def _confirmed_among(
+        pairs: _Pairs, place: Mapping[int, int], stops: Sequence[int]
+    ) -> Iterator[tuple[int, int]]:
+        """The pairs that the picture has confirmed, by their places in a run: their sound is
+        noted too, whatever it says."""
+        for row, first in place.items():
+            if first >= len(stops):
+                continue
+            for other in pairs.partners.get(row, ()):
+                second = place.get(other)
+                if second is not None and first < second < stops[first]:
+                    yield first, second
 
     def _compare_sound(
         self,
@@ -494,11 +690,9 @@ class SimilarVideoMatcher:
         pairs: _Pairs,
         rows: tuple[int, int],
         sounds: tuple[Fingerprint, Fingerprint],
-        bits: int,
     ) -> None:
         if rows[0] > rows[1]:
             rows, sounds = (rows[1], rows[0]), (sounds[1], sounds[0])
-        pairs.sound_compared += 1
         edge = pairs.edges.get(rows)
         if edge is None and not may_share_sound(*sounds):
             return
@@ -506,7 +700,7 @@ class SimilarVideoMatcher:
         if edge is not None:
             edge.sound = found
         elif found is not None and same_sound(found):
-            picture = picture_match(videos[rows[0]], videos[rows[1]], bits)
+            picture = picture_match(videos[rows[0]], videos[rows[1]], self.thresholds.bits)
             pairs.edges[rows] = _Edge("sound", picture, found)
 
     def _drop_copies(self, videos: Sequence[VideoSignature], pairs: _Pairs) -> None:
@@ -540,7 +734,8 @@ class SimilarVideoMatcher:
                 return True
             return not sound_comparable(a, b) and not (a in by_picture and b in by_picture)
 
-        stars = [star for star in star_groups(pairs.graph(), compatible) if star.members]
+        found = star_groups(pairs.graph(), compatible, job.cancel)
+        stars = [star for star in found if star.members]
         job.raise_if_cancelled()
         ids = (videos[row].file_id for star in stars for row in (star.centre, *_rows(star)))
         sizes = {
@@ -558,22 +753,38 @@ def _picture_candidates(
     frames = frame_index(videos)
     index = HashIndex(frames.ids, frames.hashes)
     starts = np.searchsorted(frames.videos, np.arange(len(videos) + 1), side="left")
+    durations = np.array([video.duration for video in videos], dtype=np.float64)
     seen: set[tuple[int, int]] = set()
-    for row, video in enumerate(videos):
+    for first in range(0, len(videos), _PROBED_TOGETHER):
         job.raise_if_cancelled()
-        low, high = int(starts[row]), int(starts[row + 1])
-        if low == high:
-            continue
-        probes = np.unique(np.rint(np.linspace(low, high - 1, PROBES)).astype(np.intp))
-        hit: set[int] = set()
-        for probe in probes:
-            ids, _ = index.query(frames.hashes[probe], bits)
-            hit.update(np.unique(frames.videos[ids]).tolist())
-        for other in sorted(hit - {row}):
+        rows = np.arange(first, min(first + _PROBED_TOGETHER, len(videos)))
+        probes = [_spread_probes(int(starts[row]), int(starts[row + 1])) for row in rows]
+        owners = np.repeat(rows, [len(some) for some in probes])
+        found, ids, _ = index.query_many(frames.hashes[np.concatenate(probes)], bits)
+        # Each video hit once for each row, in the order of rows and then of videos.
+        hits = np.unique(owners[found] * len(videos) + frames.videos[ids])
+        mine, theirs = np.divmod(hits, len(videos))
+        longer = np.maximum(durations[mine], durations[theirs])
+        apart = np.abs(durations[mine] - durations[theirs])
+        near = apart <= np.maximum(DURATION_SECONDS, DURATION_SHARE * longer)
+        near &= mine != theirs
+        for row, other in zip(mine[near].tolist(), theirs[near].tolist(), strict=True):
             pair = _key(row, other)
-            if pair not in seen and durations_agree(video.duration, videos[other].duration):
+            if pair not in seen:
                 seen.add(pair)
                 yield pair
+
+
+_PROBED_TOGETHER = 64
+"""Videos whose probes are looked up in one go."""
+
+
+def _spread_probes(low: int, high: int) -> NDArray[np.intp]:
+    """``PROBES`` entries of the frame index spread over those of one video, ``low`` to
+    ``high``; fewer when it has fewer, and none when it has none."""
+    if low == high:
+        return np.zeros(0, dtype=np.intp)
+    return np.unique(np.rint(np.linspace(low, high - 1, PROBES)).astype(np.intp))
 
 
 def _rows(star: Star) -> Iterator[int]:

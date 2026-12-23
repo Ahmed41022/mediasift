@@ -18,6 +18,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 
@@ -240,8 +241,7 @@ def verify_stored(source: Path, request: RestoreRequest) -> FileSignature:
 
 
 def _move_to_free(source: Path, original: Path, current: FileSignature) -> Path:
-    names = [original.name, *_restored_names(original.name)]
-    for name in names:
+    for name in chain((original.name,), fsops.numbered(original.name, RESTORED)):
         target = original.with_name(name)
         try:
             fsops.move_no_replace(source, target, current)
@@ -251,10 +251,6 @@ def _move_to_free(source: Path, original: Path, current: FileSignature) -> Path:
         else:
             return target
     raise SafetyError(f"there is no free name for {display_path(original)}", code="target_exists")
-
-
-def _restored_names(name: str) -> list[str]:
-    return list(fsops.numbered(name, RESTORED))
 
 
 def _verify_restored(target: Path, request: RestoreRequest) -> None:

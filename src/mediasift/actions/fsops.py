@@ -277,7 +277,10 @@ def _name_length(name: str) -> int:
 
 
 def numbered(name: str, label: str = "", *, limit: int = _NAME_LIMIT) -> Iterator[str]:
-    """The name with numbers, for as long as anyone could need."""
+    """The name with numbers, for as long as anyone could need.
+
+    There are thousands of them: take them one at a time, never as a list for each file.
+    """
     for number in range(1 if label else 2, _MAX_NUMBER):
         yield numbered_name(name, number, label, limit=limit)
 

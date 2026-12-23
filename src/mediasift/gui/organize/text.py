@@ -66,8 +66,8 @@ def folder_count(files: tuple[OrganizeFile, ...]) -> int:
     return len({os.path.normcase(str(file.destination.parent)) for file in files})
 
 
-def plan_summary(plan: OrganizePlanInfo) -> str:
-    """How many files move, into how many folders, and what stays."""
+def plan_summary(plan: OrganizePlanInfo, folders: int) -> str:
+    """How many files move, into how many folders (``folder_count``), and what stays."""
     moves = plan.moves
     if not moves:
         return tr("Nothing would move.")
@@ -75,7 +75,7 @@ def plan_summary(plan: OrganizePlanInfo) -> str:
         "Files to move: {count}; folders: {folders}; in place already: {in_place}; "
         "not moved: {refused}.",
         count=len(moves),
-        folders=folder_count(moves),
+        folders=folders,
         in_place=len(plan.in_place),
         refused=len(plan.refused),
     )

@@ -6,7 +6,7 @@ modified time the value was computed from. Stale rows are simply ignored and ove
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import groupby
 from typing import Any
@@ -18,6 +18,11 @@ from mediasift.db.files import ENABLED, FilesRepo, media_filter
 
 # Feature "x" belongs to the present content of file "f".
 _CURRENT = "x.src_size = f.size AND x.src_mtime_ns = f.mtime_ns"
+
+CONTENT_FEATURES = ("partial", "full")
+"""The features that equal values are looked for in, and the only ones indexed by their value
+(migration 0007). The query repeats this condition, or SQLite may not use the index."""
+_IS_CONTENT = "x.feature IN ('partial', 'full')"
 
 # Looked up per file in the size index: counting sizes up front would repeat for each page.
 _SIZE_REPEATS = (
@@ -113,7 +118,8 @@ class FeaturesRepo:
         """Present files of enabled roots without a valid value.
 
         ``repeated_sizes_only`` leaves out files no other present file can be equal to.
-        Storing features while iterating is fine.
+        Storing features while iterating is fine. By id, except that files of several slow disks
+        come in turn (see ``FilesRepo.iter_where``), so that they are read at the same time.
         """
         where, params = media_filter(media_types)
         usable = " AND x.status = 'ok'" if retry_errors else ""
@@ -125,7 +131,7 @@ class FeaturesRepo:
         if repeated_sizes_only:
             where += f" AND {_SIZE_REPEATS}"
         params.update(feature=feature, version=version)
-        yield from self._files.iter_where(where, params, page_size=page_size)
+        yield from self._files.iter_where(where, params, page_size=page_size, mix_disks=True)
 
     def iter_values(
         self,
@@ -135,9 +141,47 @@ class FeaturesRepo:
         *,
         page_size: int = PAGE_SIZE,
     ) -> Iterator[tuple[int, bytes]]:
-        """File id and valid value of present files of enabled roots, ordered by value."""
-        for value, file_id, _ in self._iter_by_value(feature, version, media_types, page_size):
+        """File id and valid value of present files of enabled roots, by file id."""
+        rows = self.iter_together([feature], version, media_types, page_size=page_size)
+        for file_id, (value,) in rows:
             yield file_id, value
+
+    def iter_together(
+        self,
+        features: Sequence[str],
+        version: int,
+        media_types: Collection[MediaType] | None = None,
+        *,
+        page_size: int = PAGE_SIZE,
+    ) -> Iterator[tuple[int, tuple[bytes, ...]]]:
+        """File id and the valid values of ``features``, in their order, of the present files of
+        enabled roots that have them all, by file id.
+
+        The features of a file lie together in the table, in order of the file ids, so this
+        reads the table from start to end instead of jumping about in it.
+        """
+        where, params = media_filter(media_types)
+        joins = "".join(
+            f" CROSS JOIN features x{n} ON x{n}.file_id = f.id AND x{n}.feature = :feature{n}"
+            f" AND x{n}.version = :version AND x{n}.status = 'ok'"
+            f" AND {_CURRENT.replace('x.', f'x{n}.')}"
+            for n in range(len(features))
+        )
+        sql = (
+            f"SELECT f.id, {', '.join(f'x{n}.value' for n in range(len(features)))}"
+            f" FROM files f NOT INDEXED{joins}"
+            f" WHERE f.id > :after AND f.status = 'present' AND {ENABLED}{where}"
+            " ORDER BY f.id LIMIT :limit"
+        )
+        params.update({f"feature{n}": name for n, name in enumerate(features)})
+        params.update(version=version, limit=page_size, after=0)
+        while True:
+            rows = self._db.execute(sql, params).fetchall()
+            for row in rows:
+                yield row[0], row[1:]
+            if len(rows) < page_size:
+                return
+            params["after"] = rows[-1][0]
 
     def iter_groups(
         self,
@@ -150,8 +194,11 @@ class FeaturesRepo:
     ) -> Iterator[FeatureGroup]:
         """Values that two or more present files of enabled roots share.
 
-        ``same_size`` also requires equal file sizes, for partial hashes.
+        ``same_size`` also requires equal file sizes, for partial hashes. Only for the
+        ``CONTENT_FEATURES``.
         """
+        if feature not in CONTENT_FEATURES:
+            raise ValueError(f"the feature {feature!r} is not indexed by its value")
         rows = self._iter_by_value(feature, version, media_types, page_size)
         for value, same_value in groupby(rows, key=lambda row: row[0]):
             by_size: dict[int | None, list[int]] = {}
@@ -172,8 +219,9 @@ class FeaturesRepo:
         # CROSS JOIN fixes the order: walk the value index, so that no page needs a sort.
         sql = (
             "SELECT x.value, x.file_id, f.size"
-            " FROM features x INDEXED BY features_value CROSS JOIN files f"
-            " WHERE x.feature = :feature AND (x.value, x.file_id) > (:value, :file)"
+            " FROM features x INDEXED BY features_content CROSS JOIN files f"
+            f" WHERE {_IS_CONTENT} AND x.feature = :feature"
+            " AND (x.value, x.file_id) > (:value, :file)"
             " AND x.version = :version AND x.status = 'ok' AND f.id = x.file_id"
             f" AND {_CURRENT} AND f.status = 'present' AND {ENABLED}{where}"
             " ORDER BY x.value, x.file_id LIMIT :limit"

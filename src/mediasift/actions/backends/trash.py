@@ -15,6 +15,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import chain
 from pathlib import Path
 from urllib.parse import quote
 
@@ -102,7 +103,7 @@ class TrashBackend:
         trash = self.trash_for(path)
         files, info = trash.folder / "files", trash.folder / "info"
         name = path.name if _fits(path.name) else ""
-        for candidate in (name, *fsops.numbered(path.name, limit=_NAME_LIMIT)):
+        for candidate in chain((name,), fsops.numbered(path.name, limit=_NAME_LIMIT)):
             record = info / (candidate + INFO_SUFFIX)
             if candidate and not _taken(files / candidate) and not _taken(record):
                 detail = {"info": os.fspath(record), "trash_path": _recorded_path(path, trash)}

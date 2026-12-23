@@ -30,7 +30,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import PurePath
 
+import numpy as np
+
 from mediasift.core.types import MatchGroup, MatchKind, MatchMember, MediaMetadata
+from mediasift.db._util import chunked
 from mediasift.db.connection import Database
 from mediasift.db.features import FeaturesRepo
 from mediasift.db.files import FilesRepo
@@ -46,6 +49,9 @@ from mediasift.readers.registry import reader_for as default_reader_for
 log = logging.getLogger(__name__)
 
 STAGE_BURSTS = "finding bursts"
+
+_TOGETHER = 1000
+"""Pictures whose metadata is looked at together."""
 
 DEFAULT_SECONDS = 5
 BURST_PHASH = 22
@@ -109,8 +115,8 @@ class BurstMatcher:
         )
         features = load_image_features(self._db, job)
         with job.stage(STAGE_BURSTS) as stage:
-            shots = self._shots(features)
-            runs = [run for run in self._runs(shots, features) if len(run) > 1]
+            shots = self._shots(features, job)
+            runs = [run for run in self._runs(shots, features, job) if len(run) > 1]
             stage.advance(len(runs))
             sizes = {
                 file_id: record.signature.size
@@ -118,8 +124,10 @@ class BurstMatcher:
                 .get_many(shot.file_id for run in runs for shot in run)
                 .items()
             }
-            groups = [_match_group(run, features, sizes) for run in runs]
-            job.raise_if_cancelled()
+            groups = []
+            for run in runs:
+                job.raise_if_cancelled()
+                groups.append(_match_group(run, features, sizes))
             stored = MatchesRepo(self._db).replace_run(
                 MatchKind.BURST,
                 _checked(groups, job),
@@ -136,38 +144,47 @@ class BurstMatcher:
             features=summary,
         )
 
-    def _shots(self, features: ImageFeatures) -> list[Shot]:
+    def _shots(self, features: ImageFeatures, job: JobContext) -> list[Shot]:
         """Dated, detailed pictures in shooting order per camera; one of each set of copies."""
-        rows = {int(features.ids[row]): row for row in range(len(features))}
-        usable = [file_id for file_id, row in rows.items() if not features.low_detail[row]]
-        metadata = MetadataRepo(self._db).get_many(usable)
-        dated = [file_id for file_id in usable if _taken(metadata.get(file_id)) is not None]
-        records = FilesRepo(self._db).get_many(dated)
-        full = FeaturesRepo(self._db).get_many(dated, FEATURE_FULL, FULL_VERSION)
+        usable = np.flatnonzero(~features.low_detail)
+        # In the order of the file ids: the copy with the lowest one stands for the others.
+        usable = usable[np.argsort(features.ids[usable], kind="stable")]
+        rows = dict(zip(features.ids[usable].tolist(), usable.tolist(), strict=True))
         seen: set[bytes] = set()
-        shots = []
-        for file_id in sorted(dated):
-            digest = full.get(file_id)
-            if digest is not None:
-                if digest in seen:
-                    continue
-                seen.add(digest)
-            meta = metadata[file_id]
-            record = records[file_id]
-            taken = _taken(meta)
-            assert taken is not None
-            camera, label = _camera(meta, record.root_id, record.rel_path)
-            if taken.tzinfo is not None:
-                camera = (*camera, "with offset")
-                taken = taken.astimezone(UTC).replace(tzinfo=None)
-            shots.append(Shot(rows[file_id], file_id, camera, taken, label))
+        shots: list[Shot] = []
+        # Some at a time: the metadata of a whole library does not have to be held.
+        for file_ids in chunked(rows, _TOGETHER):
+            job.raise_if_cancelled()
+            metadata = MetadataRepo(self._db).get_many(file_ids)
+            dated = {
+                file_id: (meta, taken)
+                for file_id in file_ids
+                if (meta := metadata.get(file_id)) is not None and (taken := meta.taken_at)
+            }
+            records = FilesRepo(self._db).get_many(dated)
+            full = FeaturesRepo(self._db).get_many(dated, FEATURE_FULL, FULL_VERSION)
+            for file_id, (meta, taken) in dated.items():
+                digest = full.get(file_id)
+                if digest is not None:
+                    if digest in seen:
+                        continue
+                    seen.add(digest)
+                record = records[file_id]
+                camera, label = _camera(meta, record.root_id, record.rel_path)
+                if taken.tzinfo is not None:
+                    camera = (*camera, "with offset")
+                    taken = taken.astimezone(UTC).replace(tzinfo=None)
+                shots.append(Shot(rows[file_id], file_id, camera, taken, label))
         shots.sort(key=lambda shot: (shot.camera, shot.taken, shot.file_id))
         return shots
 
-    def _runs(self, shots: Sequence[Shot], features: ImageFeatures) -> Iterator[list[Shot]]:
+    def _runs(
+        self, shots: Sequence[Shot], features: ImageFeatures, job: JobContext
+    ) -> Iterator[list[Shot]]:
         """Maximal runs of shots, each close in time to and looking like the one before."""
         current: list[Shot] = []
         for shot in shots:
+            job.raise_if_cancelled()
             if current and self._continues(current[-1], shot, features):
                 current.append(shot)
                 continue
@@ -191,10 +208,6 @@ def _step(before: Shot, shot: Shot, features: ImageFeatures) -> tuple[int, float
     phash = int(features.phash[before.row] ^ features.phash[shot.row]).bit_count()
     colour = colour_distance(features.colour_of(before.row), features.colour_of(shot.row))
     return phash, colour
-
-
-def _taken(meta: MediaMetadata | None) -> datetime | None:
-    return None if meta is None else meta.taken_at
 
 
 def _clean(text: str | None) -> str:

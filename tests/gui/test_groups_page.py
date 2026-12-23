@@ -54,7 +54,7 @@ def test_selecting_a_row_emits_the_group(qtbot: QtBot, worker: LibraryWorker) ->
     seen = shown(qtbot, page, worker)
     seen.clear()
     with qtbot.waitSignal(page.group_selected) as signal:
-        page.list.setCurrentIndex(page.model.index(3))
+        page.list.setCurrentIndex(page.list.model().index(3, 0))
     assert signal.args[0] is page.model.group_at(3)
     assert seen == [page.model.group_at(3)]
 
@@ -180,5 +180,6 @@ def test_empty_state_after_a_search_that_found_nothing(qtbot: QtBot, worker: Lib
 def test_a_failing_read_is_reported_and_does_not_loop(qtbot: QtBot, worker: LibraryWorker) -> None:
     page = make_page(qtbot, worker, "no-such-kind")
     page.refresh()
-    qtbot.waitUntil(lambda: "could not be read" in page.header.text(), timeout=WAIT_MS)
-    assert page.model.rowCount() == 0 and not page.model.has_more
+    # The count and the page are read one after the other, and both fail.
+    qtbot.waitUntil(lambda: not page.model.has_more, timeout=WAIT_MS)
+    assert "could not be read" in page.header.text() and page.model.rowCount() == 0

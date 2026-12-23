@@ -293,9 +293,9 @@ def test_it_follows_decisions_and_the_selected_group(qtbot: QtBot, page: ReviewP
     page.compare.set_current(0)
     page.buttons["reviewKeep"].click()  # the bar is still there
     assert "(your choice)" in shown(qtbot, page)
-    page.groups.list.setCurrentIndex(page.groups.model.index(1))
+    page.groups.list.setCurrentIndex(page.groups.list.model().index(1, 0))
     if "IMG_0001.jpg" in shown(qtbot, page):
-        page.groups.list.setCurrentIndex(page.groups.model.index(0))
+        page.groups.list.setCurrentIndex(page.groups.list.model().index(0, 0))
     assert "one.jpg" in shown(qtbot, page)
 
 
@@ -447,7 +447,7 @@ def test_videos_and_sounds_are_explained_in_arabic(
     page = make_page(qtbot, worker, kind)
     press(qtbot, page, W)
     for row in range(page.groups.model.rowCount()):
-        page.groups.list.setCurrentIndex(page.groups.model.index(row))
+        page.groups.list.setCurrentIndex(page.groups.list.model().index(row, 0))
         text = shown(qtbot, page)
         assert text and "{" not in text
         _no_english(page, text)

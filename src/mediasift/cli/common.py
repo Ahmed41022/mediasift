@@ -84,10 +84,14 @@ def configure_logging(env: Env) -> None:
 def open_library(*, write: bool = True) -> Library:
     """Open the library the user chose, and apply the logging options."""
     env = env_of()
-    library = Library.open(env.library, write=write)
+    library = Library.open(env.library, write=write, on_upgrade=_say_upgrading)
     if env.debug or env.verbose > 1:
         logging.getLogger("mediasift").setLevel(logging.DEBUG)
     return library
+
+
+def _say_upgrading() -> None:
+    say("Upgrading the library to this version. This happens once and may take a minute.")
 
 
 def say(text: str = "") -> None:

@@ -25,12 +25,14 @@ from mediasift.hashing.perceptual import (
     FEATURE_WHASH,
     PERCEPTUAL_VERSION,
     PerceptualMeta,
+    colour_distance,
 )
 from mediasift.jobs.context import CancelToken, JobContext, Progress
 from mediasift.match.exact import ExactMatcher
 from mediasift.match.similar import (
     PRESETS,
     STAGE_GROUPS,
+    ImageFeatures,
     SimilarImageMatcher,
     SimilarResult,
     Thresholds,
@@ -49,6 +51,27 @@ from tests.media.images import (
 
 SIZE = (320, 240)
 SEEDS = range(15)
+
+
+def test_colour_distances_are_those_of_one_pair_at_a_time() -> None:
+    """The very same numbers, as they are stored and compared with a limit: near and far
+    pairs, grey pictures, flat ones."""
+    rng = np.random.default_rng(4)
+    colour = rng.integers(0, 256, (400, 48), dtype=np.uint8)
+    colour[200:300] = np.clip(colour[:100].astype(int) + rng.integers(-9, 10, (100, 48)), 0, 255)
+    colour[::7, 16:] = 128 + rng.integers(-3, 5, (len(colour[::7]), 32))
+    colour[::11, :16] = 90
+    nothing = np.zeros(len(colour), dtype=np.uint64)
+    flags = np.zeros(len(colour), dtype=np.bool_)
+    ids = np.arange(len(colour), dtype=np.int64)
+    features = ImageFeatures(ids, nothing, nothing, nothing, nothing, colour, flags, flags)
+    a, b = rng.integers(0, 400, 3000), rng.integers(0, 400, 3000)
+    a[:100], b[:100] = np.arange(100), np.arange(200, 300)
+    one_by_one = [
+        colour_distance(features.colour_of(x), features.colour_of(y))
+        for x, y in zip(a, b, strict=True)
+    ]
+    assert features.colour_distances(a, b).tolist() == one_by_one
 
 
 def similar(db: Database, threshold: int | str = "normal", **options: bool) -> SimilarResult:
@@ -342,6 +365,20 @@ def test_star_members_must_be_compatible() -> None:
     edges = graph((1, 2, 1), (1, 3, 2), (1, 4, 3))
     stars = star_groups(edges, compatible=lambda a, b: {a, b} != {2, 3})
     assert [(s.centre, [m for m, _ in s.members]) for s in stars] == [(1, [2, 4])]
+
+
+def test_grouping_stops_at_the_next_picture_after_a_cancel() -> None:
+    edges = graph(*((1, other, 1) for other in range(2, 40)))
+    cancel, asked = CancelToken(), []
+
+    def compatible(a: int, b: int) -> bool:
+        asked.append((a, b))
+        cancel.cancel()
+        return True
+
+    with pytest.raises(JobCancelled):
+        star_groups(edges, compatible, cancel)
+    assert len(asked) == 1
 
 
 def test_thresholds() -> None:

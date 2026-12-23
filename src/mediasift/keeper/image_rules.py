@@ -28,6 +28,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
 
@@ -196,10 +197,8 @@ class _Detail:
     repetition: float
 
 
-def _decode_detail(value: bytes | None) -> _Detail | None:
+def _decoded(value: bytes) -> _Detail:
     count = _LEVELS[0] * _LEVELS[1]
-    if value is None or len(value) != count + 4:
-        return None
     steps = np.frombuffer(value, dtype=np.uint8, count=count).reshape(_LEVELS)
     levels = steps / _STEPS_PER_DB + _LOWEST_DB
     return _Detail(levels, struct.unpack("<f", value[count:])[0])
@@ -333,7 +332,7 @@ def _unsettled(
                 continue
             for one in ids:
                 for other in ids:
-                    if one != other and _can_testify(metadata[one], metadata[other]):
+                    if one != other and _could_testify(metadata[one], metadata[other]):
                         found[one] = found[other] = size
     return found
 
@@ -403,14 +402,31 @@ _REPEATED = (0.25, 0.6)
 _DOUBTFUL = (0.5, 0.8)
 
 
-def _can_testify(witness: MediaMetadata, other: MediaMetadata) -> bool:
-    """Whether ``witness`` could show that ``other``, of the same size, lacks detail.
+@dataclass(frozen=True, slots=True)
+class _Exhibit:
+    """What :func:`detail_shares` knows of a picture: its size, what was measured, whether its
+    detail is its own (``_FAITHFUL_CODECS``), and the camera facts it has."""
 
-    A picture with camera facts that the witness has lost is not made from it.
-    """
-    if (witness.codec or "").upper() not in _FAITHFUL_CODECS:
-        return False
-    return not _all_facts(other) > _all_facts(witness)
+    size: tuple[int, int]
+    detail: bytes
+    faithful: bool
+    facts: frozenset[str]
+
+    def can_testify(self, other: frozenset[str]) -> bool:
+        """Whether this picture could show that one of the same size with the ``other`` facts
+        lacks detail. One with camera facts that the witness has lost is not made from it."""
+        return self.faithful and not other > self.facts
+
+
+def _could_testify(witness: MediaMetadata, other: MediaMetadata) -> bool:
+    """``_Exhibit.can_testify`` before anything was measured."""
+    size = (witness.width or 0, witness.height or 0)
+    exhibit = _Exhibit(size, b"", _is_faithful(witness), _all_facts(witness))
+    return exhibit.can_testify(_all_facts(other))
+
+
+def _is_faithful(meta: MediaMetadata) -> bool:
+    return (meta.codec or "").upper() in _FAITHFUL_CODECS
 
 
 def detail_shares(group: Sequence[Candidate]) -> list[float]:
@@ -424,42 +440,76 @@ def detail_shares(group: Sequence[Candidate]) -> list[float]:
     A picture *larger* than all others cannot be judged: a soft original beside a small copy
     looks the same as an enlargement of that copy.
     """
+    return list(_shares(tuple(_exhibit(candidate) for candidate in group)))
+
+
+def _exhibit(candidate: Candidate) -> _Exhibit | None:
+    size, detail = _pixels(candidate), candidate.features.get(FEATURE_DETAIL)
+    meta = candidate.metadata
+    if size is None or meta is None or _is_raw(candidate) or detail is None:
+        return None
+    if len(detail) != _LEVELS[0] * _LEVELS[1] + 4:
+        return None  # empty for a picture too small to say, or damaged
+    return _Exhibit(size, detail, _is_faithful(meta), _all_facts(meta))
+
+
+_PAIRS_AT_ONCE = 512
+
+
+@lru_cache(maxsize=16)  # two rules ask about each group, one after the other
+def _shares(group: tuple[_Exhibit | None, ...]) -> tuple[float, ...]:
     shares = [1.0] * len(group)
-    by_size: dict[tuple[int, int], list[tuple[int, MediaMetadata, _Detail]]] = defaultdict(list)
-    for i, candidate in enumerate(group):
-        size, detail = _pixels(candidate), _decode_detail(candidate.features.get(FEATURE_DETAIL))
-        if size and detail and candidate.metadata and not _is_raw(candidate):
-            by_size[size].append((i, candidate.metadata, detail))
+    by_size: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for i, exhibit in enumerate(group):
+        if exhibit is not None:
+            by_size[exhibit.size].append(i)
     for alike in by_size.values():
+        if len(alike) < 2:
+            continue
+        exhibits = {i: exhibit for i in alike if (exhibit := group[i]) is not None}
+        details = {i: _decoded(exhibit.detail) for i, exhibit in exhibits.items()}
         # The most detailed ones say it all; asking all would take long in a very large group.
-        witnesses = sorted(alike, key=lambda item: -float(item[2].levels[:, 2:].mean()))
-        for i, meta, detail in alike:
-            for j, witness_meta, witness in witnesses[:_WITNESSES]:
-                if i != j and _can_testify(witness_meta, meta):
-                    shares[i] = min(shares[i], _share_beside(detail, witness))
-    return shares
+        witnesses = sorted(alike, key=lambda i: -float(details[i].levels[:, 2:].mean()))
+        pairs = [
+            (i, j)
+            for i in alike
+            for j in witnesses[:_WITNESSES]
+            if i != j and exhibits[j].can_testify(exhibits[i].facts)
+        ]
+        for start in range(0, len(pairs), _PAIRS_AT_ONCE):
+            some = pairs[start : start + _PAIRS_AT_ONCE]
+            found = _shares_beside([details[i] for i, _ in some], [details[j] for _, j in some])
+            for (i, _), share in zip(some, found, strict=True):
+                shares[i] = min(shares[i], share)
+    return tuple(shares)
 
 
-def _share_beside(one: _Detail, witness: _Detail) -> float:
-    if _repeats(witness, one, _DOUBTFUL):
-        return 1.0
-    if _repeats(one, witness, _REPEATED):
-        return 0.5  # Enlarged without smoothing; from which size does not show.
-    mine = np.maximum(one.levels, _FLOOR_DB)
-    theirs = np.maximum(witness.levels, _FLOOR_DB)
-    lead = theirs - mine
-    coarse = lead[:, :2].mean(axis=1)
+def _shares_beside(ones: Sequence[_Detail], witnesses: Sequence[_Detail]) -> list[float]:
+    """The share of each picture beside its witness; all in one go, as there are many."""
+    mine = np.maximum(np.stack([one.levels for one in ones]), _FLOOR_DB)
+    theirs = np.maximum(np.stack([witness.levels for witness in witnesses]), _FLOOR_DB)
+    lead = theirs - mine  # (pairs, cells, waves)
+    coarse = lead[:, :, :2].mean(axis=2)
     # A picture with more contrast is ahead everywhere: that is not detail.
-    contrast = float(np.median(coarse[np.argsort(-theirs[:, 0], kind="stable")[:_LEAD_CELLS]]))
+    strongest = np.argsort(-theirs[:, :, 0], axis=1, kind="stable")[:, :_LEAD_CELLS]
+    contrast = np.median(np.take_along_axis(coarse, strongest, axis=1), axis=1)[:, None]
     same = np.abs(coarse - contrast) <= _SAME_DB
-    for cut in _CUTS:
-        real = same & (theirs[:, cut - 1 :].mean(axis=1) >= _REAL_DB)
-        fine = lead[:, cut - 1 :] - max(contrast, 0.0)
-        ahead = real & (fine.mean(axis=1) >= _LEAD_DB) & (fine.min(axis=1) >= _LEAD_EACH_DB)
-        enough = max(_LEAD_CELLS, _LEAD_SHARE * np.count_nonzero(real))
-        if np.count_nonzero(ahead) >= enough:
-            return cut / _BLOCK
-    return 1.0
+    shares = np.ones(len(ones))
+    for cut in reversed(_CUTS):  # the lowest that shows it counts
+        real = same & (theirs[:, :, cut - 1 :].mean(axis=2) >= _REAL_DB)
+        fine = lead[:, :, cut - 1 :] - np.maximum(contrast, 0.0)[:, :, None]
+        ahead = real & (fine.mean(axis=2) >= _LEAD_DB) & (fine.min(axis=2) >= _LEAD_EACH_DB)
+        enough = np.maximum(_LEAD_CELLS, _LEAD_SHARE * np.count_nonzero(real, axis=1))
+        shares[np.count_nonzero(ahead, axis=1) >= enough] = cut / _BLOCK
+    return [
+        1.0
+        if _repeats(witness, one, _DOUBTFUL)
+        # Enlarged without smoothing; from which size does not show.
+        else 0.5
+        if _repeats(one, witness, _REPEATED)
+        else float(share)
+        for one, witness, share in zip(ones, witnesses, shares, strict=True)
+    ]
 
 
 def _real_pixels(log_pixels: float, share: float) -> float:

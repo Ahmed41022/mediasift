@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import shutil
+from collections.abc import Iterable
+from dataclasses import fields, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from mediasift.core.types import MatchGroup, MatchKind, Root
+from mediasift.core.errors import JobCancelled
+from mediasift.core.types import MatchGroup, MatchKind, MediaMetadata, Root
+from mediasift.db.connection import Database
 from mediasift.db.matches import MatchesRepo
+from mediasift.db.metadata import MetadataRepo
 from mediasift.jobs.context import JobContext
+from mediasift.match import bursts as bursts_module
 from mediasift.match.bursts import BurstMatcher, BurstResult
 from mediasift.match.exact import ExactMatcher
-from mediasift.match.similar import SimilarImageMatcher
+from mediasift.match.similar import ImageFeatures, SimilarImageMatcher
 from tests.match.library import Library
 from tests.media.images import build_exif, save_jpeg, scene, similar_scene
 
@@ -148,6 +154,57 @@ def test_copies_count_once_and_similar_groups_are_independent(lib: Library, root
     assert [name.split("/")[1] for name in burst] == ["IMG_0.jpg", "IMG_1.jpg", "IMG_2.jpg"]
     assert len({name.split("/")[0] for name in burst}) == 1
     assert list(MatchesRepo(lib.db).iter_groups(MatchKind.SIMILAR_IMAGE)) == similar_before
+
+
+def test_pictures_looked_at_in_parts_give_the_same_bursts(
+    lib: Library, root: Root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy with the lowest id counts, also when the others come in a later part, and
+    whatever the order of the features."""
+    for n in range(3):
+        shoot(root.path / "camera", f"IMG_{n}.jpg", 9, 6 * n, n)
+    shutil.copytree(root.path / "camera", root.path / "backup")
+    lib.index(root)
+    ExactMatcher(lib.db).run(JobContext())
+    bursts(lib)
+    whole = [group.members for group in stored(lib)]
+    load = bursts_module.load_image_features
+
+    def turned_round(db: Database, job: JobContext) -> ImageFeatures:
+        found = load(db, job)
+        names = [field.name for field in fields(found)]
+        return replace(found, **{name: getattr(found, name)[::-1] for name in names})
+
+    monkeypatch.setattr(bursts_module, "load_image_features", turned_round)
+    monkeypatch.setattr(bursts_module, "_TOGETHER", 2)
+    bursts(lib)
+    assert [group.members for group in stored(lib)] == whole
+    ids = sorted(record.id for record in lib.records(root).values())
+    assert sorted(member.file_id for member in whole[0]) == ids[:3]
+
+
+def test_a_cancel_is_answered_between_two_parts(
+    lib: Library, root: Root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(4):
+        shoot(root.path, f"IMG_{n}.jpg", 9, 6 * n, n)
+    lib.index(root)
+    bursts(lib)
+    before = stored(lib)
+    job, parts = JobContext(), []
+    get_many = bursts_module.MetadataRepo.get_many
+
+    def counted(repo: MetadataRepo, file_ids: Iterable[int]) -> dict[int, MediaMetadata]:
+        parts.append(1)
+        job.cancel.cancel()
+        return get_many(repo, file_ids)
+
+    monkeypatch.setattr(bursts_module.MetadataRepo, "get_many", counted)
+    monkeypatch.setattr(bursts_module, "_TOGETHER", 1)
+    with pytest.raises(JobCancelled):
+        BurstMatcher(lib.db, workers=2).run(job)
+    assert len(parts) == 1
+    assert stored(lib) == before != []
 
 
 def test_negative_gap_is_refused(lib: Library) -> None:

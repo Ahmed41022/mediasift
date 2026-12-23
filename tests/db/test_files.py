@@ -297,9 +297,10 @@ def test_pages_never_sort(files: FilesRepo, db: Database, root: Root) -> None:
     list(files.iter_present([MediaType.IMAGE]))
     list(features.iter_lacking("full", 1, [MediaType.IMAGE], repeated_sizes_only=True))
     list(features.iter_groups("full", 1, [MediaType.IMAGE]))
+    list(features.iter_together(["ahash", "phash"], 1, [MediaType.IMAGE]))
     db._conn.set_trace_callback(None)
     paged = [sql for sql in statements if "LIMIT" in sql]
-    assert len(paged) == 4
+    assert len(paged) == 5
     for sql in paged:
         plans += [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {sql}")]
     assert not [line for line in plans if "TEMP B-TREE" in line]

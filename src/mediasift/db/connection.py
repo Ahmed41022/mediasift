@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
@@ -26,6 +26,9 @@ LOCK_FILE = "library.lock"
 BACKUP_FOLDER = "backups"
 BUSY_TIMEOUT_MS = 10_000
 MIN_SQLITE = (3, 37, 0)  # STRICT tables
+CACHE_KIB = 64 * 1024
+"""Memory SQLite may keep pages in, taken only as they are read. With its default of 2 MB, the
+files of 100,000 (some 40 MB with their indexes) were read from the system again and again."""
 
 # Far beyond the text in the lock file, which Windows would otherwise make unreadable.
 _LOCK_OFFSET = 1 << 30
@@ -109,20 +112,26 @@ class Database:
         *,
         write: bool = True,
         migrations: Sequence[Migration] | None = None,
+        on_upgrade: Callable[[], None] | None = None,
     ) -> Database:
         """Open the library in ``directory``.
 
         Writing creates and upgrades it and raises LibraryBusy when another process writes.
+        ``on_upgrade`` is called just before an existing library is upgraded.
         Reading needs an existing library with the current schema.
         """
         if sqlite3.sqlite_version_info < MIN_SQLITE:
             raise LibraryError(f"SQLite {sqlite3.sqlite_version} is too old, 3.37 is needed")
         folder = Path(os.path.abspath(directory))  # noqa: PTH100
         steps = migrate.load_migrations() if migrations is None else migrations
-        return cls._open_writer(folder, steps) if write else cls._open_reader(folder, steps)
+        if write:
+            return cls._open_writer(folder, steps, on_upgrade)
+        return cls._open_reader(folder, steps)
 
     @classmethod
-    def _open_writer(cls, folder: Path, steps: Sequence[Migration]) -> Database:
+    def _open_writer(
+        cls, folder: Path, steps: Sequence[Migration], on_upgrade: Callable[[], None] | None
+    ) -> Database:
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -133,7 +142,7 @@ class Database:
             try:
                 with _as_library_errors():
                     _configure_writer(conn)
-                    migrate.upgrade(conn, steps, folder / BACKUP_FOLDER)
+                    migrate.upgrade(conn, steps, folder / BACKUP_FOLDER, on_upgrade)
             except BaseException:
                 conn.close()
                 raise
@@ -151,6 +160,7 @@ class Database:
         try:
             with _as_library_errors():
                 conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute(f"PRAGMA cache_size = -{CACHE_KIB}")
                 done = migrate.verify(conn, steps)
             if not done:
                 raise LibraryError(f"there is no library in {folder}")
@@ -256,6 +266,7 @@ def _configure_writer(conn: sqlite3.Connection) -> None:
         raise LibraryError("the library folder does not support SQLite's WAL; use a local disk")
     conn.execute("PRAGMA synchronous = FULL")
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute(f"PRAGMA cache_size = -{CACHE_KIB}")
 
 
 @contextmanager

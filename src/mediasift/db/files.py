@@ -15,6 +15,7 @@ from typing import Any
 from mediasift.core import paths
 from mediasift.core.errors import LibraryError
 from mediasift.core.paths import StrPath
+from mediasift.core.storage import Disk, Disks, StorageKind
 from mediasift.core.types import FileRecord, FileSignature, FileStatus, MediaType
 from mediasift.db._util import PAGE_SIZE, chunked, marks, to_signed, to_unsigned
 from mediasift.db.connection import Database
@@ -24,6 +25,7 @@ RECORD_COLUMNS = (
     "f.id, f.root_id, f.rel_path, f.media_type, f.size, f.mtime_ns, f.dev, f.inode, f.nlink,"
     " f.status"
 )
+_SLOW = frozenset({StorageKind.HDD, StorageKind.NETWORK})
 # Condition on files "f": nothing outside enabled roots is ever matched or touched.
 ENABLED = "EXISTS (SELECT 1 FROM roots r WHERE r.id = f.root_id AND r.enabled = 1)"
 
@@ -144,27 +146,34 @@ class FilesRepo:
         """Known files that may be a file moved from another volume."""
         return self._records("f.size = ? AND f.mtime_ns = ?", [size, mtime_ns])
 
-    def in_folder(self, root_id: int, folder: StrPath) -> list[FileRecord]:
-        """Known files directly in one folder of a root (``.`` is the root), whatever their status.
+    def names_in_folder(self, root_id: int, folder: StrPath) -> list[tuple[int, str]]:
+        """Id and name of the known files directly in one folder of a root (``.`` is the root),
+        whatever their status, by id.
 
         Found by a range of the indexed key, then the folder is compared exactly: two folders
-        whose names differ only by NFC or case share keys, and subfolders share the prefix.
+        whose names differ only by NFC or case share keys, and subfolders share the prefix. Only
+        names, as a folder of thousands is often read for the sake of one or two of its files.
         """
         rel = Path(folder)
+        separator = os.fsencode(os.sep)
         if rel.parts:
             root = self._roots.get(root_id)
-            prefix = paths.path_key(rel, case_sensitive=root.case_sensitive) + b"/"
+            key = paths.path_key(rel, case_sensitive=root.case_sensitive) + b"/"
             # Every key that starts with "<folder>/" sorts before "<folder>0" ("0" follows "/").
             where = "f.root_id = ? AND f.rel_key >= ? AND f.rel_key < ?"
-            params: list[Any] = [root_id, prefix, prefix[:-1] + b"0"]
+            params: list[Any] = [root_id, key, key[:-1] + b"0"]
+            above = paths.path_to_bytes(rel) + separator
         else:
             where = "f.root_id = ? AND instr(f.rel_key, x'2f') = 0"
             params = [root_id]
-        exact = paths.path_to_bytes(rel)
+            above = b""
+        rows = self._db.execute(
+            f"SELECT f.id, f.rel_path FROM files f WHERE {where} ORDER BY f.id", params
+        ).fetchall()
         return [
-            record
-            for record in self._records(where, params)
-            if paths.path_to_bytes(record.rel_path.parent) == exact
+            (file_id, os.fsdecode(raw[len(above) :]))
+            for file_id, raw in rows
+            if raw.startswith(above) and separator not in raw[len(above) :]
         ]
 
     def iter_root(self, root_id: int, *, page_size: int = PAGE_SIZE) -> Iterator[FileRecord]:
@@ -183,24 +192,69 @@ class FilesRepo:
         yield from self.iter_where(where, params, page_size=page_size)
 
     def iter_where(
-        self, where: str, params: dict[str, Any], *, page_size: int = PAGE_SIZE
+        self,
+        where: str,
+        params: dict[str, Any],
+        *,
+        page_size: int = PAGE_SIZE,
+        mix_disks: bool = False,
     ) -> Iterator[FileRecord]:
-        """Files matching a condition, for the other repositories."""
-        build = RecordBuilder(self._db)
+        """Files matching a condition, by id, for the other repositories.
+
+        ``mix_disks``: for files that will be read. A scan gives the files of one root their ids
+        before those of the next, so two hard disks would be read one after the other. From the
+        second page on, files of different disks then come in turn, those of one disk still by
+        id. The first page is enough for whoever has little to read, and asks no disk anything.
+        """
+        after, build = 0, RecordBuilder(self._db)
+        while True:
+            rows = self._page(where, params, after, page_size)
+            yield from map(build, rows)
+            if len(rows) < page_size:
+                return
+            after = rows[-1][0]
+            if mix_disks:
+                break
+        walks = [
+            self._walk(f"({where}){of_disk}", params, after, page_size) for of_disk in self._disks()
+        ]
+        while walks:
+            for walk in tuple(walks):
+                row = next(walk, None)
+                if row is None:
+                    walks.remove(walk)
+                else:
+                    yield build(row)
+
+    def _walk(
+        self, where: str, params: dict[str, Any], after: int, page_size: int
+    ) -> Iterator[tuple[Any, ...]]:
+        while rows := self._page(where, params, after, page_size):
+            yield from rows
+            if len(rows) < page_size:
+                return
+            after = rows[-1][0]
+
+    def _page(
+        self, where: str, params: dict[str, Any], after: int, page_size: int
+    ) -> list[tuple[Any, ...]]:
         # NOT INDEXED: walk by id. Any other index would need a sort for every page.
         sql = (
             f"SELECT {RECORD_COLUMNS} FROM files f NOT INDEXED"
             f" WHERE f.id > :after AND ({where}) ORDER BY f.id LIMIT :limit"
         )
-        after = 0
-        while True:
-            page = {**params, "after": after, "limit": page_size}
-            rows = self._db.execute(sql, page).fetchall()
-            for row in rows:
-                yield build(row)
-            if len(rows) < page_size:
-                return
-            after = rows[-1][0]
+        return self._db.execute(sql, {**params, "after": after, "limit": page_size}).fetchall()
+
+    def _disks(self) -> list[str]:
+        """A condition for the files of each disk, or one that lets all through when there is
+        nothing to gain: with a single disk, or only fast ones, which are all read at once."""
+        disks = Disks()
+        roots: dict[Disk, list[int]] = {}
+        for root in self._roots.list(enabled_only=True):
+            roots.setdefault(disks.of(root.path), []).append(root.id)
+        if len(roots) < 2 or not any(disk.kind in _SLOW for disk in roots):
+            return [""]
+        return [f" AND f.root_id IN ({', '.join(map(str, ids))})" for ids in roots.values()]
 
     def stats(self, *, enabled_only: bool = True) -> list[TypeStats]:
         """Counts and bytes by media type and status."""

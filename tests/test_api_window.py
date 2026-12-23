@@ -46,6 +46,41 @@ def test_group_returns_one_stored_group(library: Library, tmp_path: Path) -> Non
         library.group(10**9)
 
 
+def test_the_tally_is_that_of_every_group_in_turn(library: Library, tmp_path: Path) -> None:
+    pytest.importorskip("PySide6")
+    from mediasift.gui.review import Tally, read_tally, tally_of
+    from mediasift.jobs.context import JobContext
+
+    def in_turn() -> Tally:
+        total = Tally()
+        for group in library.iter_groups():
+            total = total + tally_of(group)
+        return total
+
+    assert library.decision_tally() == api.DecisionTally(0, 0, 0)
+    tree: Expected = build_tree(tmp_path / "media")
+    path = tree.duplicate_groups[0].paths[1]
+    path.with_stem(f"{path.stem} linked").hardlink_to(path)
+    library.add_root(tree.root)
+    library.scan()
+    library.find_exact()
+    assert library.decision_tally() == api.DecisionTally(0, 0, 0)
+    library.suggest()
+    group = next(g for g in library.iter_groups() if any(m.hardlink_of for m in g.members))
+    # A name of a hard-linked file that is to go frees nothing; an undecided file is no choice.
+    for member in group.members:
+        library.decide(group.id, member.file_id, "remove")
+    other = next(g for g in library.iter_groups() if g.id != group.id)
+    for member in other.members:
+        library.decide(other.id, member.file_id, "undecided")
+    found = read_tally(api.EXACT)(library, JobContext())
+    assert found == in_turn()
+    assert found.groups == library.count_groups().groups - 1 and found.files > 1 < found.size
+    assert library.decision_tally(api.SIMILAR) == api.DecisionTally(0, 0, 0)
+    with pytest.raises(ConfigError):
+        library.decision_tally("nothing")
+
+
 def test_count_groups_by_kind(library: Library, tmp_path: Path) -> None:
     empty = library.count_groups(api.SIMILAR)
     assert (empty.groups, empty.reclaimable_bytes, empty.searched_at) == (0, 0, None)

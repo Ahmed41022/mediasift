@@ -19,9 +19,11 @@ Their exact copies are still found by the exact matcher.
 
 Pairs of identical files (equal full hashes, as the exact matcher stores them) are not
 counted as similar: they are the exact matcher's groups, and a similar group made of two
-copies would offer the same removal twice. Copies can still end up in one similar group
-through a third picture both look like; ``include_exact=True`` counts them as well. Files
-whose full hash was never computed (the exact matcher has not run) are not recognised.
+copies would offer the same removal twice. They are left out before their colours are compared,
+as a file with thousands of copies has millions of such pairs. Copies can still end up in one
+similar group through a third picture both look like; ``include_exact=True`` counts them as
+well. Files whose full hash was never computed (the exact matcher has not run) are not
+recognised.
 
 The pmeta ``full_phash`` is not used for grouping: confirming a pair needs dHash and wHash of
 the same area too, and only the trimmed area has those. Trimming is what lets a screenshot
@@ -46,18 +48,21 @@ from mediasift.db.matches import MatchesRepo, MatchRun
 from mediasift.hashing.exact import FEATURE_FULL, FULL_VERSION
 from mediasift.hashing.images import ImageFeatureSummary, ReaderLookup, ensure_image_features
 from mediasift.hashing.perceptual import (
+    CHROMA_SCALE,
+    COLOUR_GRID,
     FEATURE_AHASH,
     FEATURE_COLOUR,
     FEATURE_DHASH,
     FEATURE_PHASH,
     FEATURE_PMETA,
     FEATURE_WHASH,
+    GRAY_CHROMA,
+    LUMA_FLOOR,
     PERCEPTUAL_VERSION,
     PerceptualMeta,
-    colour_distance,
     to_uint64_array,
 )
-from mediasift.jobs.context import JobContext
+from mediasift.jobs.context import CancelToken, JobContext
 from mediasift.match.index import HashIndex
 from mediasift.readers.registry import reader_for as default_reader_for
 
@@ -135,6 +140,21 @@ class ImageFeatures:
     def colour_of(self, row: int) -> bytes:
         return bytes(self.colour[row].tobytes())
 
+    def colour_distances(self, a: _Rows, b: _Rows) -> NDArray[np.float64]:
+        """:func:`perceptual.colour_distance` of row pairs, the very same numbers.
+
+        One pair at a time it was most of the time of a search: pictures of one place have
+        hashes that are close by the thousands.
+        """
+        luma_a, chroma_a = _colour_planes(self.colour[a])
+        luma_b, chroma_b = _colour_planes(self.colour[b])
+        found = np.sqrt(np.mean((luma_a - luma_b) ** 2, axis=1))
+        strongest = np.minimum(np.abs(chroma_a).max(axis=(1, 2)), np.abs(chroma_b).max(axis=(1, 2)))
+        apart = chroma_a - chroma_b
+        chroma = np.sqrt(apart[:, 0] ** 2 + apart[:, 1] ** 2).mean(axis=1) / CHROMA_SCALE
+        distances: NDArray[np.float64] = np.where(strongest <= GRAY_CHROMA, found, found + chroma)
+        return distances
+
     def hash_distances(self, a: _Rows, b: _Rows) -> NDArray[np.uint8]:
         """dHash, pHash and wHash distances of row pairs, shape (3, pairs)."""
         return np.stack(
@@ -142,48 +162,50 @@ class ImageFeatures:
         )
 
 
+def _colour_planes(colour: NDArray[np.uint8]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Of every colour signature: the brightness grid with mean 0 and spread 1, and the two
+    colour grids, as offsets from grey."""
+    cells = COLOUR_GRID * COLOUR_GRID
+    planes = colour.astype(np.float64).reshape(-1, 3, cells)
+    luma = planes[:, 0]
+    spread = np.maximum(luma.std(axis=1, keepdims=True), LUMA_FLOOR)
+    return (luma - luma.mean(axis=1, keepdims=True)) / spread, planes[:, 1:] - 128.0
+
+
 def load_image_features(db: Database, job: JobContext) -> ImageFeatures:
     """Read the stored features into arrays; pictures lacking any of them are left out."""
-    repo = FeaturesRepo(db)
+    names = (
+        FEATURE_PMETA,
+        FEATURE_AHASH,
+        FEATURE_DHASH,
+        FEATURE_PHASH,
+        FEATURE_WHASH,
+        FEATURE_COLOUR,
+    )
+    rows = FeaturesRepo(db).iter_together(names, PERCEPTUAL_VERSION, [MediaType.IMAGE])
+    ids: list[int] = []
+    metas: list[tuple[bool, bool]] = []
+    # One run of bytes for each feature: a list of a value for each picture takes ten times more.
+    columns = [bytearray() for _ in names[1:]]
     with job.stage(STAGE_LOAD) as stage:
-        columns: dict[str, tuple[NDArray[np.int64], list[bytes]]] = {}
-        for feature in (
-            FEATURE_PMETA,
-            FEATURE_AHASH,
-            FEATURE_DHASH,
-            FEATURE_PHASH,
-            FEATURE_WHASH,
-            FEATURE_COLOUR,
-        ):
-            ids: list[int] = []
-            values: list[bytes] = []
-            for file_id, value in repo.iter_values(feature, PERCEPTUAL_VERSION, [MediaType.IMAGE]):
-                ids.append(file_id)
-                values.append(value)
+        for file_id, (pmeta, *values) in rows:
             job.raise_if_cancelled()
-            id_array = np.array(ids, dtype=np.int64)
-            order = np.argsort(id_array, kind="stable")
-            columns[feature] = (id_array[order], [values[i] for i in order])
-        common = columns[FEATURE_PMETA][0]
-        for id_array, _ in columns.values():
-            common = np.intersect1d(common, id_array, assume_unique=True)
-
-        def pick(feature: str) -> list[bytes]:
-            id_array, values = columns[feature]
-            rows = np.searchsorted(id_array, common)
-            return [values[row] for row in rows]
-
-        metas = [PerceptualMeta.from_bytes(value) for value in pick(FEATURE_PMETA)]
-        colour = b"".join(pick(FEATURE_COLOUR))
+            meta = PerceptualMeta.from_bytes(pmeta)
+            ids.append(file_id)
+            metas.append((meta.trimmed, meta.low_detail))
+            for column, value in zip(columns, values, strict=True):
+                column += value
+        ahash, dhash, phash, whash = (to_uint64_array([bytes(c)]) for c in columns[:4])
+        flags = np.array(metas, dtype=np.bool_).reshape(-1, 2)
         features = ImageFeatures(
-            ids=common,
-            ahash=to_uint64_array(pick(FEATURE_AHASH)),
-            dhash=to_uint64_array(pick(FEATURE_DHASH)),
-            phash=to_uint64_array(pick(FEATURE_PHASH)),
-            whash=to_uint64_array(pick(FEATURE_WHASH)),
-            colour=np.frombuffer(colour, dtype=np.uint8).reshape(len(common), -1),
-            trimmed=np.array([meta.trimmed for meta in metas], dtype=np.bool_),
-            low_detail=np.array([meta.low_detail for meta in metas], dtype=np.bool_),
+            ids=np.array(ids, dtype=np.int64),
+            ahash=ahash,
+            dhash=dhash,
+            phash=phash,
+            whash=whash,
+            colour=np.frombuffer(bytes(columns[4]), dtype=np.uint8).reshape(len(ids), -1),
+            trimmed=flags[:, 0],
+            low_detail=flags[:, 1],
         )
         stage.advance(len(features))
     return features
@@ -203,6 +225,7 @@ class Star:
 def star_groups(
     edges: Mapping[int, Mapping[int, float]],
     compatible: Callable[[int, int], bool] = lambda a, b: True,
+    cancel: CancelToken | None = None,
 ) -> list[Star]:
     """Greedy star clustering of a graph of confirmed pairs, so that similarity cannot chain.
 
@@ -210,8 +233,10 @@ def star_groups(
     smallest node) becomes a centre; its ungrouped neighbours join it, closest first, when
     ``compatible`` with every member already in. Repeat until no node has an ungrouped
     neighbour. Every member is confirmed against the centre, and a long chain of small steps
-    never becomes one group. ``edges`` must be symmetric.
+    never becomes one group. ``edges`` must be symmetric. ``cancel`` is asked for every
+    node and every neighbour.
     """
+    asked = cancel if cancel is not None else CancelToken()
     grouped: set[int] = set()
 
     def key(node: int) -> tuple[int, float, int]:
@@ -222,6 +247,7 @@ def star_groups(
     heapq.heapify(heap)
     stars: list[Star] = []
     while heap:
+        asked.raise_if_cancelled()
         entry = heapq.heappop(heap)
         node = entry[2]
         if node in grouped:
@@ -236,6 +262,7 @@ def star_groups(
         )
         members: list[tuple[int, float]] = []
         for distance, other in neighbours:
+            asked.raise_if_cancelled()
             if all(compatible(other, member) for member, _ in members):
                 members.append((other, distance))
         grouped.add(node)
@@ -350,6 +377,7 @@ class SimilarImageMatcher:
         index = HashIndex(usable.astype(np.int64), features.phash[usable])
         pairs = _Pairs()
         limits = self.thresholds
+        content = self._contents(features)
         with job.stage(STAGE_COMPARE, len(usable)) as stage:
             for first, second, _ in index.pair_chunks(limits.candidate_bits):
                 job.raise_if_cancelled()
@@ -357,29 +385,38 @@ class SimilarImageMatcher:
                 pairs.candidates += len(a)
                 distances = features.hash_distances(a, b)
                 votes = (distances <= limits.bits).sum(axis=0) >= 2
-                for row in np.flatnonzero(votes):
-                    left, right = int(a[row]), int(b[row])
-                    colour = colour_distance(features.colour_of(left), features.colour_of(right))
+                votes &= content[a] != content[b]
+                chosen = np.flatnonzero(votes)
+                colours = features.colour_distances(a[chosen], b[chosen])
+                for row, colour in zip(chosen.tolist(), colours.tolist(), strict=True):
                     if colour <= limits.colour:
                         hashes = tuple(int(d) for d in distances[:, row])
-                        pairs.add(left, right, (hashes[0], hashes[1], hashes[2]), colour)
+                        found = (hashes[0], hashes[1], hashes[2])
+                        pairs.add(int(a[row]), int(b[row]), found, colour)
             stage.advance(len(usable))
-        if not self._include_exact:
-            self._drop_copies(features, pairs)
         return pairs
 
-    def _drop_copies(self, features: ImageFeatures, pairs: _Pairs) -> None:
-        """Forget pairs of identical files: those are exact duplicates."""
-        rows = list(pairs.edges)
-        by_row = FeaturesRepo(self._db).get_many(
-            (int(features.ids[row]) for row in rows), FEATURE_FULL, FULL_VERSION
-        )
-        full = {row: by_row.get(int(features.ids[row])) for row in rows}
-        for a, b in list(pairs.evidence):
-            if full[a] is not None and full[a] == full[b]:
-                del pairs.evidence[(a, b)]
-                del pairs.edges[a][b]
-                del pairs.edges[b][a]
+    def _contents(self, features: ImageFeatures) -> NDArray[np.int64]:
+        """A number for each row, equal only for pictures known to be identical files.
+
+        Such pairs are exact duplicates and no business of this matcher. They are left out
+        before they are looked at: two thousand copies of one file are two million pairs.
+        """
+        numbers = -1 - np.arange(len(features), dtype=np.int64)
+        if self._include_exact:
+            return numbers
+        full = FeaturesRepo(self._db).iter_values(FEATURE_FULL, FULL_VERSION, [MediaType.IMAGE])
+        known: dict[bytes, int] = {}
+        ids, contents = [], []
+        for file_id, value in full:
+            ids.append(file_id)
+            contents.append(known.setdefault(value, len(known)))
+        hashed = np.array(ids, dtype=np.int64)
+        rows = np.searchsorted(features.ids, hashed)
+        here = np.flatnonzero(rows < len(features))
+        here = here[features.ids[rows[here]] == hashed[here]]
+        numbers[rows[here]] = np.array(contents, dtype=np.int64)[here]
+        return numbers
 
     # --- groups ---
 
@@ -390,7 +427,7 @@ class SimilarImageMatcher:
             rows = np.array([a]), np.array([b])
             return int((features.hash_distances(*rows) <= limits.member_bits).sum()) >= 2
 
-        stars = [s for s in star_groups(pairs.edges, compatible) if s.members]
+        stars = [s for s in star_groups(pairs.edges, compatible, job.cancel) if s.members]
         job.raise_if_cancelled()
         ids = (int(features.ids[row]) for star in stars for row in (star.centre, *_rows(star)))
         sizes = {

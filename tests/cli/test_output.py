@@ -17,6 +17,8 @@ from rich.console import Console
 import mediasift
 from mediasift.api import Progress
 from mediasift.cli.progress import ProgressBar, job_context
+from mediasift.db.connection import Database
+from mediasift.db.migrate import load_migrations
 from mediasift.report import ReportGroup, ReportMember, human_size, write_csv, write_html
 from tests.media.tree import ARABIC_DIR, Expected
 
@@ -207,3 +209,15 @@ def test_job_context_is_cancelled_by_sigint_and_restores_the_handler() -> None:
         signal.raise_signal(signal.SIGINT)
         assert job.cancelled
     assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_the_upgrade_of_an_older_library_is_announced(tmp_path: Path) -> None:
+    """On stderr, so that the one document on stdout stays whole."""
+    library = tmp_path / "lib"
+    Database.open(library, migrations=load_migrations()[:-1]).close()
+    first = mediasift_process(library, "--json", "dupes")
+    again = mediasift_process(library, "--json", "dupes")
+    assert b"Upgrading the library" in first.stderr
+    assert json.loads(first.stdout)["command"] == "dupes"
+    assert b"Upgrading" not in again.stderr
+    assert "upgraded the library" in (library / "mediasift.log").read_text(encoding="utf-8")

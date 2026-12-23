@@ -47,6 +47,7 @@ class LibraryWorker(QObject):
     is a quick read for a view, such as a page of groups.
     """
 
+    upgrading = Signal()  # an older library is upgraded before it is opened
     opened = Signal(object)  # the library folder (Path)
     open_failed = Signal(object)  # the exception
     job_started = Signal(int, str)  # task id, label
@@ -74,7 +75,8 @@ class LibraryWorker(QObject):
     @classmethod
     def for_path(cls, path: str | Path | None, parent: QObject | None = None) -> LibraryWorker:
         """A worker that opens the library in ``path`` (the default place when None)."""
-        return cls(lambda: Library.open(path), parent)
+        worker = cls(lambda: Library.open(path, on_upgrade=worker.upgrading.emit), parent)
+        return worker
 
     # --- life ---
 

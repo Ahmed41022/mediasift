@@ -10,6 +10,9 @@ from typing import Any
 from pytestqt.qtbot import QtBot
 
 from mediasift.api import JobCancelled, JobContext, Library, LibraryBusy, MediaSiftError, Progress
+from mediasift.db.connection import Database
+from mediasift.db.migrate import load_migrations
+from mediasift.gui.overview import OverviewPage
 from mediasift.gui.worker import LibraryWorker
 from tests.gui.conftest import WAIT_MS
 
@@ -213,3 +216,19 @@ def test_an_answer_to_a_half_deleted_page_is_dropped(qtbot: QtBot, worker: Libra
         worker.submit("bug", lambda _l, _j: 1, on_done=broken, quiet=True)
         qtbot.waitUntil(lambda: bool(caught), timeout=WAIT_MS)
     assert "a real bug" in str(caught[0][1])
+
+
+def test_the_window_says_that_an_older_library_is_upgraded(qtbot: QtBot, tmp_path: Path) -> None:
+    folder = tmp_path / "older"
+    Database.open(folder, migrations=load_migrations()[:-1]).close()
+    made = LibraryWorker.for_path(folder)
+    page = OverviewPage(made)
+    qtbot.addWidget(page)
+    with qtbot.waitSignals([made.upgrading, made.opened], timeout=WAIT_MS, order="strict"):
+        made.start()
+    try:
+        assert page.files_label.text().startswith("Upgrading the library")
+        page.refresh()
+        qtbot.waitUntil(lambda: page.files_label.text().startswith("0 files"), timeout=WAIT_MS)
+    finally:
+        assert made.close()

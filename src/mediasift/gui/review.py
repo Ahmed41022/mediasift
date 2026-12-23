@@ -5,6 +5,7 @@ page has the focus, except in text fields (nothing here steals typing) and Space
 button (which presses it):
 
 - Left / Right: the previous / next file of the group (reversed in a right-to-left layout);
+  of a large group ``SHOWN_FILES`` are shown at a time, and these keys go on to the others;
 - K: keep this file and mark the others "remove"; Shift+K: keep it and leave the others;
 - R: mark this file "remove"; U: back to undecided;
 - Down, J or Space: the next group; Up or F: the previous one. Down and Up are the list's
@@ -30,7 +31,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
@@ -77,6 +78,7 @@ from mediasift.gui.common import (
     SOUND_KINDS,
     VIDEO_KINDS,
     WARNING_STYLE,
+    centre_first,
     describe_error,
     find_button_text,
     find_label,
@@ -86,6 +88,7 @@ from mediasift.gui.common import (
     one_search_text,
 )
 from mediasift.gui.compare import AudioCompareView, CompareView, VideoCompareView
+from mediasift.gui.compare.view import group_heading
 from mediasift.gui.compare.why import WhyPanel, why_lines
 from mediasift.gui.groups import GroupsPage
 from mediasift.gui.i18n import tr
@@ -105,6 +108,10 @@ TRASH = "trash"
 
 HISTORY_DEPTH = 200  # how many decisions Ctrl+Z can take back
 PREVIEW_FILES = 300  # files listed in the preview before "and N more"
+SHOWN_FILES = 9
+"""Files of a group shown side by side: as many as the number keys can name. A pane for each of
+two thousand copies kept the window from answering for half a minute, and a screen has room for
+about four."""
 
 _TEXT_INPUTS = (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
 
@@ -195,12 +202,11 @@ def tally_of(group: GroupInfo) -> Tally:
 
 
 def read_tally(kind: str) -> Callable[[Library, JobContext], Tally]:
-    def work(library: Library, job: JobContext) -> Tally:
-        total = Tally()
-        for group in library.iter_groups(kind):
-            job.raise_if_cancelled()
-            total = total + tally_of(group)
-        return total
+    """The sum of ``tally_of`` over all groups, which the library adds up by itself."""
+
+    def work(library: Library, _job: JobContext) -> Tally:
+        found = library.decision_tally(kind)
+        return Tally(found.groups, found.files, found.bytes)
 
     return work
 
@@ -427,6 +433,8 @@ class ReviewPage(QWidget):
         if compare is None:
             compare = make_compare_view(worker, kind)
         self.compare = compare
+        self._whole: GroupInfo | None = None  # the selected group, of which a part is shown
+        self._from = 0  # the first of its files shown
         self.tally: Tally | None = None
         self._tally_generation = 0
         self._ops: deque[Callable[[], None]] = deque()
@@ -494,6 +502,10 @@ class ReviewPage(QWidget):
         self.summary = QLabel("")
         self.summary.setObjectName("reviewSummary")
         self.summary.setWordWrap(True)
+        self.part = QLabel("")
+        self.part.setObjectName("reviewPart")
+        self.part.setWordWrap(True)
+        self.part.hide()
         self.message = QLabel("")
         self.message.setObjectName("reviewMessage")
         self.message.setWordWrap(True)
@@ -560,6 +572,7 @@ class ReviewPage(QWidget):
         layout.addLayout(bar)
         layout.addWidget(self.summary)
         layout.addWidget(self.message)
+        layout.addWidget(self.part)
         layout.addLayout(self._stack, 1)
         self._show_summary()
 
@@ -751,9 +764,47 @@ class ReviewPage(QWidget):
         self._move_file(1 if self._rtl() else -1)
 
     def _move_file(self, step: int) -> None:
+        """The next file or the one before, also when it is not among the ones shown."""
         index = self.compare.current_index
-        if index >= 0:
+        if index < 0 or self._whole is None:
+            return
+        shown, wanted = len(self.compare.members()), self._from + index + step
+        if 0 <= index + step < shown:
             self.compare.set_current(index + step)
+        elif 0 <= wanted < len(self._whole.members):
+            self._show_part(wanted // SHOWN_FILES * SHOWN_FILES)
+            self.compare.set_current(wanted - self._from)
+
+    # --- a part of a large group ---
+
+    def _part_of(self, group: GroupInfo) -> GroupInfo:
+        """``group`` with only the files that are shown."""
+        if len(group.members) <= SHOWN_FILES:
+            return group
+        members = group.members
+        if self.kind in SOUND_KINDS:  # shown first there, so it must be in the first part
+            members = tuple(centre_first(members))
+        return replace(group, members=members[self._from : self._from + SHOWN_FILES])
+
+    def _show_part(self, start: int) -> None:
+        """Show the files of the selected group from ``start`` on, and say which they are."""
+        self._from = start
+        group = self._whole
+        self.compare.show_group(None if group is None else self._part_of(group))
+        large = group is not None and len(group.members) > SHOWN_FILES
+        self.part.setVisible(large)
+        if group is None or not large:
+            return
+        self.compare.text.setText(group_heading(group))
+        self.part.setText(
+            tr(
+                "Files {first} to {last} of {count} are shown. Left and Right go on to the "
+                "others. Keep (K) marks all the others remove, those not shown included.",
+                first=start + 1,
+                last=start + len(self.compare.members()),
+                count=len(group.members),
+            )
+        )
 
     def next_group(self) -> None:
         if not self.groups.select_next():
@@ -766,7 +817,8 @@ class ReviewPage(QWidget):
     def _group_selected(self, group: object) -> None:
         if self._updating:
             return  # the badges are updated in place, the pictures stay
-        self.compare.show_group(group if isinstance(group, GroupInfo) else None)
+        self._whole = group if isinstance(group, GroupInfo) else None
+        self._show_part(0)
         self._update_buttons()
         self._explain_again()
 
@@ -785,10 +837,10 @@ class ReviewPage(QWidget):
         self._decide(UNDECIDED)
 
     def _decide(self, mode: str) -> None:
-        group, index = self.compare.group, self.compare.current_index
-        if group is None or not 0 <= index < len(group.members):
+        group, index = self._whole, self.compare.current_index
+        if group is None or not 0 <= index < len(self.compare.members()):
             return
-        file_id = group.members[index].file_id
+        file_id = self.compare.members()[index].file_id
         if leaves_nothing(group, choices_for(mode, group, file_id)):
             self.message.setText(refusal_text())
             return
@@ -896,7 +948,9 @@ class ReviewPage(QWidget):
         self._updating = True
         try:
             self.groups.replace_group(group)
-            self.compare.update_decisions(group)
+            if self._whole is not None and self._whole.id == group.id:
+                self._whole = group
+                self.compare.update_decisions(self._part_of(group))
         finally:
             self._updating = False
         if jump:

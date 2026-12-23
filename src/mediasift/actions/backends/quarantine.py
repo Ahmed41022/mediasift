@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import stat as stat_module
 import sys
+from itertools import chain
 from pathlib import Path
 
 from mediasift.actions import fsops
@@ -78,7 +79,7 @@ def quarantine_place(path: Path, root: Root, session: str) -> Path:
 
 
 def _pick(folder: Path, name: str, *, folder_allowed: bool) -> str:
-    for candidate in (name, *fsops.numbered(name)):
+    for candidate in chain((name,), fsops.numbered(name)):
         st = fsops.stat_or_none(folder / candidate)
         if st is None:
             return candidate

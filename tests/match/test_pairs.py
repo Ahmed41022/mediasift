@@ -287,31 +287,47 @@ def test_pair_roles() -> None:
     assert Pair(EDITED, 1, 2).roles == (Role.ORIGINAL, Role.EDITED)
 
 
+def test_each_file_alone_finds_its_companions(lib: Library, root: Root) -> None:
+    """From either side of a pair, among other files of the folder and of other folders."""
+    names = ("IMG_0001.HEIC", "img_0001.MOV", "IMG_E0001.JPG", "beach.jpg", "beach-edited.jpg")
+    for rel in (*names, "IMG_E0002.JPG", "IMG_00011.JPG", "other/IMG_0001.JPG", "alone.jpg"):
+        write(root.path / rel, b"x" + rel.encode())
+    index = ids(lib, root)
+    together = companions(lib.db, index.values())
+    assert {index[name] for name in names} == set(together)
+    for file_id in index.values():
+        alone = companions(lib.db, [file_id])
+        assert alone == ({file_id: together[file_id]} if file_id in together else {})
+
+
 # --- the folder query ---------------------------------------------------------------
 
 
-def test_in_folder_lists_one_folder_exactly(lib: Library, root: Root) -> None:
+def test_names_in_one_folder_exactly(lib: Library, root: Root) -> None:
     for rel in ("top.jpg", "a/one.jpg", "a/two.MOV", "a/b/deep.jpg", "a0/next.jpg", "A b/x.jpg"):
         write(root.path / rel, b"x" + rel.encode())
     lib.index(root)
 
     def listed(folder: str) -> set[str]:
-        return {r.rel_path.as_posix() for r in lib.files.in_folder(root.id, Path(folder))}
+        found = lib.files.names_in_folder(root.id, Path(folder))
+        records = lib.files.get_many(file_id for file_id, _ in found)
+        assert all(records[file_id].rel_path == Path(folder, name) for file_id, name in found)
+        return {name for _, name in found}
 
-    assert listed("a") == {"a/one.jpg", "a/two.MOV"}
-    assert listed("a/b") == {"a/b/deep.jpg"}
+    assert listed("a") == {"one.jpg", "two.MOV"}
+    assert listed("a/b") == {"deep.jpg"}
     assert listed(".") == {"top.jpg"}
-    assert listed("A b") == {"A b/x.jpg"}
+    assert listed("A b") == {"x.jpg"}
     assert listed("nowhere") == set()
 
 
-def test_in_folder_tells_apart_folders_whose_keys_are_equal(lib: Library, root: Root) -> None:
+def test_names_in_folders_whose_keys_are_equal(lib: Library, root: Root) -> None:
     nfc, nfd = "Café", unicodedata.normalize("NFD", "Café")
     write(root.path / nfc / "one.jpg", b"1")
     write(root.path / nfd / "two.jpg", b"2")
     lib.index(root)
-    assert [r.rel_path.name for r in lib.files.in_folder(root.id, Path(nfc))] == ["one.jpg"]
-    assert [r.rel_path.name for r in lib.files.in_folder(root.id, Path(nfd))] == ["two.jpg"]
+    assert [name for _, name in lib.files.names_in_folder(root.id, Path(nfc))] == ["one.jpg"]
+    assert [name for _, name in lib.files.names_in_folder(root.id, Path(nfd))] == ["two.jpg"]
 
 
 # --- with real movies ---------------------------------------------------------------

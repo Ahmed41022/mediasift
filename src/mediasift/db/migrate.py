@@ -6,7 +6,7 @@ import hashlib
 import os
 import re
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -79,14 +79,25 @@ def verify(conn: sqlite3.Connection, migrations: Sequence[Migration]) -> int:
     return len(applied)
 
 
-def upgrade(conn: sqlite3.Connection, migrations: Sequence[Migration], backups: Path) -> None:
-    """Apply what is missing. An existing library is backed up first."""
+def upgrade(
+    conn: sqlite3.Connection,
+    migrations: Sequence[Migration],
+    backups: Path,
+    on_upgrade: Callable[[], None] | None = None,
+) -> None:
+    """Apply what is missing. An existing library is backed up first.
+
+    ``on_upgrade`` is called before that begins, never for a new library: with some hundred
+    thousand files it takes a while, and nobody should think the program hangs.
+    """
     _check_numbering(migrations)
     done = verify(conn, migrations)
     pending = migrations[done:]
     if not pending:
         return
     if done:
+        if on_upgrade is not None:
+            on_upgrade()
         backup(conn, backups, migrations[done - 1].version)
     for migration in pending:
         _apply(conn, migration)

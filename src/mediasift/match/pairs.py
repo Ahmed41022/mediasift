@@ -53,6 +53,7 @@ LIVE_PHOTO_MAX_MS = 6_000
 
 # Apple numbers its files IMG_1234 and calls an edited export IMG_E1234 (any extension).
 _APPLE_EDITED = re.compile(r"img_e(\d+)")
+_APPLE_ORIGINAL = re.compile(r"img_(\d+)")
 _GOOGLE_EDITED = "-edited"
 
 
@@ -116,23 +117,30 @@ def companions(db: Database, file_ids: Iterable[int]) -> dict[int, tuple[Compani
 
 
 def pairs_near(db: Database, file_ids: Iterable[int]) -> list[Pair]:
-    """Every pair in the folders that hold these files.
+    """Every pair with one of these files in it, and any other pair of the names in those.
 
-    One query per folder, which lists the folder from the index; nothing is read from disk.
+    One query per folder, which lists the names in it from the index; more is read only of the
+    files whose names may make a pair. Nothing is read from disk.
     """
     files = FilesRepo(db)
     enabled = {root.id for root in RootsRepo(db).list(enabled_only=True)}
-    folders = sorted(
-        {
-            (record.root_id, paths.path_to_bytes(record.rel_path.parent))
-            for record in files.get_many(file_ids).values()
-            if _usable(record, enabled)
-        }
-    )
+    folders: dict[tuple[int, bytes], set[str]] = defaultdict(set)
+    for record in files.get_many(file_ids).values():
+        if _usable(record, enabled):
+            stem, _ = _split(record.rel_path.name)
+            place = record.root_id, paths.path_to_bytes(record.rel_path.parent)
+            folders[place].update(_related_stems(stem))
     found: set[Pair] = set()
-    for root_id, folder in folders:
-        listed = files.in_folder(root_id, paths.bytes_to_path(folder))
-        usable = [r for r in listed if _usable(r, enabled)]
+    for (root_id, folder), stems in sorted(folders.items()):
+        named: dict[str, list[int]] = defaultdict(list)
+        for file_id, name in files.names_in_folder(root_id, paths.bytes_to_path(folder)):
+            stem, _ = _split(name)
+            if stem in stems:
+                named[stem].append(file_id)
+        if sum(map(len, named.values())) < 2:
+            continue
+        related = files.get_many(sorted(i for ids in named.values() for i in ids))
+        usable = [r for r in related.values() if _usable(r, enabled)]
         found.update(find_pairs(usable, _live_metadata(db, usable)))
     return sorted(found)
 
@@ -167,9 +175,9 @@ def _usable(record: FileRecord, enabled: set[int]) -> bool:
     return record.status is FileStatus.PRESENT and record.root_id in enabled
 
 
-def _split(record: FileRecord) -> tuple[str, str]:
-    """Stem and extension, compared by :func:`name_key`."""
-    name = name_key(record.rel_path.name)
+def _split(name: str) -> tuple[str, str]:
+    """Stem and extension of a file's name, compared by :func:`name_key`."""
+    name = name_key(name)
     dot = name.rfind(".")
     return (name[:dot], name[dot:]) if dot > 0 else (name, "")
 
@@ -177,7 +185,7 @@ def _split(record: FileRecord) -> tuple[str, str]:
 def _in_folder(members: list[FileRecord], metadata: Mapping[int, MediaMetadata]) -> set[Pair]:
     by_stem: dict[str, list[FileRecord]] = defaultdict(list)
     for record in members:
-        by_stem[_split(record)[0]].append(record)
+        by_stem[_split(record.rel_path.name)[0]].append(record)
     found: set[Pair] = set()
     for stem, named in by_stem.items():
         found.update(_live_photos(named, metadata))
@@ -200,11 +208,15 @@ def _live_photos(named: list[FileRecord], metadata: Mapping[int, MediaMetadata])
 
 
 def _is_still(record: FileRecord) -> bool:
-    return record.media_type is MediaType.IMAGE and _split(record)[1] in STILL_EXTENSIONS
+    return (
+        record.media_type is MediaType.IMAGE and _split(record.rel_path.name)[1] in STILL_EXTENSIONS
+    )
 
 
 def _is_motion(record: FileRecord) -> bool:
-    return record.media_type is MediaType.VIDEO and _split(record)[1] == MOTION_EXTENSION
+    return (
+        record.media_type is MediaType.VIDEO and _split(record.rel_path.name)[1] == MOTION_EXTENSION
+    )
 
 
 def _live_metadata_agrees(still: MediaMetadata | None, motion: MediaMetadata | None) -> bool:
@@ -223,6 +235,16 @@ def _identifier(metadata: MediaMetadata | None) -> str | None:
         return None
     value = metadata.extra.get("content_identifier")
     return value if isinstance(value, str) and value else None
+
+
+def _related_stems(stem: str) -> set[str]:
+    """The stems that a file with this one can make a pair with, its own included."""
+    related = {stem, stem + _GOOGLE_EDITED}
+    if (original := _original_stem(stem)) is not None:
+        related.add(original)
+    if (apple := _APPLE_ORIGINAL.fullmatch(stem)) is not None:
+        related.add(f"img_e{apple.group(1)}")
+    return related
 
 
 def _original_stem(stem: str) -> str | None:
@@ -253,8 +275,8 @@ def _live_metadata(db: Database, records: list[FileRecord]) -> dict[int, MediaMe
     motions: dict[str, list[int]] = defaultdict(list)
     for record in records:
         if _is_still(record):
-            stills[_split(record)[0]].append(record.id)
+            stills[_split(record.rel_path.name)[0]].append(record.id)
         elif _is_motion(record):
-            motions[_split(record)[0]].append(record.id)
+            motions[_split(record.rel_path.name)[0]].append(record.id)
     ids = [i for stem in stills.keys() & motions.keys() for i in stills[stem] + motions[stem]]
     return MetadataRepo(db).get_many(ids) if ids else {}

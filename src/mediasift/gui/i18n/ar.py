@@ -87,6 +87,9 @@ CATALOG: dict[str, str] = {
     "Groups found": "المجموعات التي عُثر عليها",
     "Loading…": "جارٍ التحميل…",
     "Reading the library": "جارٍ قراءة المكتبة",
+    "Upgrading the library to this version. This happens once and may take a minute.": (
+        "جارٍ ترقية المكتبة إلى هذا الإصدار. يحدث هذا مرة واحدة وقد يستغرق دقيقة."
+    ),
     "Library folder: {path}": "مجلد المكتبة: {path}",
     "{count} files, {size}": "عدد الملفات: {count}، الحجم: {size}",
     "Last scan: {time}": "آخر فحص: {time}",
@@ -265,6 +268,14 @@ CATALOG: dict[str, str] = {
         "عرض ما سيُنقل، ثم نقل الملفات المعلَّمة للإزالة. لا يُحذف شيء."
     ),
     "This is the last group.": "هذه آخر مجموعة.",
+    "Files {first} to {last} of {count} are shown. Left and Right go on to the others. Keep (K) "
+    "marks all the others remove, those not shown included.": (
+        "تُعرض الملفات من {first} إلى {last} من أصل {count}. ينتقل "
+        + key("←/→")
+        + " إلى بقية الملفات. الإبقاء ("
+        + key("K")
+        + ") يعلِّم كل الملفات الأخرى للإزالة، بما فيها غير المعروضة."
+    ),
     "This is the first group.": "هذه أول مجموعة.",
     "Not done: every file of this group would be marked remove and none would be kept.": (
         "لم يُنفَّذ: ستُعلَّم كل ملفات هذه المجموعة للإزالة ولن يبقى أي ملف."

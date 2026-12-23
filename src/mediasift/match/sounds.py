@@ -45,19 +45,19 @@ to agree in every half second within ``REPEAT_BER``. Copies at a high bit rate d
 such a track at 32 kbit/s are not found.
 
 **Cost.** The index holds two 8-byte entries per key kept: at most 9 KB a file, 90 MB for
-10,000 songs. Fingerprints (21 KB for 4 minutes) are read twice, a page at a time, and at
-most about ``CACHE_BYTES`` of them are held; the pairs confirmed are held too. Looking up is one
-binary search per key. Measured on made-up fingerprints of 4 to 5 minutes, one in ten a copy:
-8 to 10 s for 2,000 files, 65 s for 10,000, all copies found.
+10,000 songs, and 25 MB for where each key begins. Fingerprints (21 KB for 4 minutes) are read
+twice, a page at a time, and at most about ``CACHE_BYTES`` of them are held; the pairs confirmed
+are held too. Measured on 12,000 made-up sounds, two thirds of them songs of 4 minutes: half a
+minute, all copies found.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import groupby
 from typing import Any
 
 import numpy as np
@@ -136,6 +136,7 @@ _MOMENT_BITS = 3
 _KEY_BITS = 20
 _KIND_SHIFTS = (12, 6, 0)
 """How far a sub-fingerprint is shifted down for the high, middle and low 20 bits."""
+_ALL_KEYS = len(_KIND_SHIFTS) << _KEY_BITS
 _POSITION_BITS = 21
 _ROW_BITS = 21
 _MAX_ROWS = 1 << _ROW_BITS
@@ -244,10 +245,9 @@ def repeats(fp: Fingerprint) -> bool:
     starts = np.unique(np.linspace(0, last, _REPEAT_SAMPLES).astype(np.intp))
     windows = np.lib.stride_tricks.sliding_window_view(values, BLOCK)
     seconds = windows[starts]
-    best = np.full(starts.size, BLOCK * BITS)
-    for lag in lags:
-        differing = np.bitwise_count(seconds ^ windows[starts + lag])
-        best = np.minimum(best, differing.sum(axis=1, dtype=np.int64))
+    later = windows[starts + np.arange(lags.start, lags.stop)[:, None]]  # (lags, starts, BLOCK)
+    differing = np.bitwise_count(later ^ seconds).sum(axis=2, dtype=np.int64)
+    best = np.minimum(differing.min(axis=0), BLOCK * BITS)
     return float(np.median(best)) <= SELF_BER * BLOCK * BITS
 
 
@@ -261,22 +261,20 @@ def sketch(fp: Fingerprint) -> _Entries:
     """
     where = np.flatnonzero(~fp.silent[:_MAX_POSITION])
     values = fp.values[where]
+    order = np.arange(len(where), dtype=np.uint64)
     kept = []
     for kind, down in enumerate(_KIND_SHIFTS):
         keys = (values >> np.uint32(down)) & np.uint32((1 << _KEY_BITS) - 1)
         hashes = keys * np.uint32(0x9E3779B1)  # odd, so different keys keep different hashes
-        _, first = np.unique(hashes, return_index=True)
-        chosen = first[:KEYS]
+        # Sorted with the place behind it, the first of equal hashes is its first place.
+        ranked = np.sort((hashes.astype(np.uint64) << np.uint64(32)) | order)
+        smallest = ranked >> np.uint64(32)
+        fresh = np.concatenate([[True], smallest[1:] != smallest[:-1]])[: len(ranked)]
+        chosen = (ranked[fresh][:KEYS] & np.uint64(0xFFFFFFFF)).astype(np.intp)
         packed = keys[chosen].astype(np.uint64) | np.uint64(kind << _KEY_BITS)
         places = where[chosen].astype(np.uint64)
         kept.append((packed << np.uint64(_ROW_BITS + _POSITION_BITS)) | places)
     return np.concatenate(kept)
-
-
-def _key_start(entries: _Entries, row: int | NDArray[np.int64]) -> _Entries:
-    """The first possible entry of each entry's key at ``row``."""
-    low = np.uint64(_ROW_BITS + _POSITION_BITS)
-    return ((entries >> low) << low) | np.uint64(row << _POSITION_BITS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,10 +298,17 @@ class SoundIndex:
         if np.any(np.diff(self._lengths) < 0):
             raise ValueError("sounds must be in order of length")
         self._starts = np.cumsum([0, *(len(entries) for entries in sketches)])
-        rows = np.repeat(np.arange(len(sketches), dtype=np.uint64), np.diff(self._starts))
-        joined = np.concatenate([np.zeros(0, np.uint64), *sketches])
-        self._by_row: _Entries = joined | (rows << np.uint64(_POSITION_BITS))
-        self._by_key = _without_common(np.sort(self._by_row))
+        self._by_row: _Entries = np.concatenate([np.zeros(0, np.uint64), *sketches])
+        rows = np.arange(len(sketches), dtype=np.uint64) << np.uint64(_POSITION_BITS)
+        for start, stop, row in zip(self._starts[:-1], self._starts[1:], rows, strict=True):
+            self._by_row[start:stop] |= row
+        by_key = self._by_row.copy()
+        by_key.sort()
+        self._by_key = _without_common(by_key)
+        # Where the entries of each key begin: a search among millions of them for each key of
+        # each sound was most of the time.
+        found = np.bincount(_keys_of(self._by_key), minlength=_ALL_KEYS)
+        self._first = np.concatenate([[0], np.cumsum(found)])
 
     def __len__(self) -> int:
         return len(self._lengths)
@@ -315,25 +320,31 @@ class SoundIndex:
         stop = int(np.searchsorted(self._lengths, longest, "right"))
         if stop <= row + 1 or mine.size == 0:
             return []
-        first = np.searchsorted(self._by_key, _key_start(mine, row + 1), "left")
-        counts = np.searchsorted(self._by_key, _key_start(mine, stop), "left") - first
-        total = int(counts.sum())
-        if total == 0:
-            return []
-        within = np.arange(total) - np.repeat(np.cumsum(counts) - counts, counts)
+        keys = _keys_of(mine)
+        first = self._first[keys]
+        counts = self._first[keys + 1] - first
+        within = np.arange(int(counts.sum())) - np.repeat(np.cumsum(counts) - counts, counts)
         hits = self._by_key[np.repeat(first, counts) + within]
-        position = np.uint64(_MAX_POSITION - 1)
-        mine_at = np.repeat((mine & position).astype(np.int64), counts)
-        shifts = (hits & position).astype(np.int64) - mine_at
         rows = ((hits >> np.uint64(_POSITION_BITS)) & np.uint64(_MAX_ROWS - 1)).astype(np.int64)
-        return _voted(row, rows, shifts, mine_at)
+        wanted = np.flatnonzero((rows > row) & (rows < stop))
+        if wanted.size == 0:
+            return []
+        position = np.uint64(_MAX_POSITION - 1)
+        mine_at = np.repeat((mine & position).astype(np.int64), counts)[wanted]
+        shifts = (hits[wanted] & position).astype(np.int64) - mine_at
+        return _voted(row, rows[wanted], shifts, mine_at)
+
+
+def _keys_of(entries: _Entries) -> NDArray[np.int32]:
+    """The key of each entry, the kind in front."""
+    return (entries >> np.uint64(_ROW_BITS + _POSITION_BITS)).astype(np.int32)
 
 
 def _without_common(entries: _Entries) -> _Entries:
     """Sorted entries without those of common keys."""
     if entries.size == 0:
         return entries
-    keys = entries >> np.uint64(_ROW_BITS + _POSITION_BITS)
+    keys = _keys_of(entries)
     first = np.flatnonzero(np.concatenate([[True], keys[1:] != keys[:-1]]))
     counts = np.diff(np.append(first, entries.size))
     return entries[np.repeat(counts <= COMMON_FILES, counts)]
@@ -507,38 +518,57 @@ class SoundFinder:
     ) -> tuple[SoundPairs, SoundIndex]:
         """Read every stored fingerprint once: the sounds, and the index over them."""
         found = SoundPairs([])
+        heard: list[_Heard] = []
+        known: dict[bytes, _Heard] = {}
+        values = FeaturesRepo(self._db).iter_values(
+            FEATURE_AFP, AUDIO_FP_VERSION, [MediaType.AUDIO], page_size=_PAGE
+        )
+        for file_id, value in values:
+            job.raise_if_cancelled()
+            advance(1)
+            found.files += 1
+            key = hashlib.blake2b(value, digest_size=32).digest()
+            sound = known.get(key)
+            if sound is None:
+                sound = known[key] = _hear(file_id, value)
+                heard.append(sound)
+            sound.files.append(file_id)
         sounds: list[Sound] = []
         sketches: list[_Entries] = []
-        for ids, value in _by_value(self._db):
-            job.raise_if_cancelled()
-            advance(len(ids))
-            found.files += len(ids)
-            try:
-                fingerprint = Fingerprint.from_bytes(value)
-            except ValueError as exc:  # only a damaged database
-                log.warning("unreadable audio fingerprint of file %d: %s", ids[0], exc)
-                continue
-            audible = int(np.count_nonzero(~fingerprint.silent))
-            if audible == 0:
-                found.silent += len(ids)
-            elif audible * HOP_SECONDS < MIN_COMPARED_SECONDS:
-                found.short += len(ids)
-            else:
-                sounds.append(Sound(ids, len(fingerprint), audible))
-                sketches.append(sketch(fingerprint))
+        for sound in heard:
+            if sound.entries is not None:
+                sounds.append(Sound(tuple(sound.files), sound.length, sound.audible))
+                sketches.append(sound.entries)
+            elif sound.audible == 0:
+                found.silent += len(sound.files)
+            elif sound.audible > 0:
+                found.short += len(sound.files)
         order = sorted(range(len(sounds)), key=lambda at: (sounds[at].sound, sounds[at].files))
         found.sounds = [sounds[at] for at in order]
         index = SoundIndex([sketches[at] for at in order], [s.sound for s in found.sounds])
         return found, index
 
 
-def _by_value(db: Database) -> Iterator[tuple[tuple[int, ...], bytes]]:
-    """Every different stored fingerprint of a sound file with the files that have it."""
-    rows = FeaturesRepo(db).iter_values(
-        FEATURE_AFP, AUDIO_FP_VERSION, [MediaType.AUDIO], page_size=_PAGE
-    )
-    for value, group in groupby(rows, key=lambda row: row[1]):
-        yield tuple(sorted(file_id for file_id, _ in group)), value
+@dataclass(slots=True)
+class _Heard:
+    """A stored fingerprint and the files (ids, ascending) that have it. ``entries`` are its
+    keys, None when it cannot be compared; ``audible`` is -1 when it cannot even be read."""
+
+    length: int
+    audible: int
+    entries: _Entries | None
+    files: list[int] = field(default_factory=list)
+
+
+def _hear(file_id: int, value: bytes) -> _Heard:
+    try:
+        fingerprint = Fingerprint.from_bytes(value)
+    except ValueError as exc:  # only a damaged database
+        log.warning("unreadable audio fingerprint of file %d: %s", file_id, exc)
+        return _Heard(0, -1, None)
+    audible = int(np.count_nonzero(~fingerprint.silent))
+    enough = audible * HOP_SECONDS >= MIN_COMPARED_SECONDS
+    return _Heard(len(fingerprint), audible, sketch(fingerprint) if enough else None)
 
 
 def _hops(match: AudioMatch) -> int:
@@ -586,11 +616,10 @@ def sound_groups(
     def compatible(a: int, b: int) -> bool:
         if (min(a, b), max(a, b)) in what.pairs:
             return True
-        job.raise_if_cancelled()
         between = finder.check(a, b)
         return between is not None and what.agree(between)
 
-    stars = [star for star in star_groups(graph, compatible) if star.members]
+    stars = [star for star in star_groups(graph, compatible, job.cancel) if star.members]
     placed = {row for star in stars for row in (star.centre, *(m for m, _ in star.members))}
     stars += [
         Star(row, ())

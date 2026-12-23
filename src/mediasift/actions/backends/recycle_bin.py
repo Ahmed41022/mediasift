@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import chain
 from pathlib import Path
 
 from mediasift.actions import checks, fsops
@@ -364,7 +365,7 @@ class RecycleBinBackend:
             index = _index_of(content)
             current = fsops.regular_signature(index)
             fsops.make_dirs_private(folder, root.path)
-            for name in (index.name, *fsops.numbered(index.name)):
+            for name in chain((index.name,), fsops.numbered(index.name)):
                 if fsops.stat_or_none(folder / name) is None:
                     fsops.move_no_replace(index, folder / name, current)
                     return

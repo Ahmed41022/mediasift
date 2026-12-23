@@ -257,6 +257,18 @@ reading. These numbers were chosen with a **model** of a hard disk and of a netw
 model one reader hashes files about 2.5 times as fast as eight). They have not been measured on a
 real hard disk or network folder yet.
 
+### Large libraries
+
+MediaSift is built to stay usable with 100,000 files. On one PC with an SSD, 100,000 small files were
+scanned in 37 seconds and scanned again in 8. In a made-up library of that size the searches took
+between 5 seconds (exact copies) and about a minute (clips), and the pages of the window opened in about
+half a second. The first search also has to read and decode your files, which takes far longer than
+that and depends on their size; it is done once for each file, and can be stopped and continued.
+
+Half a million files work too, but need up to 1.7 GB of memory and more patience. Searching again
+after adding files compares the whole library again. A library made by an older version is upgraded
+the first time it is opened, which may take a minute.
+
 ### The window
 
 ```
@@ -272,7 +284,8 @@ was done and undoes it. Every job can be cancelled.
 Keys on a review page: Left/Right the other files, K keep this one and mark the others to
 remove, Shift+K keep this one only, R remove, U undecided, Down/J/Space the next group, Up/F
 the previous one, Ctrl+Z / Ctrl+Y undo and redo a decision, +/- zoom. "Apply decisions…" shows
-what would move before anything moves.
+what would move before anything moves. A group of more than nine files shows nine at a time, and
+Left/Right go on to the others; K marks all the others, also those not shown.
 
 The Similar videos and Clips pages work the same way, with a Find button for their search.
 The videos of a group play side by side on one timeline: the same moment in every copy, and

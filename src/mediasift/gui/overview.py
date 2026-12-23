@@ -124,6 +124,7 @@ class OverviewPage(QWidget):
         layout.addWidget(library_box)
         layout.addWidget(groups_box)
         layout.addStretch(1)
+        worker.upgrading.connect(self.show_upgrading)
 
     def _add_buttons(self, row: QHBoxLayout, *buttons: tuple[str, str, Callable[[], None]]) -> None:
         for key, text, handler in buttons:
@@ -135,6 +136,12 @@ class OverviewPage(QWidget):
         row.addStretch(1)
 
     # --- reading ---
+
+    def show_upgrading(self) -> None:
+        """Why there is nothing to see yet, the first time a new version opens a library."""
+        self.files_label.setText(
+            tr("Upgrading the library to this version. This happens once and may take a minute.")
+        )
 
     def refresh(self) -> None:
         self._worker.submit(

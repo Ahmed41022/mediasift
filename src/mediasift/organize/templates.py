@@ -324,6 +324,8 @@ def _char_size(char: str) -> tuple[int, int]:
 
 def _size(text: str) -> tuple[int, int]:
     """Encoded length: UTF-8 bytes (Linux) and UTF-16 code units (Windows)."""
+    if text.isascii():  # most names, and this is asked several times for each
+        return len(text), len(text)
     return len(text.encode("utf-8", "surrogatepass")), len(text) + sum(
         1 for char in text if ord(char) > 0xFFFF
     )
@@ -353,6 +355,9 @@ def _cut(text: str, max_bytes: int, max_units: int) -> str:
     """Longest start of ``text`` within both limits, never ending inside a character."""
     if max_bytes <= 0 or max_units <= 0:
         return ""
+    size_bytes, size_units = _size(text)
+    if size_bytes <= max_bytes and size_units <= max_units:
+        return text
     used_bytes = used_units = 0
     end = 0
     for index, char in enumerate(text):
@@ -362,8 +367,6 @@ def _cut(text: str, max_bytes: int, max_units: int) -> str:
         used_bytes += char_bytes
         used_units += char_units
         end = index + 1
-    else:
-        return text
     whole = end
     while whole > 0 and (_joins_previous(text[whole]) or text[whole - 1] == _ZWJ):
         whole -= 1
@@ -946,6 +949,8 @@ class _Folder:
     loaded: bool = False
     entries: dict[str, _Entry] = field(default_factory=dict)
     children: dict[str, _Folder] = field(default_factory=dict)
+    # For each file name asked for: the number it got last. All lower ones are taken for good.
+    numbers: dict[tuple[str, str, str, _Field | None, str], int] = field(default_factory=dict)
 
 
 class NamePlanner:
@@ -972,8 +977,14 @@ class NamePlanner:
         for index, wanted in enumerate(rendered.folders, 1):
             folder = self._enter(folder, wanted, f"folder {index}", rendered.unknown, changes)
         entries = self._entries(folder)
-        first = rendered.file_name(1)[0]
-        for number in itertools.count(1):
+        asked = (rendered.head, rendered.tail, rendered.ext, rendered.counter, rendered.unknown)
+        begin = 1
+        if current is None or current.parent != folder.path:
+            # Thousands of files can want one name (a date without a time), and each would try
+            # all the numbers of those before it. A file that is in this folder already does,
+            # as it may have a lower number that is its own.
+            begin = folder.numbers.get(asked, 0) + 1
+        for number in itertools.count(begin):
             name, name_changes = rendered.file_name(number)
             path = folder.path / name
             key = name_key(name)
@@ -986,8 +997,11 @@ class NamePlanner:
             )
             if entry is None or is_self:
                 entries[key] = _Entry(name, is_folder=False, planned=True)
+                if entry is None:
+                    folder.numbers[asked] = max(number, folder.numbers.get(asked, 0))
                 changes.extend(name_changes)
                 if number > 1:
+                    first = rendered.file_name(1)[0]
                     changes.append(Change(ChangeKind.NUMBERED, "file name", first, name))
                 return Placement(path, path == current, number, tuple(changes))
         raise AssertionError("unreachable")  # pragma: no cover

@@ -6,7 +6,8 @@ they differ by at most ``r // 4`` bits (pigeonhole). For each band the index kee
 values sorted; a lookup tries every value within ``r // 4`` bits of the query's band (1, 17,
 137 or 697 values for 0 to 3 bits) in a table of where each value starts, and every hash found
 that way is checked on all 64 bits. Nothing within the radius is missed and nothing beyond it
-is returned.
+is returned. The last band is looked up one bit tighter where the others leave it no more
+(:func:`_band_bits`).
 
 It was chosen over a BK-tree because it is a handful of vectorised NumPy calls per band and
 its cost does not depend on how the hashes are spread over the space.
@@ -14,6 +15,11 @@ its cost does not depend on how the hashes are spread over the space.
 A pair is reported once: by the first band in which its two hashes are close enough. So no
 set of candidates is ever deduplicated, and work is cut into batches of bounded size, which
 keeps memory flat however many hashes share a band value.
+
+With 100,000 hashes nearly all of the time goes into checking candidates, some thousand for
+each hash. So every band keeps the hashes in its own order: the candidates of a probe are then
+read one after the other and not from places all over the memory, and everything else is done
+for the few that are left.
 """
 
 from __future__ import annotations
@@ -35,18 +41,23 @@ MAX_BAND_RADIUS = 4
 """Beyond this many bits per band (a radius of 20 or more) probing costs more than scanning,
 and the index compares every pair instead, in blocks."""
 
-BATCH = 1 << 20
-"""Candidates looked at together: some tens of MB of working arrays."""
+BATCH = 1 << 18
+"""Candidates looked at together: some MB of working arrays, about what a processor caches."""
+TOGETHER = 1 << 16
+"""Band values looked up together, for the same reason."""
+PROBES = 1 << 20
+"""Band values looked up for one batch of pairs."""
 
 Ids = NDArray[np.int64]
 Hashes = NDArray[np.uint64]
 Distances = NDArray[np.uint8]
 Positions = NDArray[np.intp]
+Pairs = tuple[Ids, Ids, Distances]
 
 
 @cache
 def band_masks(bits: int) -> Hashes:
-    """Every 16-bit value with at most ``bits`` bits set, fewest bits first."""
+    """Every 16-bit value with at most ``bits`` bits set, fewest bits first; none for -1."""
     masks = [
         sum(1 << bit for bit in chosen)
         for count in range(bits + 1)
@@ -64,11 +75,14 @@ def band_of(hashes: Hashes, band: int) -> Hashes:
 
 @dataclass(frozen=True, slots=True)
 class _Band:
-    """One band, sorted. The hashes whose band is ``v`` are ``order[starts[v]:starts[v + 1]]``:
-    a table of 65537 starts turns every probe into two lookups instead of a binary search."""
+    """One band, sorted. The hashes whose band is ``v`` are ``order[starts[v]:ends[v]]``: a table
+    for all 65536 values turns every probe into two lookups instead of a binary search.
+    ``hashes`` are the hashes in this order."""
 
     starts: Positions
+    ends: Positions
     order: Positions
+    hashes: Hashes
 
 
 class HashIndex:
@@ -90,32 +104,44 @@ class HashIndex:
             order = np.argsort(values, kind="stable")
             every = np.arange((1 << BAND_BITS) + 1, dtype=np.uint64)
             starts = np.searchsorted(values[order], every, side="left").astype(np.intp)
-            self._bands.append(_Band(starts, order))
+            self._bands.append(_Band(starts[:-1], starts[1:], order, self.hashes[order]))
 
     def __len__(self) -> int:
         return len(self.ids)
 
     def query(self, value: int | np.uint64, radius: int) -> tuple[Ids, Distances]:
         """Ids of the hashes within ``radius`` bits of ``value``, and their distances, by id."""
+        _, ids, distances = self.query_many(np.array([value], dtype=np.uint64), radius)
+        return ids, distances
+
+    def query_many(self, values: Hashes, radius: int) -> tuple[Positions, Ids, Distances]:
+        """:meth:`query` for every one of ``values``, in one go: the number of the value, the id
+        and the distance of each hash found, by value and then by id."""
         _check_radius(radius)
-        query = np.array([value], dtype=np.uint64)
         if radius // BANDS > MAX_BAND_RADIUS:
-            found = [np.arange(len(self), dtype=np.intp)]
+            every = np.arange(len(self), dtype=np.intp)
+            found = [
+                self._near(np.full(len(self), owner, dtype=np.intp), every, value, radius)
+                for owner, value in enumerate(values)
+            ]
         else:
-            found = [positions for _, positions in self._probe(query, radius // BANDS)]
-        positions = np.concatenate([np.zeros(0, dtype=np.intp), *found])
-        distances = np.bitwise_count(self.hashes[positions] ^ query[0])
-        keep = distances <= radius
-        ids, distances = self.ids[positions[keep]], distances[keep]
-        order = np.argsort(ids, kind="stable")
-        return ids[order], distances[order]
+            found = list(self._probe(values, radius))
+        if not found:
+            empty = np.zeros(0, dtype=np.intp)
+            return empty, self.ids[empty], np.zeros(0, dtype=np.uint8)
+        owners, positions, distances = (
+            np.concatenate(columns) for columns in zip(*found, strict=True)
+        )
+        ids = self.ids[positions]
+        order = np.lexsort((ids, owners))
+        return owners[order], ids[order], distances[order]
 
     def pairs(self, radius: int) -> Iterator[tuple[int, int, int]]:
         """Every pair of hashes within ``radius`` bits: (smaller id, larger id, distance)."""
         for first, second, distances in self.pair_chunks(radius):
             yield from zip(first.tolist(), second.tolist(), distances.tolist(), strict=True)
 
-    def pair_chunks(self, radius: int) -> Iterator[tuple[Ids, Ids, Distances]]:
+    def pair_chunks(self, radius: int) -> Iterator[Pairs]:
         """The pairs of :meth:`pairs` as arrays, in batches of bounded size, in no order.
 
         Each hash is looked up in turn, many at once; a pair is kept by the lookup of the
@@ -125,56 +151,92 @@ class HashIndex:
         if radius // BANDS > MAX_BAND_RADIUS:
             yield from self._scan_pairs(radius)
             return
-        bits = radius // BANDS
-        step = max(1, BATCH // (len(band_masks(bits)) * BANDS))
+        step = max(1, PROBES // (len(band_masks(radius // BANDS)) * BANDS))
+        starts = [table.starts.copy() for table in self._bands]
         for start in range(0, len(self), step):
             rows = np.arange(start, min(start + step, len(self)), dtype=np.intp)
-            for owners, positions in self._probe(self.hashes[rows], bits, after=rows):
-                yield self._verified(rows[owners], positions, radius)
+            queries = self.hashes[rows]
+            for owners, positions, distances in self._probe(queries, radius, starts):
+                later = positions > rows[owners]
+                yield self._as_pairs(rows[owners[later]], positions[later], distances[later])
+            # Equal band values lie in order of their place in the index, so the rows that were
+            # looked up now come first among theirs: nobody has to look at them again.
+            for band, first in enumerate(starts):
+                first += np.bincount(band_of(queries, band).astype(np.intp), minlength=len(first))
 
     # --- internals ---
 
     def _probe(
-        self, queries: Hashes, bits: int, after: Positions | None = None
-    ) -> Iterator[tuple[Positions, Positions]]:
-        """(query number, index position) of the hashes some band puts near each query.
+        self, queries: Hashes, radius: int, starts: list[Positions] | None = None
+    ) -> Iterator[tuple[Positions, Positions, Distances]]:
+        """(query number, index position, distance) of the hashes within ``radius`` of each query.
 
-        A hash is reported once per query, by the first band in which it is close enough;
-        with ``after``, only hashes placed after the query's own position are reported.
+        A hash is reported once per query, by the first band in which it is close enough.
+        ``starts``: for each band, where to begin among the hashes of each band value.
         """
-        masks = band_masks(bits)
-        probe_owner = np.repeat(np.arange(len(queries), dtype=np.intp), len(masks))
-        for band, table in enumerate(self._bands):
-            probes = (band_of(queries, band)[:, None] ^ masks[None, :]).reshape(-1)
-            probes = probes.astype(np.intp)
-            low = table.starts[probes]
-            counts = table.starts[probes + 1] - low
-            for part in _batches(counts):
-                owners = np.repeat(probe_owner[part], counts[part])
-                positions = table.order[_expand(low[part], counts[part])]
-                if after is not None:
-                    later = positions > after[owners]
-                    owners, positions = owners[later], positions[later]
-                if band:
-                    # Leave out what an earlier band has already reported.
-                    xor = self.hashes[positions] ^ queries[owners]
-                    earlier = np.stack([np.bitwise_count(band_of(xor, b)) for b in range(band)])
-                    fresh = ~(earlier <= bits).any(axis=0)
-                    owners, positions = owners[fresh], positions[fresh]
-                yield owners, positions
+        for band in range(BANDS):
+            masks = band_masks(_band_bits(radius, band))
+            some = max(1, TOGETHER // max(1, len(masks)))
+            for start in range(0, len(queries), some):
+                block = queries[start : start + some]
+                low = self._bands[band].starts if starts is None else starts[band]
+                for owners, positions, distances in self._probe_band(block, radius, band, low):
+                    yield owners + start, positions, distances
 
-    def _scan_pairs(self, radius: int) -> Iterator[tuple[Ids, Ids, Distances]]:
+    def _probe_band(
+        self, queries: Hashes, radius: int, band: int, starts: Positions
+    ) -> Iterator[tuple[Positions, Positions, Distances]]:
+        """What :meth:`_probe` finds by one band."""
+        table, masks = self._bands[band], band_masks(_band_bits(radius, band)).astype(np.intp)
+        probes = (band_of(queries, band).astype(np.intp)[:, None] ^ masks[None, :]).reshape(-1)
+        low = starts.take(probes)
+        counts = table.ends.take(probes) - low
+        hit = np.flatnonzero(counts)
+        low, counts, probe_owner = low[hit], counts[hit], hit // max(1, len(masks))
+        for part in _batches(counts):
+            ends = np.cumsum(counts[part])
+            places = _expand(low[part], counts[part], ends)
+            xor = np.repeat(queries[probe_owner[part]], counts[part])
+            xor ^= table.hashes[places]
+            distances = np.bitwise_count(xor)
+            near = np.flatnonzero(distances <= radius)
+            fresh = np.ones(len(near), dtype=np.bool_)
+            for earlier in range(band):
+                # Leave out what an earlier band has already reported.
+                fresh &= np.bitwise_count(band_of(xor[near], earlier)) > radius // BANDS
+            near = near[fresh]
+            owners = probe_owner[part][np.searchsorted(ends, near, side="right")]
+            yield owners, table.order[places[near]], distances[near]
+
+    def _scan_pairs(self, radius: int) -> Iterator[Pairs]:
         """All pairs by comparing every hash with every later one, a block at a time."""
         count = len(self)
         for row in range(count - 1):
             later = np.arange(row + 1, count, dtype=np.intp)
-            yield self._verified(np.full(len(later), row, dtype=np.intp), later, radius)
+            rows = np.full(len(later), row, dtype=np.intp)
+            yield self._as_pairs(*self._near(rows, later, self.hashes[row], radius))
 
-    def _verified(self, a: Positions, b: Positions, radius: int) -> tuple[Ids, Ids, Distances]:
-        distances = np.bitwise_count(self.hashes[a] ^ self.hashes[b])
+    def _near(
+        self, owners: Positions, positions: Positions, value: np.uint64, radius: int
+    ) -> tuple[Positions, Positions, Distances]:
+        distances = np.bitwise_count(self.hashes[positions] ^ value)
         keep = distances <= radius
-        first, second = self.ids[a[keep]], self.ids[b[keep]]
-        return np.minimum(first, second), np.maximum(first, second), distances[keep]
+        return owners[keep], positions[keep], distances[keep]
+
+    def _as_pairs(self, a: Positions, b: Positions, distances: Distances) -> Pairs:
+        first, second = self.ids[a], self.ids[b]
+        return np.minimum(first, second), np.maximum(first, second), distances
+
+
+def _band_bits(radius: int, band: int) -> int:
+    """How many bits a hash may differ by in this band to be looked up by it.
+
+    ``radius // BANDS`` in every band is enough. In the last band one less will do, unless the
+    radius is one short of a multiple of ``BANDS``: a hash that no earlier band finds differs in
+    each of them by more than that already, which leaves the last band less.
+    """
+    bits = radius // BANDS
+    return bits - 1 if band == BANDS - 1 and radius % BANDS < BANDS - 1 else bits
 
 
 def _batches(counts: NDArray[np.intp]) -> Iterator[slice]:
@@ -192,13 +254,11 @@ def _batches(counts: NDArray[np.intp]) -> Iterator[slice]:
         start = stop
 
 
-def _expand(starts: Positions, counts: Positions) -> Positions:
-    """``concatenate([arange(s, s + c) for s, c in zip(starts, counts)])``, vectorised."""
-    total = int(counts.sum())
-    if not total:
-        return np.zeros(0, dtype=np.intp)
-    offsets = np.arange(total, dtype=np.intp) - np.repeat(np.cumsum(counts) - counts, counts)
-    expanded: Positions = np.repeat(starts, counts) + offsets
+def _expand(starts: Positions, counts: Positions, ends: Positions) -> Positions:
+    """``concatenate([arange(s, s + c) for s, c in zip(starts, counts)])``, vectorised.
+    ``ends`` are the running sums of ``counts``."""
+    expanded: Positions = np.repeat(starts - (ends - counts), counts)
+    expanded += np.arange(len(expanded), dtype=np.intp)
     return expanded
 
 

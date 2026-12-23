@@ -155,7 +155,7 @@ def test_the_details_name_the_song_and_its_format(
 ) -> None:
     page = make_page(qtbot, sound_worker, SIMILAR_AUDIO)
     row = next(i for i, text in enumerate(_rows(page)) if SONG_TAGS["title"] in text)
-    page.groups.list.setCurrentIndex(page.groups.model.index(row))
+    page.groups.list.setCurrentIndex(page.groups.list.model().index(row, 0))
     qtbot.waitUntil(
         lambda: page.compare.group is not None and len(page.compare.group.members) == 3,
         timeout=WAIT_MS,
