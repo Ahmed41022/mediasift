@@ -9,15 +9,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QCoreApplication, QLibraryInfo, Qt, QTranslator
+from PySide6.QtCore import QCoreApplication, QLibraryInfo, QRect, QSize, Qt, QTranslator
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
-    QLabel,
     QListWidget,
     QMainWindow,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -25,10 +26,13 @@ from PySide6.QtWidgets import (
 
 from mediasift.api import KINDS, JobContext, Library
 from mediasift.gui import i18n
+from mediasift.gui.about import AboutDialog
 from mediasift.gui.common import describe_error, kind_title
 from mediasift.gui.compare import AudioCompareView
+from mediasift.gui.flow import WrapLabel
 from mediasift.gui.history import HistoryPage
 from mediasift.gui.i18n import tr
+from mediasift.gui.icons import app_icon
 from mediasift.gui.importing import ImportPage
 from mediasift.gui.jobs import JobPanel
 from mediasift.gui.organize import OrganizePage
@@ -47,6 +51,13 @@ RULES = "rules"
 IMPORT = "import"
 PHONE = "phone"
 HISTORY = "history"
+
+WINDOW_SIZE = QSize(1200, 800)
+"""The size the window opens in when the screen has room for it."""
+_FRAME = QSize(16, 40)
+"""Room for the borders and the title bar the system puts around the window."""
+NAV_WIDTH = 160
+"""Wide enough for every page name in most fonts; more when the font asks for it."""
 
 _qt_translator: QTranslator | None = None
 
@@ -80,8 +91,53 @@ def _install_qt_translation(code: str) -> None:
         _qt_translator = translator
 
 
+def opening_place(available: QRect) -> QRect:
+    """Where a new window goes on a screen with ``available`` room: its usual size, or as much
+    of it as fits, in the middle."""
+    size = WINDOW_SIZE.boundedTo(available.size() - _FRAME)
+    left = available.x() + (available.width() - size.width()) // 2
+    top = available.y() + max(0, available.height() - size.height() - _FRAME.height()) // 2
+    return QRect(left, top, size.width(), size.height())
+
+
+class PageStack(QStackedWidget):
+    """As high as the page in front needs, not as the highest of all: a page that needs more
+    room than the window has is scrolled, and the others stay as they are."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.currentChanged.connect(lambda _index: self.updateGeometry())
+
+    def sizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return super().sizeHint() if page is None else page.sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return super().minimumSizeHint() if page is None else page.minimumSizeHint()
+
+    def hasHeightForWidth(self) -> bool:
+        page = self.currentWidget()
+        return page is not None and page.hasHeightForWidth()
+
+    def heightForWidth(self, width: int) -> int:
+        page = self.currentWidget()
+        return -1 if page is None else page.heightForWidth(width)
+
+
 def _nothing(_library: Library, _job: JobContext) -> None:
     """Work that does nothing: its answer marks a point in the worker's queue."""
+
+
+_BANNER_STYLE = """
+#errorBanner { background: #fde2e1; }
+#errorText { color: #7a1010; }
+#errorClose {
+    color: #7a1010; background: #ffffff; border: 1px solid #7a1010; border-radius: 3px;
+    padding: 4px 16px;
+}
+"""
+"""Its own colours throughout: they read the same on a light and on a dark window."""
 
 
 class ErrorBanner(QWidget):
@@ -90,9 +146,10 @@ class ErrorBanner(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("errorBanner")
-        self.text = QLabel("")
+        # without it a plain widget draws no background: dark red words on a dark window
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.text = WrapLabel()
         self.text.setObjectName("errorText")
-        self.text.setWordWrap(True)
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         close = QPushButton(tr("Close"))
         close.setObjectName("errorClose")
@@ -101,7 +158,7 @@ class ErrorBanner(QWidget):
         layout.setContentsMargins(8, 4, 8, 4)
         layout.addWidget(self.text, 1)
         layout.addWidget(close)
-        self.setStyleSheet("#errorBanner { background: #fde2e1; } #errorText { color: #7a1010; }")
+        self.setStyleSheet(_BANNER_STYLE)
         self.hide()
 
     def show_message(self, message: str) -> None:
@@ -115,7 +172,9 @@ class MainWindow(QMainWindow):
     def __init__(self, worker: LibraryWorker, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("mainWindow")
-        self.resize(1200, 800)
+        self.setWindowIcon(app_icon())
+        screen = QApplication.primaryScreen()
+        self.setGeometry(opening_place(screen.availableGeometry()))
         self.worker = worker
         self._open_error: BaseException | None = None
         self._retired: list[QWidget] = []
@@ -123,6 +182,12 @@ class MainWindow(QMainWindow):
         self.phone = PhoneService(worker, parent=self)  # and so does the phone's server
         self.phone.decided.connect(self._phone_decided)
         self._make_language_menu()
+        self.about_action = QAction(self)
+        self.about_action.setObjectName("about")
+        self.about_action.setMenuRole(QAction.MenuRole.AboutRole)
+        self.about_action.triggered.connect(self.show_about)
+        self.menuBar().addAction(self.about_action)
+        self.about: AboutDialog | None = None
         self._build(OVERVIEW)
 
         worker.opened.connect(self._opened)
@@ -168,22 +233,29 @@ class MainWindow(QMainWindow):
 
         self.nav = QListWidget()
         self.nav.setObjectName("navigation")
-        self.nav.setMinimumWidth(160)  # wide enough for every page name, whatever the font
-        self.nav.setMaximumWidth(220)
-        self.stack = QStackedWidget()
+        self.stack = PageStack()
         self._keys: list[str] = []
         for key, widget in self.pages.items():
             self.nav.addItem(titles[key])
             self.stack.addWidget(widget)
             self._keys.append(key)
         self.nav.currentRowChanged.connect(self._switch)
+        frame = 2 * self.nav.frameWidth() + self.nav.verticalScrollBar().sizeHint().width()
+        self.nav.setFixedWidth(max(NAV_WIDTH, self.nav.sizeHintForColumn(0) + frame))
 
         self.banner = ErrorBanner()
         self.jobs = JobPanel(self.worker)
 
+        self.scroller = QScrollArea()
+        self.scroller.setObjectName("pageScroll")
+        self.scroller.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroller.setWidgetResizable(True)
+        self.scroller.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the keys are the page's
+        self.scroller.setWidget(self.stack)
+
         body = QHBoxLayout()
         body.addWidget(self.nav)
-        body.addWidget(self.stack, 1)
+        body.addWidget(self.scroller, 1)
         central = QWidget()
         central.setObjectName("centralPages")
         layout = QVBoxLayout(central)
@@ -217,9 +289,17 @@ class MainWindow(QMainWindow):
 
     def _show_language(self) -> None:
         self.language_menu.setTitle(tr("Language"))
+        self.about_action.setText(tr("About"))
         action = self.language_actions.get(i18n.language())
         if action is not None:
             action.setChecked(True)
+
+    def show_about(self) -> None:
+        """The About box, made anew so that it is in the language in use."""
+        if self.about is not None:
+            self.about.deleteLater()
+        self.about = AboutDialog(self)
+        self.about.open()
 
     def _language_chosen(self, action: QAction) -> None:
         code = action.data()

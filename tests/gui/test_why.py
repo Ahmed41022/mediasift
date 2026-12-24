@@ -386,7 +386,7 @@ def test_in_arabic_everything_is_arabic_and_right_to_left(qtbot: QtBot, page: Re
 def test_the_file_moved_to_comes_into_view_in_arabic(qtbot: QtBot, page: ReviewPage) -> None:
     """Else the reason of the last file could not be read by keyboard."""
     compare = page.compare
-    compare.scroll_area.setFixedWidth(400)  # room for one pane of 320
+    compare.scroll_area.setFixedWidth(300)  # room for one pane of 240
     room = compare.scroll_area.viewport()
     bar = compare.scroll_area.horizontalScrollBar()
     qtbot.waitUntil(lambda: bar.maximum() > 100, timeout=WAIT_MS)

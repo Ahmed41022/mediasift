@@ -93,6 +93,7 @@ from mediasift.gui.common import (
 from mediasift.gui.compare import AudioCompareView, CompareView, VideoCompareView
 from mediasift.gui.compare.view import group_heading
 from mediasift.gui.compare.why import WhyPanel, why_lines
+from mediasift.gui.flow import FlowLayout, WrapLabel
 from mediasift.gui.groups import GroupsPage
 from mediasift.gui.i18n import tr
 from mediasift.gui.reasons import reason_text
@@ -527,13 +528,12 @@ class ReviewPage(QWidget):
         self.part.setObjectName("reviewPart")
         self.part.setWordWrap(True)
         self.part.hide()
-        self.message = QLabel("")
+        self.message = WrapLabel()
         self.message.setObjectName("reviewMessage")
-        self.message.setWordWrap(True)
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         self.buttons: dict[str, QPushButton] = {}
-        bar = QHBoxLayout()
+        bar = FlowLayout()  # ten buttons: on a narrow window they take two or three lines
         for name, text, tip, slot in self._action_buttons():
             button = QPushButton(text)
             button.setObjectName(name)
@@ -542,7 +542,6 @@ class ReviewPage(QWidget):
             button.clicked.connect(slot)
             self.buttons[name] = button
             bar.addWidget(button)
-        bar.addStretch(1)
         self.find_button = QPushButton(find_button_text(self.kind))
         self.find_button.setObjectName("reviewFind")
         self.find_button.setToolTip(
@@ -632,9 +631,8 @@ class ReviewPage(QWidget):
         self.trash_radio = QRadioButton(tr("Recycle Bin / Trash"))
         self.trash_radio.setObjectName("applyTrash")
         self.quarantine_radio.toggled.connect(self._backend_changed)
-        self.plan_label = QLabel("")
+        self.plan_label = WrapLabel()
         self.plan_label.setObjectName("applyPlanSummary")
-        self.plan_label.setWordWrap(True)
         self.preview = QPlainTextEdit()
         self.preview.setObjectName("applyPreview")
         self.preview.setReadOnly(True)
@@ -648,10 +646,9 @@ class ReviewPage(QWidget):
         self.close_button.setObjectName("applyClose")
         self.close_button.clicked.connect(self.close_panel)
 
-        where = QHBoxLayout()
+        where = FlowLayout()
         where.addWidget(self.quarantine_radio)
         where.addWidget(self.trash_radio)
-        where.addStretch(1)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         buttons.addWidget(self.confirm_button)

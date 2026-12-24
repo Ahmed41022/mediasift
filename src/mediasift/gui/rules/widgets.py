@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from mediasift.api import RuleInfo
 from mediasift.gui.common import WARNING_STYLE
+from mediasift.gui.flow import WrapLabel
 from mediasift.gui.i18n import tr
 from mediasift.gui.rules.draft import OFF, FolderRow
 from mediasift.gui.rules.text import folder_line, level_title, rule_words, why_fixed
@@ -46,9 +47,8 @@ class LevelBox(QComboBox):
 
 
 def wrapped(name: str, text: str = "") -> QLabel:
-    label = QLabel(text)
+    label = WrapLabel(text)
     label.setObjectName(name)
-    label.setWordWrap(True)
     return label
 
 

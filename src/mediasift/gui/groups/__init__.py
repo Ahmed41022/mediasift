@@ -18,7 +18,6 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QLabel,
     QListView,
     QStackedLayout,
     QVBoxLayout,
@@ -48,6 +47,7 @@ from mediasift.gui.common import (
     no_ffmpeg_text,
     one_search_text,
 )
+from mediasift.gui.flow import WrapLabel
 from mediasift.gui.groups.model import (
     PAGE_SIZE,
     SOUND_PAGE_SIZE,
@@ -126,12 +126,10 @@ class GroupsPage(QWidget):
         self._advance_to: int | None = None
         self._announced: int | None = None
 
-        self.header = QLabel()
+        self.header = WrapLabel()
         self.header.setObjectName("groupsHeader")
-        self.header.setWordWrap(True)
-        self.empty = QLabel()
+        self.empty = WrapLabel()
         self.empty.setObjectName("groupsEmpty")
-        self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.list = QListView()
         self.list.setObjectName("groupList")

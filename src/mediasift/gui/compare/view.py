@@ -19,7 +19,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
 
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QImage, QKeyEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -91,6 +91,19 @@ def group_heading(group: GroupInfo) -> str:
     )
 
 
+class RowArea(QScrollArea):
+    """The row of panes, which scrolls sideways only. It is as high as the panes need, so a low
+    window scrolls the page rather than cutting their pictures off."""
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        row = self.widget()
+        if row is None:
+            return hint
+        needed = row.minimumSizeHint().height() + self.horizontalScrollBar().sizeHint().height()
+        return QSize(hint.width(), max(hint.height(), needed))
+
+
 class CompareView(QWidget):
     """The members of the selected group, one pane each, and a table of their differences.
 
@@ -138,7 +151,7 @@ class CompareView(QWidget):
         self.row.setObjectName("compareRow")
         self.row_layout = QHBoxLayout(self.row)
         self.row_layout.setContentsMargins(0, 0, 0, 0)
-        self.scroll_area = QScrollArea()
+        self.scroll_area = RowArea()
         self.scroll_area.setObjectName("compareScroll")
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -193,6 +206,7 @@ class CompareView(QWidget):
         self.text.setText(group_heading(group))
         for index, member in enumerate(group.members):
             self._add_pane(index, member)
+        self.scroll_area.updateGeometry()
         self._set_enabled(True)
         self.set_current(0)
         self._show_table()

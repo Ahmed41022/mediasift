@@ -22,7 +22,10 @@ from mediasift.gui.compare.picture import PictureView
 from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.reasons import member_reason
 
-PANE_MIN_WIDTH = 320
+PANE_MIN_WIDTH = 240
+"""Narrow enough for two files side by side in a window 1,000 pixels wide."""
+PICTURE_MIN_HEIGHT = 110
+"""A picture is never squeezed below this: a low window scrolls the page instead."""
 
 # The badge carries a sign as well as a colour, so it reads without colour too. The focus
 # frame is thicker, not only another colour; its margin keeps every pane's inside the same
@@ -106,6 +109,8 @@ class MemberPane(QFrame):
         self.message.setWordWrap(True)
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.stack = QStackedWidget()
+        if member.media_type in SHOWN_TYPES:
+            self.stack.setMinimumHeight(PICTURE_MIN_HEIGHT)
         self.stack.addWidget(self.message)
         self.stack.addWidget(self.picture)
 

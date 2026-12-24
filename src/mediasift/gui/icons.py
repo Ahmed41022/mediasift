@@ -1,10 +1,16 @@
-"""The plain sound symbol, drawn by Qt: there is no image file to ship or to go missing."""
+"""The window's icons: the program's own, from its one picture, and the plain sound symbol,
+drawn by Qt."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from importlib import resources
+
+from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
 from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication
+
+ICON_SIDES = (16, 24, 32, 48, 64, 128, 256)
 
 
 def sound_icon(side: int) -> QIcon:
@@ -26,3 +32,18 @@ def sound_icon(side: int) -> QIcon:
     painter.drawEllipse(QRectF(52, 52, 21, 16))
     painter.end()
     return QIcon(pixmap)
+
+
+def app_icon() -> QIcon:
+    """The program's icon, drawn from the one picture it has: the phone page's ``icon.svg``."""
+    source = resources.files("mediasift.web").joinpath("static", "icon.svg")
+    renderer = QSvgRenderer(QByteArray(source.read_bytes()))
+    icon = QIcon()
+    for side in ICON_SIDES:
+        pixmap = QPixmap(side, side)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        renderer.render(painter)
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon

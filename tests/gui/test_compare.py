@@ -405,7 +405,7 @@ def test_click_activates_and_set_current_frames_and_scrolls(
         qtbot.mouseClick(view.panes[0].name, Qt.MouseButton.LeftButton)
     assert got.args == [view.panes[0].member.file_id] and view.current_index == 0
 
-    view.resize(420, 600)  # two panes of at least 320 px no longer fit: the row scrolls
+    view.resize(420, 600)  # two panes of at least 240 px no longer fit: the row scrolls
     qtbot.waitUntil(lambda: view.scroll_area.horizontalScrollBar().maximum() > 0)
     bar = view.scroll_area.horizontalScrollBar()
     bar.setValue(0)

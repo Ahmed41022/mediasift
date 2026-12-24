@@ -70,6 +70,7 @@ CATALOG: dict[str, str] = {
     "History": "السجل",
     "Language": "اللغة",
     "Close": "إغلاق",
+    "Copy": "نسخ",
     "Cancel": "إلغاء",
     "Ready": "جاهز",
     "Working": "جارٍ العمل",
@@ -78,7 +79,8 @@ CATALOG: dict[str, str] = {
     "Stopped.": "تم الإيقاف.",
     "{done} of {total}": "{done} من {total}",
     "{done} done": "المنجز: {done}",
-    "{subject}: {detail}": "{subject}: {detail}",
+    # The mark at the start makes the line run right to left: nothing else in it does.
+    "{subject}: {detail}": "\u200f{subject}: {detail}",
     "Switching the language": "تبديل اللغة",
     "The library cannot be opened: {reason}": "تعذّر فتح المكتبة: {reason}",
     "Unexpected error: {error}": "خطأ غير متوقع: {error}",
@@ -1220,5 +1222,131 @@ CATALOG: dict[str, str] = {
     ),
     "The network changed. Check which one, then turn on again.": (
         "تغيّرت الشبكة. تحقّق من الشبكة المختارة ثم شغّلها من جديد."
+    ),
+    # the About box
+    "About": "حول",
+    "About MediaSift": "حول MediaSift",
+    "Version {version}": "الإصدار {version}",
+    "{licence} licence, Copyright {name}": "رخصة {licence}، حقوق النشر محفوظة لـ {name}",
+    "Nothing is deleted directly, and everything stays on this computer.": (
+        "لا يُحذف شيء مباشرةً، ويبقى كل شيء على هذا الكمبيوتر."
+    ),
+    "MediaSift uses {qt} and {pyside} under the {licence} version 3, and other free software.": (
+        "يستخدم MediaSift مكتبتي {qt} و{pyside} بموجب رخصة {licence} الإصدار 3، وبرمجيات حرة أخرى."
+    ),
+    "Licences and notices": "التراخيص والإشعارات",
+    "The notices file is missing: {path}": "ملف الإشعارات غير موجود: {path}",
+    "MediaSift was installed as a {python} package. Its parts are separate packages, each "
+    "with its own licence, which the package holds. The main ones are:": (
+        "ثُبِّت MediaSift كحزمة {python}. أجزاؤه حزم منفصلة، لكل منها رخصتها المرفقة بالحزمة. وأهمها:"
+    ),
+    # what the library says when something goes wrong
+    "A file changed while it was being used: {detail}": "تغيّر ملف أثناء استخدامه: {detail}",
+    "A file could not be moved or read: {detail}": "تعذّر نقل ملف أو قراءته: {detail}",
+    "A folder name is empty (//).": "أحد أسماء المجلدات فارغ (//).",
+    "An earlier action was interrupted. Open the library again to finish it first.": (
+        "انقطع إجراء سابق. افتح المكتبة من جديد لإكماله أولًا."
+    ),
+    "Another program is using the library {path}. Close it, then try again.": (
+        "يستخدم برنامج آخر المكتبة {path}. أغلقه ثم أعد المحاولة."
+    ),
+    "Another program is using the library. Close it, then try again.": (
+        "يستخدم برنامج آخر المكتبة. أغلقه ثم أعد المحاولة."
+    ),
+    "Another program is using the library: {detail}": "يستخدم برنامج آخر المكتبة: {detail}",
+    "Left as it was, to be safe: {detail}": "تُرك كما هو حرصًا على السلامة: {detail}",
+    "No connection can be opened on {address}: {detail}": (
+        "تعذّر فتح اتصال على {address}: {detail}"
+    ),
+    "Not found: {path}": "غير موجود: {path}",
+    "The brace {brace} at position {position} has no partner.": (
+        "القوس {brace} في الموضع {position} ليس له مقابل."
+    ),
+    "The database in the library folder is not a MediaSift library.": (
+        "قاعدة البيانات في مجلد المكتبة ليست مكتبة MediaSift."
+    ),
+    "The disk is full. Free some space and try again.": (
+        "القرص ممتلئ. أفرغ بعض المساحة ثم أعد المحاولة."
+    ),
+    "The file name must end with {ext}, so that files keep their extension.": (
+        "يجب أن ينتهي اسم الملف بـ {ext} لتحتفظ الملفات بامتدادها."
+    ),
+    "The folder {path} is turned off.": "المجلد {path} معطَّل.",
+    "The library cannot be kept in this folder. Use a folder on a disk of this computer.": (
+        "لا يمكن حفظ المكتبة في هذا المجلد. استخدم مجلدًا على قرص في هذا الكمبيوتر."
+    ),
+    "The library cannot be read: {reason}": "تعذّرت قراءة المكتبة: {reason}",
+    "The library cannot be used: {detail}": "لا يمكن استخدام المكتبة: {detail}",
+    "The library could not be copied first, so it was not upgraded: {detail}": (
+        "تعذّر نسخ المكتبة أولًا، فلم تتم ترقيتها: {detail}"
+    ),
+    "The library folder {path} cannot be made: {detail}": (
+        "تعذّر إنشاء مجلد المكتبة {path}: {detail}"
+    ),
+    "The library was made by a newer version of MediaSift. Please update MediaSift.": (
+        "أُنشئت المكتبة بإصدار أحدث من MediaSift. يُرجى تحديث MediaSift."
+    ),
+    "The library was made by an older version of MediaSift. Scan to upgrade it.": (
+        "أُنشئت المكتبة بإصدار أقدم من MediaSift. شغّل الفحص لترقيتها."
+    ),
+    "The library's database is damaged.": "قاعدة بيانات المكتبة تالفة.",
+    "The name template is empty.": "قالب الأسماء فارغ.",
+    "The report cannot be written: {detail}": "تعذّرت كتابة التقرير: {detail}",
+    "The settings cannot be used: {detail}": "لا يمكن استخدام الإعدادات: {detail}",
+    "The settings file {path} cannot be read: {detail}": (
+        "تعذّرت قراءة ملف الإعدادات {path}: {detail}"
+    ),
+    "The settings file {path} cannot be used: {reason}": (
+        "لا يمكن استخدام ملف الإعدادات {path}: {reason}"
+    ),
+    "The system refused access: {path}": "رفض النظام الوصول: {path}",
+    "The template must not start or end with a slash.": (
+        "يجب ألا يبدأ القالب أو ينتهي بشرطة مائلة."
+    ),
+    "There is no library in {path}.": "لا توجد مكتبة في {path}.",
+    "This disk is read-only: {path}": "هذا القرص للقراءة فقط: {path}",
+    "This session has nothing left to undo.": "لم يبقَ في هذه الجلسة ما يمكن التراجع عنه.",
+    "Unknown field {field} at position {position}. The fields are: {all}.": (
+        "حقل غير معروف {field} في الموضع {position}. الحقول هي: {all}."
+    ),
+    "unknown setting: {key}": "إعداد غير معروف: {key}",
+    "{address} is not an address of a private network.": "{address} ليس عنوانًا في شبكة خاصة.",
+    "{key}: a list of texts is needed": "{key}: المطلوب قائمة نصوص",
+    "{key}: a whole number is needed": "{key}: المطلوب عدد صحيح",
+    "{key}: must be from {low} to {high}, not {value}": (
+        "{key}: يجب أن تكون القيمة من {low} إلى {high}، لا {value}"
+    ),
+    "{key}: must be one of {choices}": "{key}: يجب أن تكون إحدى القيم {choices}",
+    "{key}: {on} or {off} is needed": "{key}: المطلوب {on} أو {off}",
+    "{key}: the path of a program is needed, or nothing to find it by itself": (
+        "{key}: المطلوب مسار برنامج، أو لا شيء ليُبحث عنه تلقائيًا"
+    ),
+    "{name} was not found": "لم يُعثر على {name}",
+    "{name} was not found at {path} (the {setting} setting)": (
+        "لم يُعثر على {name} في {path} (الإعداد {setting})"
+    ),
+    "{path} already exists. MediaSift never overwrites a file.": (
+        "{path} موجود بالفعل. لا يستبدل MediaSift أي ملف."
+    ),
+    "{path} cannot be made: {detail}": "تعذّر إنشاء {path}: {detail}",
+    "{path} cannot be read: {detail}": "تعذّرت قراءة {path}: {detail}",
+    "{path} cannot be used: {detail}": "لا يمكن استخدام {path}: {detail}",
+    "{path} does not exist.": "{path} غير موجود.",
+    "{path} has changed. Scan again, then try once more.": (
+        "تغيّر {path}. أعد الفحص ثم حاول مرة أخرى."
+    ),
+    "{path} is a link, which MediaSift does not follow.": "{path} رابط، ولا يتبعه MediaSift.",
+    "{path} is already in the library.": "{path} موجود في المكتبة بالفعل.",
+    "{path} is in a quarantine folder.": "{path} داخل مجلد العزل.",
+    "{path} is not a folder.": "{path} ليس مجلدًا.",
+    "{path} is not in a folder of the library. Add it, or a folder that holds it, first.": (
+        "{path} ليس داخل أحد مجلدات المكتبة. أضفه، أو أضف مجلدًا يحتويه، أولًا."
+    ),
+    "{path} is reached through a link. Use its real path.": (
+        "الوصول إلى {path} يمر عبر رابط. استخدم مساره الحقيقي."
+    ),
+    "{path} is read-only.": "{path} للقراءة فقط.",
+    "{path} overlaps {other}, which is already in the library.": (
+        "{path} متداخل مع {other} الموجود في المكتبة بالفعل."
     ),
 }

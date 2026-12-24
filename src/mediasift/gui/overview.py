@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QVBoxLayout,
@@ -40,6 +39,7 @@ from mediasift.gui.common import (
     one_search_text,
     when,
 )
+from mediasift.gui.flow import FlowLayout, WrapLabel
 from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.worker import LibraryWorker
 
@@ -74,15 +74,14 @@ class OverviewPage(QWidget):
         self.choose_folder: FolderChooser = ask_for_folder
         self.snapshot: Snapshot | None = None
 
-        self.library_label = QLabel("")
+        self.library_label = WrapLabel()
         self.library_label.setObjectName("libraryFolder")
         self.files_label = QLabel(tr("Loading…"))
         self.files_label.setObjectName("filesSummary")
         self.scan_label = QLabel("")
         self.scan_label.setObjectName("lastScan")
-        self.roots_label = QLabel("")
+        self.roots_label = WrapLabel()
         self.roots_label.setObjectName("rootsList")
-        self.roots_label.setWordWrap(True)
         self.kind_labels: dict[str, QLabel] = {}
 
         library_box = QGroupBox(tr("Library"))
@@ -93,21 +92,22 @@ class OverviewPage(QWidget):
         groups_box = QGroupBox(tr("Groups found"))
         grid = QGridLayout(groups_box)
         for row, kind in enumerate(KINDS):
-            value = QLabel("—")
+            value = WrapLabel("—")
             value.setObjectName(f"count_{kind}")
             self.kind_labels[kind] = value
             grid.addWidget(QLabel(kind_title(kind)), row, 0)
             grid.addWidget(value, row, 1)
+        grid.setColumnStretch(1, 1)
 
         self.buttons: dict[str, QPushButton] = {}
-        actions, searches = QHBoxLayout(), QHBoxLayout()
+        actions, searches = FlowLayout(), FlowLayout()
         self._add_buttons(
             actions,
             ("add", tr("Add a folder…"), self.add_folder),
             ("scan", tr("Scan"), self.scan),
             ("suggest", tr("Suggest what to keep"), self.suggest),
         )
-        self._add_buttons(  # a row of their own: all in one row would force a wide window
+        self._add_buttons(  # a row of their own, which wraps when the window is narrow
             searches,
             ("exact", find_button_text(EXACT), self.find_exact),
             ("similar", find_button_text(SIMILAR), self.find_similar),
@@ -126,14 +126,13 @@ class OverviewPage(QWidget):
         layout.addStretch(1)
         worker.upgrading.connect(self.show_upgrading)
 
-    def _add_buttons(self, row: QHBoxLayout, *buttons: tuple[str, str, Callable[[], None]]) -> None:
+    def _add_buttons(self, row: FlowLayout, *buttons: tuple[str, str, Callable[[], None]]) -> None:
         for key, text, handler in buttons:
             button = QPushButton(text)
             button.setObjectName(f"action_{key}")
             button.clicked.connect(handler)
             self.buttons[key] = button
             row.addWidget(button)
-        row.addStretch(1)
 
     # --- reading ---
 

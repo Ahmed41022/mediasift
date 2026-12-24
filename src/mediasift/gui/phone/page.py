@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from mediasift.api import MediaSiftError
 from mediasift.gui.common import WARNING_STYLE, clock, describe_error, when
+from mediasift.gui.flow import WrapLabel
 from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.phone import network, qr
 from mediasift.gui.phone.service import IDLE, STOPPED, Phone, PhoneService
@@ -128,9 +129,8 @@ class PhonePage(QWidget):
     # --- building ---
 
     def _label(self, name: str, text: str = "") -> QLabel:
-        label = QLabel(text)
+        label = WrapLabel(text)
         label.setObjectName(name)
-        label.setWordWrap(True)
         label.setTextFormat(Qt.TextFormat.PlainText)  # some of it comes from a phone
         return label
 

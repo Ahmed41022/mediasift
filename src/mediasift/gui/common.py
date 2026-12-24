@@ -27,6 +27,7 @@ from mediasift.api import (
     range_text,
 )
 from mediasift.gui.i18n import is_right_to_left, isolate_left_to_right, tr
+from mediasift.gui.messages import error_text, library_text, system_text
 
 __all__ = [
     "FFMPEG_KINDS",
@@ -158,6 +159,7 @@ def no_ffmpeg_text(problem: str, kind: str = SIMILAR_VIDEO) -> str:
     The program, the site, the setting and the file are names typed as they are, so they are
     filled in rather than translated.
     """
+    problem = library_text(problem)
     if kind in SOUND_KINDS:
         return tr(
             "Sound files cannot be read: {problem}. Install {program} ({site}, or your system's "
@@ -208,9 +210,14 @@ def describe_error(error: BaseException) -> str:
     if isinstance(error, JobCancelled):
         return tr("Stopped.")
     if isinstance(error, ReaderError):
+        if error.kind == "unavailable" and "ffmpeg" in str(error):
+            return library_text(str(error))
         return reader_problem(error.kind) or str(error)
     if isinstance(error, MediaSiftError):
-        return str(error)
+        return error_text(error)
+    if isinstance(error, OSError) and (said := system_text(error)) is not None:
+        log.warning("the system refused: %s", error)
+        return said
     log.error("unexpected error in the window", exc_info=error)
     return tr("Unexpected error: {error}", error=error)
 

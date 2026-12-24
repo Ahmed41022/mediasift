@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from mediasift.api import ORGANIZE_TEMPLATE, ImportInfo, ImportPlanInfo, JobContext, Library
 from mediasift.gui.common import describe_error
+from mediasift.gui.flow import WrapLabel
 from mediasift.gui.i18n import tr
 from mediasift.gui.importing.model import ImportModel
 from mediasift.gui.importing.text import (
@@ -36,6 +37,7 @@ from mediasift.gui.importing.text import (
     left_out_text,
     plan_summary,
 )
+from mediasift.gui.messages import library_text
 from mediasift.gui.organize.model import COLUMNS
 from mediasift.gui.organize.page import (
     CHECK_DELAY_MS,
@@ -158,11 +160,10 @@ class ImportPage(QWidget):
         self.run_button = self._button("importRun", tr("Import…"))
         self.run_button.clicked.connect(self.start_import)
 
-        self.summary = QLabel(
+        self.summary = WrapLabel(
             tr("Choose the source and the folder, then press Preview. Nothing changes yet.")
         )
         self.summary.setObjectName("importSummary")
-        self.summary.setWordWrap(True)
 
         self.model = ImportModel()
         self.table = QTableView()
@@ -176,7 +177,7 @@ class ImportPage(QWidget):
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
         for column in range(COLUMNS):
-            header.resizeSection(column, 220 if column < 2 else 140)
+            header.resizeSection(column, 180 if column < 2 else 105)
         self.more_label = QLabel("")
         self.more_label.setObjectName("importMore")
         self.more_label.setWordWrap(True)
@@ -282,7 +283,10 @@ class ImportPage(QWidget):
             self.template_status.setText(tr("The template is valid."))
         else:
             self.template_status.setText(
-                tr("The template cannot be used: {reason}", reason=self._template_error)
+                tr(
+                    "The template cannot be used: {reason}",
+                    reason=library_text(self._template_error),
+                )
             )
         self._update_buttons()
 

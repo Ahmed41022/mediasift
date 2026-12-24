@@ -145,7 +145,7 @@ class TagsPage(QWidget):
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
         for column in range(self.model.columnCount()):
-            width = {TAG: 120, OLD: 170, NEW: 170}.get(column, 280)
+            width = {TAG: 100, OLD: 120, NEW: 120}.get(column, 220)
             header.resizeSection(column, width)
         return table
 

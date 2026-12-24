@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QProgressBar, QPushButton, QWidget
 
 from mediasift.api import Progress
 from mediasift.gui.common import describe_error
+from mediasift.gui.flow import WrapLabel
 from mediasift.gui.i18n import tr
 from mediasift.gui.worker import LibraryWorker
+
+TITLE_WIDTH = 280
 
 
 def stage_title(stage: str) -> str:
@@ -68,12 +71,12 @@ class JobPanel(QWidget):
         self.setObjectName("jobPanel")
         self._worker = worker
         self._running: int | None = None
-        self.title = QLabel(tr("Ready"))
+        self.title = WrapLabel(tr("Ready"))
         self.title.setObjectName("jobTitle")
         self.bar = QProgressBar()
         self.bar.setObjectName("jobProgress")
         self.bar.setTextVisible(False)
-        self.detail = QLabel("")
+        self.detail = WrapLabel()
         self.detail.setObjectName("jobDetail")
         self.cancel_button = QPushButton(tr("Cancel"))
         self.cancel_button.setObjectName("jobCancel")
@@ -91,15 +94,21 @@ class JobPanel(QWidget):
 
     def _idle(self, text: str) -> None:
         self._running = None
-        self.title.setText(text)
+        self._show_job(text)
         self.bar.setRange(0, 1)
         self.bar.setValue(0)
         self.bar.setVisible(False)
         self.cancel_button.setEnabled(False)
 
+    def _show_job(self, label: str) -> None:
+        """A short name stays on one line; only a long one, such as a folder's, wraps."""
+        self.title.setText(label)
+        width = self.title.fontMetrics().horizontalAdvance(label) + 1
+        self.title.setMinimumWidth(min(width, TITLE_WIDTH))
+
     def _started(self, task_id: int, label: str) -> None:
         self._running = task_id
-        self.title.setText(label)
+        self._show_job(label)
         self.detail.setText("")
         self.bar.setVisible(True)
         self.bar.setRange(0, 0)  # busy until a total is known

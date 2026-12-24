@@ -45,7 +45,9 @@ from mediasift.api import (
 )
 from mediasift.api import check_template as api_check_template
 from mediasift.gui.common import describe_error, no_ffmpeg_text
+from mediasift.gui.flow import FlowLayout, WrapLabel
 from mediasift.gui.i18n import isolate_in_rtl, tr
+from mediasift.gui.messages import library_text
 from mediasift.gui.organize.model import COLUMNS, DATE, DATE_SOURCE, PlanModel
 from mediasift.gui.organize.text import (
     MUSIC_FIELDS,
@@ -194,9 +196,8 @@ class OrganizePage(QWidget):
         self.run_button.setObjectName("organizeRun")
         self.run_button.clicked.connect(self.organize)
 
-        self.summary = QLabel(tr("Choose a folder, then press Preview. Nothing changes yet."))
+        self.summary = WrapLabel(tr("Choose a folder, then press Preview. Nothing changes yet."))
         self.summary.setObjectName("organizeSummary")
-        self.summary.setWordWrap(True)
 
         self.model = PlanModel()
         self.table = QTableView()
@@ -211,13 +212,12 @@ class OrganizePage(QWidget):
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
         for column in range(COLUMNS):
-            header.resizeSection(column, 220 if column < 2 else 140)
+            header.resizeSection(column, 180 if column < 2 else 105)
         self.more_label = QLabel("")
         self.more_label.setObjectName("organizeMore")
         self.more_label.setWordWrap(True)
-        self.leftovers = QLabel("")
+        self.leftovers = WrapLabel()
         self.leftovers.setObjectName("organizeLeftovers")
-        self.leftovers.setWordWrap(True)
         self.leftovers.hide()
         self.left_out = QPlainTextEdit()
         self.left_out.setObjectName("organizeLeftOut")
@@ -229,11 +229,10 @@ class OrganizePage(QWidget):
         self.result.setMaximumHeight(110)
         self.result.hide()
 
-        choice_row = QHBoxLayout()
+        choice_row = FlowLayout()
         choice_row.addWidget(self.pictures_radio)
         choice_row.addWidget(self.music_radio)
         choice_row.addWidget(self.untagged_box)
-        choice_row.addStretch(1)
         target_row = QHBoxLayout()
         target_row.addWidget(QLabel(tr("Folder:")))
         target_row.addWidget(self.target_edit, 1)
@@ -335,7 +334,10 @@ class OrganizePage(QWidget):
             self.template_status.setText(tr("The template is valid."))
         else:
             self.template_status.setText(
-                tr("The template cannot be used: {reason}", reason=self._template_error)
+                tr(
+                    "The template cannot be used: {reason}",
+                    reason=library_text(self._template_error),
+                )
             )
         self._update_buttons()
 
