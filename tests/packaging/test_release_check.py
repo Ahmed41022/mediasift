@@ -464,3 +464,15 @@ def test_the_check_does_not_find_itself_on_the_machines_of_github() -> None:
     source = (ROOT / "packaging" / "release_check.py").read_bytes()
     assert not [pattern.pattern for pattern in patterns if pattern.search(source)]
     assert not release_check.BUILD_FOLDER.search(source)
+
+
+def test_the_home_of_a_build_machine_names_nobody_but_our_folder_there_does() -> None:
+    home = Path("/home") / "runner"
+    root = home / "work/mediasift/mediasift"
+    found = release_check.private_patterns(home, root, "runner", "")
+    hosted_python = b"/home/" + b"runner/work/python-versions/build/python"
+    assert not any(pattern.search(hosted_python) for pattern in found)
+    ours = b"/home/" + b"runner/work/mediasift/mediasift/src/mediasift/api.py"
+    assert any(pattern.search(ours) for pattern in found)
+    person = release_check.private_patterns(Path("/home") / "sara", root, "sara", "")
+    assert any(pattern.search(b"/home/" + b"sara/python") for pattern in person)

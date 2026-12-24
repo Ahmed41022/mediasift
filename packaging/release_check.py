@@ -477,7 +477,9 @@ def _user() -> str:
 def private_patterns(home: Path, root: Path, user: str, host: str) -> list[re.Pattern[bytes]]:
     """Patterns for these folders and names, however the slashes are written."""
     patterns = []
-    for folder in (home, root):
+    # The home of a build machine names nobody, and GitHub's own Python was built in one like it.
+    folders = (root,) if user.lower() in COMMON_USERS else (home, root)
+    for folder in folders:
         if len(folder.parts) > 2:  # "/root" is on every system
             parts = [re.escape(part.strip("\\/").encode()) for part in folder.parts]
             patterns.append(re.compile(rb"[\\/]{1,4}".join(filter(None, parts)), re.IGNORECASE))
