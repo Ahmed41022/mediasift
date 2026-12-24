@@ -34,6 +34,15 @@ Another program may have the file open, or it is read-only, or it changed since 
 names each file and why, and the exit code is 3. Nothing was lost. Close the program that has it,
 run `mediasift scan` if the file changed, and apply again.
 
+## The installer refuses the folder, or says that MediaSift is running
+
+Close MediaSift, its window and any command that still runs, before you update it. The installer never
+closes it by itself, as it may be moving files.
+
+The installer also refuses a folder that already has something with the name of one of its own files
+or folders, such as `_internal`, that it did not put there. Choose a new folder. This can happen after
+uninstalling when you had put files of your own into `_internal`: they are left there.
+
 ## The library is in use
 
 Only one MediaSift writes to a library at a time (exit code 5). Close the other window or wait for the

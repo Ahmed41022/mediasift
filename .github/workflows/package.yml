@@ -94,9 +94,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0 # it is compressed
 
-  # --- Next come the jobs that make something to install out of the bundles. Each needs
-  # "bundle", takes its artifact, and uploads its own:
-  #
-  #   installer:  uses: ./.github/workflows/package-windows.yml   -> installer-windows
-  #   appimage:   uses: ./.github/workflows/package-linux.yml     -> appimage-linux
-  #   python:     uses: ./.github/workflows/package-wheel.yml     -> python-package
+  # Out of the bundles, something to install. Each takes the artifact of its system from this run,
+  # tries what it makes on a machine of GitHub, and uploads it.
+  installer: # -> installer-windows
+    needs: bundle
+    uses: ./.github/workflows/package-windows.yml
+    permissions:
+      contents: read

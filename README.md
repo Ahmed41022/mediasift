@@ -31,8 +31,9 @@ is one there, install [from source](#from-source).
 
 ### Windows
 
-Download `MediaSift-<version>-windows-x64-setup.exe` and run it. It installs for you alone and needs
-no administrator rights. You can choose to install for all users, and to add the `mediasift` command
+For 64-bit Windows 10 (version 1809 or newer) and Windows 11. Download
+`MediaSift-<version>-windows-x64-setup.exe` and run it. It installs for you alone and needs no
+administrator rights. You can choose to install for all users, and to add the `mediasift` command
 to your PATH.
 
 **The installer is not signed, so Windows will warn you** ("Windows protected your PC"). First check

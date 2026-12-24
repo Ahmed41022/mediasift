@@ -1,0 +1,64 @@
+name: Package for Windows
+# Makes the installer out of the package that the calling workflow built in the same run, and tries
+# it on this machine: installing, updating, uninstalling. Takes the artifact bundle-windows and
+# uploads installer-windows, MediaSift-<version>-windows-x64-setup.exe.
+on:
+  workflow_call:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  PYTHONUTF8: "1"
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: bundle-windows, path: packed }
+      - name: Unpack
+        timeout-minutes: 5
+        run: |
+          7z x -bso0 (Get-Item packed/*.zip).FullName -odist
+          exit $LASTEXITCODE
+      - name: Icons
+        timeout-minutes: 10
+        # With the pinned parts, as the package itself: they become a part of the installer.
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m venv "$env:RUNNER_TEMP/icons"
+          $python = "$env:RUNNER_TEMP/icons/Scripts/python.exe"
+          & $python -m pip install --require-hashes --only-binary :all: -r packaging/requirements.txt
+          & $python packaging/icons.py icons
+      - name: Make the installer
+        timeout-minutes: 15
+        run: packaging/windows/build.ps1 -Bundle dist/MediaSift -Icons icons -Out installer
+      - name: ffmpeg, and what makes the media for the test
+        timeout-minutes: 15
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install ffmpeg -y --no-progress
+          pip install -e ".[dev]"
+      - name: Install, update, uninstall
+        timeout-minutes: 45
+        run: |
+          $setup = (Get-Item installer/*-setup.exe).FullName
+          packaging/windows/test_install.ps1 -Installer $setup -Bundle dist/MediaSift -Work "$env:RUNNER_TEMP/install"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: installer-windows-logs
+          path: ${{ runner.temp }}/install/logs/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-windows
+          path: installer/*-setup.exe
+          if-no-files-found: error
+          compression-level: 0 # it is compressed
