@@ -30,8 +30,9 @@ _SAVED = "_ORIG"
 _OURS = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH")
 """Set by the start-up code to folders of the package. A Qt program of the system that finds them
 loads our plugins into its own Qt."""
-_PRIVATE = "_PYI_"
-"""How the names of the start-up code's own notes begin."""
+_PRIVATE = ("_PYI_", "PYSIDE6_OPTION_")
+"""How the names of the start-up code's own notes begin, and of those PySide6 leaves for itself
+when it is loaded."""
 
 
 def folder() -> Path | None:

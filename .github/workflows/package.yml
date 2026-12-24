@@ -101,3 +101,15 @@ jobs:
     uses: ./.github/workflows/package-windows.yml
     permissions:
       contents: read
+
+  appimage: # -> appimage-linux
+    needs: bundle
+    uses: ./.github/workflows/package-linux.yml
+    permissions:
+      contents: read
+
+  # The wheel and the sdist: plain Python, made without the bundles.
+  python: # -> python-package
+    uses: ./.github/workflows/package-wheel.yml
+    permissions:
+      contents: read

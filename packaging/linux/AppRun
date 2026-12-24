@@ -1,0 +1,43 @@
+#!/bin/sh
+# The start of MediaSift's AppImage: the window or the command line.
+#
+# Started as the AppImage itself: without arguments, or with nothing but the options of the
+# window, it opens the window, and with anything else it is the command line. A link to it
+# called mediasift is always the command line, one called mediasift-window always the window.
+#
+# It changes nothing for the programs MediaSift starts, such as ffmpeg: it sets no variable
+# that is passed on, and takes away the four the AppImage's runtime has added. It ends with
+# exec, so exit codes, signals and output are those of the program itself.
+
+mediasift_here=$(dirname -- "$(readlink -f -- "$0")")
+# The name it was called by: the runtime keeps it in ARGV0, as $0 is AppRun by then.
+mediasift_called=${ARGV0:-$0}
+unset ARGV0 APPDIR APPIMAGE OWD
+
+# Whether every argument is an option of mediasift-window, with its value.
+mediasift_window_only() {
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --library | --language | --check)
+                [ $# -ge 2 ] || return 1
+                shift 2
+                ;;
+            --library=* | --language=* | --check=*) shift ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
+case ${mediasift_called##*/} in
+    mediasift) mediasift_program=mediasift ;;
+    mediasift-window) mediasift_program=mediasift-window ;;
+    *)
+        if mediasift_window_only "$@"; then
+            mediasift_program=mediasift-window
+        else
+            mediasift_program=mediasift
+        fi
+        ;;
+esac
+
+exec "$mediasift_here/usr/lib/mediasift/$mediasift_program" "$@"

@@ -1,0 +1,138 @@
+name: AppImage
+# Makes the AppImage out of the bundle that the calling run has made (artifact bundle-linux),
+# and tries it on the build machine and on clean systems. Uploads the artifact appimage-linux.
+on:
+  workflow_call:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04 # the system the bundle was built on
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: bundle-linux, path: bundle }
+      - name: ffmpeg, FUSE, the checkers, and the libraries Qt needs from the system
+        run: |
+          options=(-o Acquire::Retries=3 -o Dpkg::Use-Pty=0)
+          sudo timeout 300 apt-get "${options[@]}" update -qq
+          sudo timeout 600 apt-get "${options[@]}" install -y -qq ffmpeg xvfb fuse3 \
+            desktop-file-utils appstream libegl1 libgl1 libfontconfig1 libdbus-1-3 \
+            fonts-dejavu-core libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xkb1
+      - name: The pinned Python packages, for the icon
+        run: |
+          python -m venv "$RUNNER_TEMP/build"
+          "$RUNNER_TEMP/build/bin/python" -m pip install --require-hashes --only-binary :all: \
+            -r packaging/requirements.txt
+      - name: appimagetool and the runtime
+        run: packaging/linux/tools.sh "$RUNNER_TEMP/tools"
+      - name: Build
+        run: |
+          mkdir unpacked
+          tar -C unpacked -xzf bundle/*.tar.gz
+          PYTHON="$RUNNER_TEMP/build/bin/python" APPIMAGETOOL="$RUNNER_TEMP/tools/appimagetool" \
+            RUNTIME="$RUNNER_TEMP/tools/runtime" \
+            packaging/linux/build.sh unpacked/MediaSift out
+      - name: The desktop file and the description are valid
+        run: |
+          desktop-file-validate out/AppDir/usr/share/applications/mediasift.desktop
+          appstreamcli validate --no-net out/AppDir/usr/share/metainfo/*.appdata.xml
+      - name: Name, size and licence notices
+        run: |
+          python packaging/release_check.py --inside out/AppDir/usr/lib/mediasift out/*.AppImage
+      - name: The oldest glibc it can run on
+        run: |
+          # objdump complains about the files that are no programs: that is no failure.
+          newest=$({ find out/AppDir/usr/lib/mediasift -type f -exec objdump -T {} + 2>/dev/null ||
+            true; } | grep -o 'GLIBC_[0-9][0-9.]*' | sort -Vu | tail -n 1)
+          echo "needs $newest"
+          echo "The AppImage needs $newest or newer" >>"$GITHUB_STEP_SUMMARY"
+          # README says Ubuntu 22.04, which has 2.35.
+          [ "$(printf '%s\nGLIBC_2.35\n' "$newest" | sort -V | tail -n 1)" = GLIBC_2.35 ]
+      - name: What makes the media for the test
+        run: pip install -e ".[dev]"
+      - name: ffmpeg gets the environment it was started with
+        run: packaging/linux/environment.sh "$(ls "$PWD"/out/*.AppImage)"
+      - name: Try it with FUSE
+        timeout-minutes: 15
+        # Through links of the two names, and then the file itself, which goes by its arguments.
+        run: |
+          image=$(ls "$PWD"/out/*.AppImage)
+          mkdir links
+          ln -s "$image" links/mediasift
+          ln -s "$image" links/mediasift-window
+          expect=(--expect heic,raw,window,ffmpeg)
+          QT_QPA_PLATFORM=xcb xvfb-run -a python packaging/smoke.py --cli links/mediasift \
+            --window links/mediasift-window "${expect[@]}"
+          QT_QPA_PLATFORM=offscreen python packaging/smoke.py --cli "$image" --window "$image" \
+            "${expect[@]}"
+      - name: Try it unpacked, without FUSE
+        timeout-minutes: 15
+        run: |
+          image=$(ls "$PWD"/out/*.AppImage)
+          APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen python packaging/smoke.py \
+            --cli "$image" --window "$image" --expect heic,raw,window,ffmpeg
+          "$image" --appimage-extract-and-run --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: appimage-linux
+          path: out/*.AppImage
+          if-no-files-found: error
+          compression-level: 0 # it is compressed
+
+  systems:
+    needs: appimage
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - "ubuntu:22.04"
+          - "ubuntu:24.04"
+          - "debian:12"
+          - "fedora:latest"
+          - "archlinux:latest"
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: appimage-linux, path: image }
+      - name: A screen outside the containers
+        run: |
+          sudo timeout 300 apt-get -o Acquire::Retries=3 update -qq
+          sudo timeout 600 apt-get -o Acquire::Retries=3 install -y -qq xvfb
+          # -ac: no access control, so that root in the container may use it.
+          Xvfb :99 -ac -screen 0 1600x1000x24 >/dev/null 2>&1 &
+          for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done
+          [ -S /tmp/.X11-unix/X99 ]
+      - name: A Python for the test that runs in any of them
+        # It brings its own libraries, so the system in the container needs no Python.
+        run: |
+          pip install uv==0.14.0
+          export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/python"
+          uv python install 3.13
+          python=$(ls -d "$UV_PYTHON_INSTALL_DIR"/cpython-3.13*/bin/python3.13 | head -n 1)
+          "$python" -m pip install --break-system-packages --only-binary :all: \
+            numpy pillow pillow-heif pytest
+          echo "SMOKE_PYTHON=$python" >>"$GITHUB_ENV"
+      - name: Try it on ${{ matrix.system }}
+        timeout-minutes: 20
+        run: |
+          chmod +x image/*.AppImage
+          image=$(cd image && ls *.AppImage)
+          docker run --rm -e DISPLAY=:99 -v /tmp/.X11-unix:/tmp/.X11-unix \
+            -v "$PWD:/checkout:ro" -v "$RUNNER_TEMP/python:$RUNNER_TEMP/python:ro" \
+            "${{ matrix.system }}" \
+            bash /checkout/packaging/linux/container.sh "/checkout/image/$image" "$SMOKE_PYTHON"

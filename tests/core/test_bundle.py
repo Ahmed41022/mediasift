@@ -19,6 +19,7 @@ def packaged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(sys, "_MEIPASS", str(inside), raising=False)
     monkeypatch.setattr(bundle, "_forget_dll_folder", lambda: None)  # not of the test's process
     monkeypatch.setenv("_PYI_ARCHIVE_FILE", "x")
+    monkeypatch.setenv("PYSIDE6_OPTION_PYTHON_ENUM", "True")
     monkeypatch.setenv("QT_PLUGIN_PATH", str(inside / "PySide6" / "plugins"))
     monkeypatch.setenv("QML2_IMPORT_PATH", str(inside / "PySide6" / "qml"))
     monkeypatch.setenv("LD_LIBRARY_PATH", str(inside))
@@ -40,6 +41,7 @@ def test_outside_a_package_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> N
 def test_a_child_gets_nothing_of_the_package(packaged: Path) -> None:
     given = bundle.child_environment()
     assert bundle.bundled() and bundle.folder() == packaged
+    assert "PYSIDE6_OPTION_PYTHON_ENUM" not in given
     assert given["PATH"].split(os.pathsep) == ["/usr/bin", str(packaged) + "-other"]
     for name in ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "_PYI_ARCHIVE_FILE"):
         assert name not in given

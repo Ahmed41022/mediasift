@@ -344,8 +344,10 @@ class Smoke:
             given.get("LD_LIBRARY_PATH") == environment.get("LD_LIBRARY_PATH"),
             f"LD_LIBRARY_PATH is {given.get('LD_LIBRARY_PATH')}",
         )
+        # As a Python package MediaSift shares its environment with PySide6, which leaves a note.
+        marks = ("_PYI_", "PYSIDE6_") if self.installed == "bundle" else ("_PYI_",)
         for name, value in given.items():
-            ours = name.startswith("_PYI_") or name in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH")
+            ours = name.startswith(marks) or name in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH")
             expect(not ours and name != "LD_LIBRARY_PATH_ORIG", f"{name} is set: {value}")
         expect("_internal" not in given.get("PATH", ""), f"PATH is {given.get('PATH')}")
         expect(not found["dll_folder"], f"DLLs are looked for in {found['dll_folder']}")

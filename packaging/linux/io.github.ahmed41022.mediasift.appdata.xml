@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.ahmed41022.mediasift</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>MediaSift</name>
+  <summary>Find duplicate photos, videos and music, and clean up safely</summary>
+  <summary xml:lang="ar">اعثر على الصور والفيديوهات والأغاني المكررة، ونظّفها بأمان</summary>
+  <description>
+    <p>
+      MediaSift finds duplicate and near-duplicate photos, videos and music, suggests which copy
+      to keep and why, and cleans up without losing a file by accident.
+    </p>
+    <p xml:lang="ar">
+      يعثر MediaSift على النسخ المكررة والمتشابهة من الصور والفيديوهات والأغاني، ويقترح أيّها
+      تُبقي ويقول لماذا، وينظّف دون أن يضيع ملف بالخطأ.
+    </p>
+    <p>
+      Nothing is deleted directly: files move to a quarantine folder or to the Trash, and every
+      move can be undone. It never contacts the internet. Videos and sounds need FFmpeg, which is
+      installed with the software manager of your system.
+    </p>
+  </description>
+  <launchable type="desktop-id">mediasift.desktop</launchable>
+  <url type="homepage">https://github.com/Ahmed41022/mediasift</url>
+  <url type="bugtracker">https://github.com/Ahmed41022/mediasift/issues</url>
+  <developer_name>The MediaSift authors</developer_name>
+  <provides>
+    <binary>mediasift</binary>
+    <binary>mediasift-window</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

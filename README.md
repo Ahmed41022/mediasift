@@ -58,7 +58,8 @@ chmod +x MediaSift-<version>-x86_64.AppImage
 ./MediaSift-<version>-x86_64.AppImage scan ~/Pictures   # the command line
 ```
 
-It is built on Ubuntu 22.04 and is not meant for older systems. If it says that FUSE is missing, put
+A link to it with the name `mediasift` is always the command line. It is built on Ubuntu 22.04 and is
+not meant for older systems. If it says that FUSE is missing, put
 `--appimage-extract-and-run` right after the file name.
 
 ### From source

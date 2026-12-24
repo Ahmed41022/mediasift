@@ -56,6 +56,9 @@ def start(arguments: Sequence[str]) -> int:
     except _WrongUse as exc:
         tell(str(exc))
         return int(ExitCode.USAGE)
+    # Without a handler Python would print each error with its traceback, before what is said to
+    # the user. The log file gets them as soon as there is one.
+    logging.getLogger("mediasift").addHandler(logging.NullHandler())
     if chosen.check is not None:
         return check_into(chosen.check)
     write_errors_to_log()

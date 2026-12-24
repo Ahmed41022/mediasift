@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=MediaSift
+Name[ar]=MediaSift
+GenericName=Duplicate Media Finder
+GenericName[ar]=باحث عن الملفات المكررة
+Comment=Find duplicate photos, videos and music, and clean up safely
+Comment[ar]=اعثر على الصور والفيديوهات والأغاني المكررة، ونظّفها بأمان
+Exec=mediasift-window
+Icon=mediasift
+Terminal=false
+Categories=Graphics;Photography;
+Keywords=duplicate;similar;photo;video;music;
+Keywords[ar]=مكرر;متشابه;صورة;فيديو;أغنية;
+StartupWMClass=MediaSift
