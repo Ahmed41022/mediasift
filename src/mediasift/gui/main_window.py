@@ -33,6 +33,7 @@ from mediasift.gui.importing import ImportPage
 from mediasift.gui.jobs import JobPanel
 from mediasift.gui.organize import OrganizePage
 from mediasift.gui.overview import OverviewPage
+from mediasift.gui.phone import PhonePage, PhoneService
 from mediasift.gui.review import ReviewPage
 from mediasift.gui.rules import RulesPage, RulesState
 from mediasift.gui.sound import wait_for_sounds
@@ -44,6 +45,7 @@ ORGANIZE = "organize"
 TAGS = "tags"
 RULES = "rules"
 IMPORT = "import"
+PHONE = "phone"
 HISTORY = "history"
 
 _qt_translator: QTranslator | None = None
@@ -118,6 +120,8 @@ class MainWindow(QMainWindow):
         self._open_error: BaseException | None = None
         self._retired: list[QWidget] = []
         self.rules_state = RulesState()  # drafts outlive a change of language
+        self.phone = PhoneService(worker, parent=self)  # and so does the phone's server
+        self.phone.decided.connect(self._phone_decided)
         self._make_language_menu()
         self._build(OVERVIEW)
 
@@ -132,10 +136,14 @@ class MainWindow(QMainWindow):
         """The pages, the list of pages, the banner and the job panel, in the language in use."""
         self.overview = OverviewPage(self.worker)
         self.reviews = {kind: ReviewPage(self.worker, kind) for kind in KINDS}
+        for review in self.reviews.values():
+            review.asking.connect(self.phone.hold)
+            self.phone.writing.connect(review.phone_writing)
         self.organize = OrganizePage(self.worker)
         self.tags = TagsPage(self.worker)
         self.rules = RulesPage(self.worker, self.rules_state)
         self.importing = ImportPage(self.worker)
+        self.phone_page = PhonePage(self.worker, self.phone)
         self.history = HistoryPage(self.worker)
         self.pages: dict[str, QWidget] = {
             OVERVIEW: self.overview,
@@ -144,6 +152,7 @@ class MainWindow(QMainWindow):
             TAGS: self.tags,
             RULES: self.rules,
             IMPORT: self.importing,
+            PHONE: self.phone_page,
             HISTORY: self.history,
         }
         titles = {
@@ -152,6 +161,7 @@ class MainWindow(QMainWindow):
             TAGS: tr("Tags"),
             RULES: tr("Rules"),
             IMPORT: tr("Import"),
+            PHONE: tr("Phone"),
             HISTORY: tr("History"),
         }
         titles.update({kind: kind_title(kind) for kind in KINDS})
@@ -229,6 +239,7 @@ class MainWindow(QMainWindow):
             return
         page = self.current_page
         use_language(code)
+        self.phone.set_language(code)
         old = self.takeCentralWidget()
         if old is not None:
             old.hide()
@@ -292,6 +303,12 @@ class MainWindow(QMainWindow):
             if callable(refresh):
                 refresh()
 
+    def _phone_decided(self) -> None:
+        """A phone changed decisions: the review page in front reads them, in place."""
+        page = self.pages[self.current_page]
+        if isinstance(page, ReviewPage):
+            page.read_again()
+
     def show_error(self, message: str) -> None:
         self.banner.show_message(message)
 
@@ -334,6 +351,7 @@ class MainWindow(QMainWindow):
         for page in self.reviews.values():
             if isinstance(page.compare, AudioCompareView):
                 page.compare.let_go()  # the library closes only after a running job
+        self.phone.shutdown()  # before the library closes: what it waits for is answered
         self.worker.close()
         wait_for_sounds(2.0)  # so that no decoder outlives the window
         super().closeEvent(event)

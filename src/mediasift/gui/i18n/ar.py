@@ -33,6 +33,8 @@ Glossary: one word for each idea, used everywhere.
     history          السجل
     overview         نظرة عامة
     job              مهمة
+    phone page       صفحة الهاتف
+    pairing code     رمز الاقتران
 
 Choices that hold for the whole catalogue:
 
@@ -1163,5 +1165,60 @@ CATALOG: dict[str, str] = {
     ),
     "A copy that no longer says what it is can then be kept.": (
         "قد يُبقى حينئذ على نسخة لم تعد تذكر ما هي."
+    ),
+    # --- the Phone page ---
+    "Phone": "الهاتف",
+    "Look through the groups and decide what to keep from your phone's browser. The phone can "
+    "only look and decide: files are moved on this PC alone, with Apply.": (
+        "تصفّح المجموعات وقرّر ما تُبقيه من متصفّح هاتفك. لا يملك الهاتف سوى العرض واتخاذ "
+        "القرارات: الملفات لا تُنقل إلا من هذا الكمبيوتر بتنفيذ القرارات."
+    ),
+    "Use it on your home Wi-Fi or on this PC's own hotspot, not on a public network: the "
+    "connection is not encrypted.": (
+        "استخدمها على شبكة الواي فاي المنزلية أو على نقطة اتصال هذا الكمبيوتر، لا على شبكة عامة: "
+        "فالاتصال غير مشفَّر."
+    ),
+    "Windows may ask once whether to allow it: allow it in private networks only.": (
+        "قد يسألك نظام ويندوز مرة واحدة هل تسمح به: اسمح به في الشبكات الخاصة فقط."
+    ),
+    "This PC is not in a local network. Connect it to one, or turn on its hotspot.": (
+        "هذا الكمبيوتر ليس في شبكة محلية. صِله بواحدة، أو شغّل نقطة الاتصال فيه."
+    ),
+    "Network:": "الشبكة:",
+    "This PC's own hotspot": "نقطة اتصال هذا الكمبيوتر",
+    "{name} (virtual adapter)": "{name} (محوّل افتراضي)",
+    "Turn on": "تشغيل",
+    "Turn off": "إيقاف التشغيل",
+    "Point the phone's camera at the code, or open this address on the phone:": (
+        "وجّه كاميرا الهاتف إلى الرمز، أو افتح هذا العنوان على الهاتف:"
+    ),
+    "and type this code:": "واكتب هذا الرمز:",
+    "The code is good for {time} more.": "يبقى الرمز صالحًا لمدة {time}.",
+    "New code": "رمز جديد",
+    "Connect another phone": "توصيل هاتف آخر",
+    "The code was given up after too many wrong tries.": ("أُلغي الرمز بعد محاولات خاطئة كثيرة."),
+    "A phone is connected. The code worked once and is gone.": (
+        "هاتف متصل. عمل الرمز مرة واحدة وانتهى."
+    ),
+    "The code has run out.": "انتهت صلاحية الرمز.",
+    "Connected phones:": "الهواتف المتصلة:",
+    "No phone yet.": "لا يوجد هاتف بعد.",
+    "{name} at {address}, connected {time}": "{name} على {address}، متصل منذ {time}",
+    "Disconnect": "قطع الاتصال",
+    "Saving a decision from the phone": "حفظ قرار من الهاتف",
+    "The phone changed a decision, so the preview was closed. Open it again to see what would "
+    "move.": ("غيّر الهاتف قرارًا، فأُغلقت المعاينة. افتحها من جديد لترى ما سيُنقل."),
+    "The phone page turned itself off: no phone used it for an hour.": (
+        "أوقفت صفحة الهاتف نفسها: لم يستخدمها أي هاتف منذ ساعة."
+    ),
+    "The phone page stopped working and was turned off.": (
+        "توقفت صفحة الهاتف عن العمل فأُوقف تشغيلها."
+    ),
+    "The phone page cannot be turned on: {reason}": "تعذّر تشغيل صفحة الهاتف: {reason}",
+    "The decisions of this group have changed since, perhaps on a phone. Nothing was changed.": (
+        "تغيّرت قرارات هذه المجموعة منذ ذلك الحين، ربما من هاتف. لم يتغيّر شيء."
+    ),
+    "The network changed. Check which one, then turn on again.": (
+        "تغيّرت الشبكة. تحقّق من الشبكة المختارة ثم شغّلها من جديد."
     ),
 }

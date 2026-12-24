@@ -30,11 +30,11 @@ Recycle Bin / Trash, and every move can be undone from the History page.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -69,10 +69,13 @@ from mediasift.api import (
     GroupInfo,
     JobContext,
     Library,
+    MediaSiftError,
     PlanFile,
     PlanInfo,
     SuggestInfo,
     VideoSummary,
+    choices_to_keep_only,
+    leaves_nothing,
 )
 from mediasift.gui.common import (
     SOUND_KINDS,
@@ -134,18 +137,20 @@ def ask_to_confirm(parent: QWidget, text: str) -> bool:
 def choices_for(mode: str, group: GroupInfo, file_id: int) -> dict[int, str]:
     """The decisions a key asks for, for ``file_id`` of ``group``."""
     if mode == KEEP_ONLY:
-        return {m.file_id: (KEEP if m.file_id == file_id else REMOVE) for m in group.members}
+        return choices_to_keep_only(group, file_id)
     return {file_id: mode}
-
-
-def leaves_nothing(group: GroupInfo, choices: Mapping[int, str]) -> bool:
-    """True when every member of ``group`` would be "remove" after ``choices``."""
-    after = [choices.get(m.file_id, m.decision or UNDECIDED) for m in group.members]
-    return bool(after) and all(choice == REMOVE for choice in after)
 
 
 def refusal_text() -> str:
     return tr("Not done: every file of this group would be marked remove and none would be kept.")
+
+
+@dataclass(frozen=True)
+class Step:
+    """A decision to take back or do again: the group as to put it, and as the step left it."""
+
+    target: GroupInfo
+    left: GroupInfo
 
 
 @dataclass(frozen=True)
@@ -168,10 +173,25 @@ def decide(library: Library, group_id: int, file_id: int, mode: str) -> Outcome:
     return Outcome(library.decide_many(group_id, choices), earlier)
 
 
-def restore(library: Library, snapshot: GroupInfo) -> Outcome:
-    """Work for the worker: put a group back as ``snapshot`` shows it, suggestions included."""
-    current = library.group(snapshot.id)
-    return Outcome(library.restore_decisions(snapshot), current)
+def restore(library: Library, step: Step) -> Outcome:
+    """Work for the worker: put a group back as ``step`` asks, suggestions included.
+
+    Only when its decisions are still those the step left. Otherwise someone, such as a phone,
+    has decided since; then nothing changes and the group comes back as it is, with the reason.
+    """
+    current = library.group(step.target.id)
+    if _decisions(current) != _decisions(step.left):
+        refused = tr(
+            "The decisions of this group have changed since, perhaps on a phone. "
+            "Nothing was changed."
+        )
+        return Outcome(current, current, refused)
+    return Outcome(library.restore_decisions(step.target), current)
+
+
+def _decisions(group: GroupInfo) -> dict[int, tuple[str | None, str | None]]:
+    """What is decided about each file, and by whom."""
+    return {m.file_id: (m.decision, m.decided_by) for m in group.members}
 
 
 @dataclass(frozen=True)
@@ -413,6 +433,7 @@ class ReviewPage(QWidget):
 
     decisions_settled = Signal()  # every decision asked for was answered
     applied = Signal(object)  # the ApplyInfo of a finished apply
+    asking = Signal(bool)  # True while the person is asked to confirm moving files
 
     def __init__(
         self,
@@ -439,8 +460,8 @@ class ReviewPage(QWidget):
         self._tally_generation = 0
         self._ops: deque[Callable[[], None]] = deque()
         self._running = False
-        self._undo: list[GroupInfo] = []
-        self._redo: list[GroupInfo] = []
+        self._undo: list[Step] = []
+        self._redo: list[Step] = []
         self._updating = False
         self._plan: PlanInfo | None = None
         self._applying = False
@@ -687,6 +708,90 @@ class ReviewPage(QWidget):
     def _failed_quietly(self, error: BaseException) -> None:
         self.message.setText(describe_error(error))
 
+    # --- following a phone ---
+
+    def phone_writing(self) -> None:
+        """A decision of a phone is queued: a preview read before it is not true any more."""
+        previewing = (
+            self._stack.currentWidget() is self.panel
+            and not self._applying
+            and not self.confirm_button.isHidden()  # hidden once it shows a result
+        )
+        if previewing:
+            self.close_panel()
+            self.message.setText(
+                tr(
+                    "The phone changed a decision, so the preview was closed. Open it again "
+                    "to see what would move."
+                )
+            )
+
+    def read_again(self) -> None:
+        """Read the decisions of the groups in sight, and the totals.
+
+        Unlike ``refresh`` the rows and badges change where they stand, so a person in the
+        middle of a group keeps the file, the zoom and the place in a video.
+        """
+        if self.worker.directory is None:
+            return
+        ids = self._groups_in_sight()
+        tally = read_tally(self.kind)
+
+        def work(library: Library, job: JobContext) -> tuple[list[GroupInfo], Tally]:
+            found = []
+            for group_id in ids:
+                try:
+                    found.append(library.group(group_id))
+                except MediaSiftError:
+                    continue  # gone since; the next refresh drops its row
+            return found, tally(library, job)
+
+        self.worker.submit(
+            tr("Reading the decisions"),
+            work,
+            on_done=self._read_again,
+            on_error=self._failed_quietly,
+            quiet=True,
+        )
+
+    def _groups_in_sight(self) -> list[int]:
+        """The selected group and the rows of the list that can be seen."""
+        view = self.groups.list
+        ids = [] if self._whole is None else [self._whole.id]
+        first = view.indexAt(QPoint(view.viewport().width() // 2, 1))
+        row = first.row() if first.isValid() else 0
+        while (group := self.groups.model.group_at(row)) is not None:
+            if view.visualRect(view.model().index(row, 0)).top() > view.viewport().height():
+                break
+            if group.id not in ids:
+                ids.append(group.id)
+            row += 1
+        return ids
+
+    def _read_again(self, answer: object) -> None:
+        if not isinstance(answer, tuple):
+            return
+        groups, tally = answer
+        explain = False
+        self._updating = True  # the rows and badges change; the pictures stay
+        try:
+            for group in groups:
+                row = self.groups.model.row_of(group.id)
+                if row is None or self.groups.model.group_at(row) == group:
+                    continue
+                self.groups.replace_group(group)
+                if self._whole is not None and self._whole.id == group.id:
+                    self._whole = group
+                    self.compare.update_decisions(self._part_of(group))
+                    explain = True
+        finally:
+            self._updating = False
+        self.tally = tally
+        self._show_summary()
+        self._update_buttons()
+        if explain:
+            self._explain_again()
+
     # --- which key does what ---
 
     def _key_table(self) -> dict[tuple[int, Qt.KeyboardModifier], Callable[[], None]]:
@@ -900,23 +1005,23 @@ class ReviewPage(QWidget):
             if outcome.refused:
                 self.message.setText(outcome.refused)
             elif outcome.group is not None and outcome.before is not None:
-                self._remember(self._undo, outcome.before)
+                self._remember(self._undo, Step(outcome.before, outcome.group))
                 self._redo.clear()
                 self._show(outcome.group, outcome.before)
         self._op_finished()
 
-    def _start_restore(self, source: list[GroupInfo], target: list[GroupInfo]) -> None:
+    def _start_restore(self, source: list[Step], target: list[Step]) -> None:
         if not source:
             self.message.setText(tr("Nothing to take back or do again."))
             self._op_finished()
             return
-        snapshot = source.pop()
+        step = source.pop()
 
         def work(library: Library, _job: JobContext) -> Outcome:
-            return restore(library, snapshot)
+            return restore(library, step)
 
         def failed(error: BaseException) -> None:
-            source.append(snapshot)  # still the state to go back to
+            source.append(step)  # still the state to go back to
             self._op_failed(error)
 
         self.worker.submit(
@@ -927,11 +1032,16 @@ class ReviewPage(QWidget):
             quiet=True,
         )
 
-    def _restored(self, target: list[GroupInfo], outcome: object) -> None:
+    def _restored(self, target: list[Step], outcome: object) -> None:
         if isinstance(outcome, Outcome) and outcome.group is not None and outcome.before:
-            self._remember(target, outcome.before)
-            self._show(outcome.group, outcome.before, jump=True)
-            self.message.setText(tr("The decisions of that group are back as they were."))
+            if outcome.refused:  # the step is dropped: it can no longer be taken
+                self._show(outcome.group, outcome.before, jump=True)
+                self._read_summary()  # what was decided since is not in the totals yet
+                self.message.setText(outcome.refused)
+            else:
+                self._remember(target, Step(outcome.before, outcome.group))
+                self._show(outcome.group, outcome.before, jump=True)
+                self.message.setText(tr("The decisions of that group are back as they were."))
         self._op_finished()
 
     def _op_failed(self, error: BaseException) -> None:
@@ -939,8 +1049,8 @@ class ReviewPage(QWidget):
         self._op_finished()
 
     @staticmethod
-    def _remember(stack: list[GroupInfo], group: GroupInfo) -> None:
-        stack.append(group)
+    def _remember(stack: list[Step], step: Step) -> None:
+        stack.append(step)
         del stack[:-HISTORY_DEPTH]
 
     def _show(self, group: GroupInfo, before: GroupInfo, *, jump: bool = False) -> None:
@@ -1144,7 +1254,12 @@ class ReviewPage(QWidget):
         plan, backend = self._plan, self.planned_backend
         if plan is None or backend is None or not plan.files or self._applying or self.worker.busy:
             return
-        if not self.confirm(self, confirmation_text(plan)):
+        self.asking.emit(True)  # no decision may arrive while the question is open
+        try:
+            agreed = self.confirm(self, confirmation_text(plan))
+        finally:
+            self.asking.emit(False)
+        if not agreed:
             return
         self._applying = True
         self.confirm_button.setEnabled(False)

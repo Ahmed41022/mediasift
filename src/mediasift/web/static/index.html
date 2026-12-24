@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>MediaSift</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="app">
+  <p id="notice" role="status" hidden></p>
+
+  <main id="loading">
+    <p>MediaSift…</p>
+  </main>
+
+  <main id="pair" class="narrow" hidden>
+    <h1 data-text="pair.title"></h1>
+    <p data-text="pair.help"></p>
+    <form id="pair-form">
+      <label for="code" data-text="pair.label"></label>
+      <input id="code" name="code" dir="ltr" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="20">
+      <button id="connect" type="submit" class="primary" data-text="pair.button"></button>
+    </form>
+    <p id="pair-error" class="warning" role="alert" hidden></p>
+  </main>
+
+  <main id="start" class="narrow" hidden>
+    <h1 data-text="start.title" tabindex="-1"></h1>
+    <p class="quiet" data-text="safety.note"></p>
+    <ul id="kinds"></ul>
+    <p id="empty" data-text="start.empty" hidden></p>
+    <div class="row">
+      <button id="refresh" type="button" data-text="start.refresh"></button>
+      <button id="leave" type="button" data-text="start.leave"></button>
+    </div>
+  </main>
+
+  <main id="review" hidden>
+    <header>
+      <button id="back" type="button" data-text="review.back"></button>
+      <div>
+        <h1 id="kind-title"></h1>
+        <p id="group-count" class="quiet"></p>
+      </div>
+    </header>
+    <div class="layout">
+      <section class="pictures">
+        <button id="stage" type="button">
+          <img id="large" alt="" draggable="false" hidden>
+          <span id="stage-text"></span>
+        </button>
+        <div class="files">
+          <button id="file-previous" type="button" class="arrow" data-label="file.previous">‹</button>
+          <p id="file-count" aria-live="polite"></p>
+          <button id="file-next" type="button" class="arrow" data-label="file.next">›</button>
+        </div>
+        <ul id="strip" class="thumbs" data-label="file.strip"></ul>
+        <ul id="frames" class="thumbs" data-label="frames.title" hidden></ul>
+      </section>
+      <section class="about">
+        <p id="mark" class="mark"></p>
+        <p id="listen" data-text="sound.listen" hidden></p>
+        <dl id="details"></dl>
+        <p class="quiet" data-text="safety.note"></p>
+      </section>
+    </div>
+    <div class="actions">
+      <div id="pending" hidden>
+        <p id="pending-text" role="alert"></p>
+        <div class="row">
+          <button id="again" type="button" class="primary" data-text="save.again"></button>
+          <button id="forget" type="button" data-text="save.forget"></button>
+        </div>
+      </div>
+      <p id="toast" role="status"></p>
+      <div class="row">
+        <button id="keep" type="button" class="keep"><span aria-hidden="true">✓</span> <span data-text="action.keep"></span></button>
+        <button id="remove" type="button" class="remove"><span aria-hidden="true">✗</span> <span data-text="action.remove"></span></button>
+        <button id="undecided" type="button"><span aria-hidden="true">?</span> <span data-text="action.undecided"></span></button>
+      </div>
+      <div class="row">
+        <button id="keep-only" type="button" class="primary" data-text="action.keep_only"></button>
+        <button id="undo" type="button" data-text="action.undo"></button>
+      </div>
+      <div class="row">
+        <button id="group-previous" type="button" data-text="action.previous_group"></button>
+        <button id="group-next" type="button" data-text="action.next_group"></button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div id="viewer" role="dialog" aria-modal="true" data-label="viewer.title" hidden>
+  <div id="viewer-stage">
+    <img id="viewer-picture" alt="" draggable="false" hidden>
+    <p id="viewer-text"></p>
+  </div>
+  <p id="viewer-mark" class="mark" aria-live="polite"></p>
+  <div class="row">
+    <button id="viewer-previous" type="button" class="arrow" data-label="file.previous">‹</button>
+    <button id="zoom-out" type="button" data-label="viewer.out">−</button>
+    <button id="viewer-close" type="button" data-text="viewer.close"></button>
+    <button id="zoom-in" type="button" data-label="viewer.in">+</button>
+    <button id="viewer-next" type="button" class="arrow" data-label="file.next">›</button>
+  </div>
+</div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

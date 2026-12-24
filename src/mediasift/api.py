@@ -7,6 +7,7 @@ layers below can change without breaking an interface.
 
 from __future__ import annotations
 
+import io
 import logging
 import math
 import time
@@ -16,6 +17,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import TracebackType
 from typing import Self
+
+from PIL import Image
 
 from mediasift.actions.executor import ExecutionReport, execute
 from mediasift.actions.importing import ImportItem, ImportReport, import_files
@@ -183,11 +186,14 @@ __all__ = [
     "audio_info",
     "bitrate_text",
     "cancel_on_sigint",
+    "choices_to_keep_only",
     "clock_text",
     "codec_text",
     "ffmpeg_problem",
     "human_size",
+    "leaves_nothing",
     "load_image",
+    "load_jpeg",
     "load_video_frame",
     "load_waveform",
     "open_pcm",
@@ -1079,6 +1085,9 @@ class ImageData:
     rgb: bytes
 
 
+_JPEG_QUALITY = 85
+
+
 def load_image(path: str | Path, max_side: int = 512) -> ImageData:
     """Decode a picture for showing it, reduced so its longer side is at most ``max_side``.
 
@@ -1140,6 +1149,20 @@ def load_video_frame(path: str | Path, at: float, max_side: int = 512) -> ImageD
         raise ValueError("at must be zero or more seconds")
     width, height, rgb = ffmpeg.frame_rgb(_video_file(path), at, max_side)
     return ImageData(width, height, rgb)
+
+
+def load_jpeg(path: str | Path, max_side: int, at: float | None = None) -> bytes:
+    """A reduced, upright picture of a file as a JPEG, for showing it on another device.
+
+    What ``load_image`` gives, or ``load_video_frame`` with ``at``. The JPEG is made anew from
+    the pixels alone, so nothing else of the file is in it: no place, date, camera or preview.
+    Needs no library, so any thread may call it. Raises ``ReaderError`` as those two do.
+    """
+    image = load_image(path, max_side) if at is None else load_video_frame(path, at, max_side)
+    target = io.BytesIO()
+    pixels = Image.frombytes("RGB", (image.width, image.height), image.rgb)
+    pixels.save(target, "JPEG", quality=_JPEG_QUALITY)
+    return target.getvalue()
 
 
 def audio_info(path: str | Path) -> AudioInfo:
@@ -2160,6 +2183,18 @@ class Library:
         """One stored group with its members and decisions. Raises ``LibraryError``."""
         return self._group_infos([MatchesRepo(self._db).get_group(group_id)])[0]
 
+    def group_member(self, group_id: int, file_id: int) -> MemberInfo:
+        """One file of a group. Raises ``LibraryError`` when the group or the file is not there.
+
+        Cheaper than ``group`` for one file of many: the others are not looked up.
+        """
+        group = MatchesRepo(self._db).get_group(group_id)
+        only = replace(group, members=tuple(m for m in group.members if m.file_id == file_id))
+        members = self._group_infos([only])[0].members
+        if not members:
+            raise LibraryError(f"file {file_id} is not in group {group_id}")
+        return members[0]
+
     def count_groups(self, kind: str = EXACT) -> GroupCount:
         """The number of stored groups of ``kind`` and the space they could free."""
         matches = MatchesRepo(self._db)
@@ -2352,6 +2387,20 @@ class Library:
         return [
             _group_info(group, records, decisions.get(group.id, {}), metadata) for group in groups
         ]
+
+
+def choices_to_keep_only(group: GroupInfo, file_id: int) -> dict[int, str]:
+    """The decisions that keep one file of a group and remove all the others."""
+    return {m.file_id: ("keep" if m.file_id == file_id else "remove") for m in group.members}
+
+
+def leaves_nothing(group: GroupInfo, choices: Mapping[int, str]) -> bool:
+    """True when every member of ``group`` would be "remove" after ``choices``.
+
+    Interfaces refuse such a decision at once, rather than let the plan leave the group out.
+    """
+    after = [choices.get(m.file_id, m.decision) for m in group.members]
+    return bool(after) and all(choice == "remove" for choice in after)
 
 
 def _owner_path(by_id: Mapping[int, MemberInfo], member: MemberInfo) -> str:

@@ -259,7 +259,8 @@ def test_the_window_has_the_page_after_organize(qtbot: QtBot, worker: LibraryWor
     window = MainWindow(worker)
     qtbot.addWidget(window)
     names = [window.nav.item(row).text() for row in range(window.nav.count())]
-    assert names[-5:] == [tr("Organize"), tr("Tags"), tr("Rules"), tr("Import"), tr("History")]
+    titles = ("Organize", "Tags", "Rules", "Import", "Phone", "History")
+    assert names[-6:] == [tr(title) for title in titles]
     window.show_page(IMPORT)
     assert window.current_page == IMPORT and window.stack.currentWidget() is window.importing
 
@@ -318,6 +319,6 @@ def test_importing_survives_a_change_of_language(qtbot: QtBot, worker: LibraryWo
     try:
         window.set_language(i18n.ARABIC)
         assert window.current_page == IMPORT and window.importing.isRightToLeft()
-        assert window.nav.item(window.nav.count() - 2).text() == ar.CATALOG["Import"]
+        assert window.nav.item(window.nav.count() - 3).text() == ar.CATALOG["Import"]
     finally:
         window.set_language(i18n.ENGLISH)

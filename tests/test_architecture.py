@@ -31,6 +31,8 @@ LAYER = {
 }
 INTERFACES = {"cli", "gui", "web"}
 INTERFACE_MAY_USE = {"api", "core"}
+# The window runs the phone page's server, which is an interface of its own.
+EXCEPTIONS = {("gui", "web")}
 
 FILES = sorted(SRC.rglob("*.py"))
 
@@ -64,7 +66,7 @@ def test_layering(path: Path) -> None:
         if top != "mediasift" or "." not in name:
             continue
         target = name.split(".")[1]
-        if target not in LAYER or target == part:
+        if target not in LAYER or target == part or (part, target) in EXCEPTIONS:
             continue
         assert LAYER[target] < LAYER[part], f"{path}: {part} must not import {target}"
         if part in INTERFACES:

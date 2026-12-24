@@ -10,8 +10,17 @@ from typing import Any
 import pytest
 
 from mediasift import api
-from mediasift.api import AUDIO_TAGS, EXACT, SIMILAR_AUDIO, VOICE_NOTE, MemberInfo
+from mediasift.api import (
+    AUDIO_TAGS,
+    EXACT,
+    SIMILAR_AUDIO,
+    SIMILAR_VIDEO,
+    VOICE_NOTE,
+    MemberInfo,
+)
 from mediasift.core.types import MatchKind
+from mediasift.gui.compare.video import role_text
+from mediasift.gui.phone.service import match_note
 from mediasift.gui.soundtext import (
     SoundMatch,
     match_text,
@@ -86,3 +95,10 @@ def test_the_songs_name_comes_from_whichever_file_has_it() -> None:
     assert song_name([member(1), member(2, artist="A", title="T")]) == "A – T"
     assert song_name([member(1, title="T")]) == "T"
     assert song_name([member(1)]) == ""
+
+
+def test_the_phone_is_told_how_a_file_matched_in_the_words_of_the_window() -> None:
+    sound, video = noted(offset=1.5), member(by_sound=True, match_note="same sound")
+    assert match_note(SIMILAR_AUDIO, sound) == match_text(SIMILAR_AUDIO, sound)[0]
+    assert match_note(SIMILAR_VIDEO, video) == role_text(SIMILAR_VIDEO, video)[0]
+    assert match_note(EXACT, member()) == ""  # copies need no explanation

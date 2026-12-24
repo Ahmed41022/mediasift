@@ -386,3 +386,51 @@ def test_the_tally_counts_each_removed_file_at_its_own_size() -> None:
         ),
     )
     assert tally_of(group) == Tally(groups=1, files=3, size=1300)
+
+
+# --- undo and redo when someone else decided since ---
+
+
+def decide_elsewhere(
+    qtbot: QtBot, worker: LibraryWorker, group: GroupInfo, index: int, choice: str
+) -> GroupInfo:
+    """A decision that does not come through this page, as a phone's."""
+    file_id = group.members[index].file_id
+    ask(qtbot, worker, lambda library: library.decide(group.id, file_id, choice))
+    return stored(qtbot, worker, group.id)
+
+
+@pytest.mark.parametrize("redo", [False, True], ids=["undo", "redo"])
+def test_a_later_decision_of_someone_else_is_not_overwritten(
+    qtbot: QtBot, fresh: ReviewPage, worker: LibraryWorker, redo: bool
+) -> None:
+    group = group_of(fresh)
+    press(qtbot, fresh, K)
+    if redo:
+        press(qtbot, fresh, Qt.Key.Key_Z, CTRL)
+    later = decide_elsewhere(qtbot, worker, group, 0, "undecided" if not redo else "remove")
+    press(qtbot, fresh, Qt.Key.Key_Y if redo else Qt.Key.Key_Z, CTRL)
+    assert stored(qtbot, worker, group.id) == later
+    assert "changed since" in fresh.message.text()
+    assert group_of(fresh) == later and fresh.groups.model.group_at(0) == later
+    assert not fresh.can_undo and not fresh.can_redo  # the step is dropped, not kept in the way
+    qtbot.waitUntil(lambda: fresh.tally is not None, timeout=WAIT_MS)
+    removed = sum(member.decision == "remove" for member in later.members)
+    assert fresh.tally is not None and fresh.tally.files == removed
+
+
+def test_a_step_that_cannot_be_taken_does_not_block_the_one_before(
+    qtbot: QtBot, fresh: ReviewPage, worker: LibraryWorker
+) -> None:
+    first = group_of(fresh)
+    before = stored(qtbot, worker, first.id)
+    press(qtbot, fresh, K)
+    press(qtbot, fresh, Qt.Key.Key_Down)
+    second = group_of(fresh)
+    press(qtbot, fresh, K)
+    later = decide_elsewhere(qtbot, worker, second, 0, "remove")
+    press(qtbot, fresh, Qt.Key.Key_Z, CTRL)
+    assert stored(qtbot, worker, second.id) == later and group_of(fresh).id == second.id
+    press(qtbot, fresh, Qt.Key.Key_Z, CTRL)
+    assert stored(qtbot, worker, first.id) == before and group_of(fresh).id == first.id
+    assert fresh.can_redo and not fresh.can_undo

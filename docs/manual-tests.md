@@ -129,3 +129,18 @@ Scanning and searching change nothing on your disks, so this can run on the real
 6. In the window: open every page with groups. The first rows are there in under a second, also for the page with the most groups; scroll to the end, open the largest group, and go through it with Left and Right. Preview an Organize plan of everything, without applying it. Note anything that freezes.
 7. On a hard disk or a network share, if you have one: time `dupes` and `similar` with the settings as they are, and with `workers = 8` under `[jobs]` in `config.toml`. Use a new library folder for each run, and restart the computer before each, because the system remembers files it has read. The settings as they are should be faster for `dupes`; for pictures it is open whether 2 readers are better than 8, so the numbers are wanted. For a USB hard disk, compare with `profile = "hdd"`.
 8. Write the counts, times, memory and disks here, and anything that felt slow.
+
+## G10: a real phone (phase 10)
+
+Status: **pending manual test**
+
+Needs a phone in the same Wi-Fi as the PC, at home. Use a library whose groups you may decide freely, or a copy.
+
+1. `mediasift gui`, page Phone: it is off. Is the right network offered first? Turn it on. Windows may ask whether to allow Python in private networks: allow **private** only, and note the exact question. If you allowed nothing or the phone cannot connect, note what the page on the PC says.
+2. Scan the QR code with the camera of the phone, in English and in Arabic: it opens the page, already connected. Press "New code" and type the address and the code by hand instead. Try a wrong code five times: the PC says that the code is no longer good.
+3. Go through 20 groups on the phone: pictures, videos and sounds. Swipe, zoom with two fingers, mark, take back, keep only one. Is every mark there in the window of the PC a moment later, and the right one? Are the buttons in reach, the texts readable, the pictures sharp enough to judge? Do it once in Arabic, with the phone upright and on its side, light and dark.
+4. While a long search runs on the PC, mark something: the phone says that the PC is working, and nothing is marked by itself later. Walk out of the Wi-Fi and back in, lock the phone for some minutes: it goes on, or asks to connect again.
+5. On the PC, preview what would move, then mark something on the phone: the preview closes and says why.
+6. "Disconnect" on the PC: the phone is back at the code. "Turn off": the page is gone from the phone, and opens no more. Close the window with a phone connected: it closes within a few seconds.
+7. The same with the hotspot of the PC (Windows: Settings, Network and internet, Mobile hotspot) and the phone in it.
+8. With an iPhone and an Android phone, if you have both. Write phone, browser, network, and anything slow, wrong or hard to read here.
