@@ -117,7 +117,7 @@ def test_only_the_ticked_tag_changes_and_the_history_brings_the_file_back(
 
     page.confirm = no
     page.fix_button.click()
-    assert "Change 1 tag(s) in 1 file(s)?" in asked[0] and "quarantine" in asked[0]
+    assert "Change 1 tag in 1 file?" in asked[0] and "quarantine" in asked[0]
     assert snapshot(media) == before and not page.worker.busy
     page.confirm = lambda *_: True
     with qtbot.waitSignal(page.fixed, timeout=WAIT_MS):
@@ -125,7 +125,7 @@ def test_only_the_ticked_tag_changes_and_the_history_brings_the_file_back(
     after = snapshot(media)
     assert {name for name in before if before[name] != after.get(name)} == {BOTH}
     assert page.model.rows == []  # the table no longer says what is in the files
-    assert "The tags of 1 of 1 files were fixed." in page.result.toPlainText()
+    assert "The tags of 1 of 1 file were fixed." in page.result.toPlainText()
     with qtbot.waitSignal(page.checked, timeout=WAIT_MS):
         page.check()
     left = {(Path(fix.path).name, fix.name) for fix in page.model.rows}
@@ -142,7 +142,7 @@ def test_only_the_ticked_tag_changes_and_the_history_brings_the_file_back(
     assert snapshot(media) == before
     text = history.details.toPlainText()
     assert "Files with their old tags again: 1" in text
-    assert "The old tags are back in 1 of 1 files" in text
+    assert "The old tags are back in 1 of 1 file" in text
 
 
 @pytest.mark.ffmpeg

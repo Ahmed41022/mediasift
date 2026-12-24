@@ -93,7 +93,7 @@ from mediasift.gui.common import (
 from mediasift.gui.compare import AudioCompareView, CompareView, VideoCompareView
 from mediasift.gui.compare.view import group_heading
 from mediasift.gui.compare.why import WhyPanel, why_lines
-from mediasift.gui.flow import FlowLayout, WrapLabel
+from mediasift.gui.flow import FlowLayout, Notice, WrapLabel
 from mediasift.gui.groups import GroupsPage
 from mediasift.gui.i18n import tr
 from mediasift.gui.reasons import reason_text
@@ -267,11 +267,16 @@ def describe_plan(plan: PlanInfo) -> str:
         if (why := goes_with_text(item)) is not None:
             lines.append(why)
     if len(plan.files) > PREVIEW_FILES:
-        lines.append(tr("and {count} more files", count=len(plan.files) - PREVIEW_FILES))
+        lines.append(
+            tr("and {count} more {count:file|files}", count=len(plan.files) - PREVIEW_FILES)
+        )
     if plan.refused_groups:
         lines.append("")
         lines.append(
-            tr("{count} groups are left alone (see the warnings).", count=len(plan.refused_groups))
+            tr(
+                "{count} {count:group is|groups are} left alone (see the warnings).",
+                count=len(plan.refused_groups),
+            )
         )
     if plan.warnings:
         lines.append("")
@@ -284,7 +289,8 @@ def plan_summary(plan: PlanInfo) -> str:
     if not plan.files:
         return tr("Nothing would move.")
     return tr(
-        "{count} files in {groups} groups would move to {place}, freeing {size}.",
+        "{count} {count:file|files} in {groups} {groups:group|groups} would move to "
+        "{place}, freeing {size}.",
         count=len(plan.files),
         groups=plan.groups,
         place=place_text(plan.backend),
@@ -296,14 +302,15 @@ def confirmation_text(plan: PlanInfo) -> str:
     count, size = len(plan.files), human_size(plan.bytes_freed)
     if plan.backend != QUARANTINE:
         return tr(
-            "Move {count} files ({size}) to the Recycle Bin / Trash? Nothing is deleted "
-            "directly, and the History page can bring the files back.",
+            "Move {count} {count:file|files} ({size}) to the Recycle Bin / Trash? "
+            "Nothing is deleted directly, and the History page can bring the "
+            "{count:file|files} back.",
             count=count,
             size=size,
         )
     return tr(
-        "Move {count} files ({size}) to the quarantine folder? Nothing is deleted, and the "
-        "History page can bring the files back.",
+        "Move {count} {count:file|files} ({size}) to the quarantine folder? Nothing "
+        "is deleted, and the History page can bring the {count:file|files} back.",
         count=count,
         size=size,
     )
@@ -324,11 +331,20 @@ def describe_apply(info: ApplyInfo) -> str:
     """What moved, what was left alone and why, and how to bring it back."""
     moved = info.count(DONE)
     lines = [
-        tr("Moved {count} files, {size} freed.", count=moved, size=human_size(info.bytes_freed))
+        tr(
+            "Moved {count} {count:file|files}, {size} freed.",
+            count=moved,
+            size=human_size(info.bytes_freed),
+        )
     ]
     others = [r for r in info.results if r.state != DONE]
     if others:
-        lines.append(tr("{count} files were left where they are:", count=len(others)))
+        lines.append(
+            tr(
+                "{count} {count:file|files} {count:was left where it is|were left where they are}:",
+                count=len(others),
+            )
+        )
         for result in others:
             state = result_state_title(result.state)
             lines.append(
@@ -355,8 +371,8 @@ def describe_sounds_found(summary: AudioSummary) -> str:
     """What the one search of the sound files put on each of the three pages."""
     lines = [
         tr(
-            "Among {files} sound files: {groups} groups on Similar sounds, {voice} on Voice "
-            "notes, {hints} on Same tags.",
+            "Among {files} sound {files:file|files}: {groups} {groups:group|groups} "
+            "on Similar sounds, {voice} on Voice notes, {hints} on Same tags.",
             files=summary.files,
             groups=summary.groups,
             voice=summary.voice_groups,
@@ -378,7 +394,8 @@ def describe_found(summary: object) -> str:
     if isinstance(summary, VideoSummary):
         lines = [
             tr(
-                "{groups} groups of similar videos among {videos} videos compared.",
+                "{groups} {groups:group|groups} of similar videos among {videos} "
+                "{videos:video|videos} compared.",
                 groups=summary.groups,
                 videos=summary.videos,
             )
@@ -393,7 +410,9 @@ def describe_found(summary: object) -> str:
     elif isinstance(summary, ClipSummary):
         lines = [
             tr(
-                "{clips} clips found in {groups} longer videos, among {videos} videos compared.",
+                "{clips} {clips:clip|clips} found in {groups} longer "
+                "{groups:video|videos}, among {videos} {videos:video|videos} "
+                "compared.",
                 clips=summary.clips,
                 groups=summary.groups,
                 videos=summary.videos,
@@ -401,7 +420,11 @@ def describe_found(summary: object) -> str:
         ]
     else:
         groups = getattr(summary, "groups", None)
-        return tr("{count} groups found.", count=groups) if isinstance(groups, int) else ""
+        return (
+            tr("{count} {count:group|groups} found.", count=groups)
+            if isinstance(groups, int)
+            else ""
+        )
     if summary.unreadable:
         lines.append(tr("Videos that could not be read: {count}", count=summary.unreadable))
     if summary.unavailable_reason is not None:
@@ -411,8 +434,8 @@ def describe_found(summary: object) -> str:
 
 def describe_suggestion(info: SuggestInfo) -> str:
     return tr(
-        "Suggestions made for {groups} groups: keep {keep}, remove {remove}, undecided "
-        "{undecided}. Your own decisions were not changed.",
+        "Suggestions made for {groups} {groups:group|groups}: keep {keep}, remove "
+        "{remove}, undecided {undecided}. Your own decisions were not changed.",
         groups=info.groups,
         keep=info.keep,
         remove=info.remove,
@@ -521,14 +544,13 @@ class ReviewPage(QWidget):
         self.hint = QLabel(f"{self._hint_text()} · {why}")
         self.hint.setObjectName("reviewHint")
         self.hint.setWordWrap(True)
-        self.summary = QLabel("")
+        self.summary = Notice()
         self.summary.setObjectName("reviewSummary")
-        self.summary.setWordWrap(True)
         self.part = QLabel("")
         self.part.setObjectName("reviewPart")
         self.part.setWordWrap(True)
         self.part.hide()
-        self.message = WrapLabel()
+        self.message = Notice()
         self.message.setObjectName("reviewMessage")
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
@@ -695,7 +717,8 @@ class ReviewPage(QWidget):
             return
         self.summary.setText(
             tr(
-                "{groups} groups decided, {files} files to remove, {size} to free",
+                "{groups} {groups:group|groups} decided, {files} {files:file|files} "
+                "to remove, {size} to free",
                 groups=self.tally.groups,
                 files=self.tally.files,
                 size=human_size(self.tally.size),

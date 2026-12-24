@@ -93,7 +93,7 @@ def test_conflicts_name_changes_and_files_in_place_are_marked(cli_run: Cli, date
     human = cli_run.run("organize", str(dated), "--template", template).stdout
     assert "CONFLICT" in human and "2020-01-01" in human
     assert "NAME CHANGED" in human
-    assert "are in place already" in human
+    assert "1 file is in place already" in human
 
     plan = cli_run.doc("organize", str(dated), "--template", template)["plan"]
     by_name = {Path(f["path"]).name: f for f in plan["files"]}

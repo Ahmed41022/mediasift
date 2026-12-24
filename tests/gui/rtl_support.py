@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mediasift.gui.flow import ElidedLabel
 from mediasift.gui.i18n import strip_isolates
 
 GUI_SOURCE = Path(__file__).resolve().parents[2] / "src" / "mediasift" / "gui"
@@ -106,7 +107,9 @@ def window_texts(window: QWidget) -> list[str]:
     found = [window.windowTitle()]
     for widget in [window, *window.findChildren(QWidget)]:
         found.append(widget.toolTip())
-        if isinstance(widget, QLabel | QAbstractButton):
+        if isinstance(widget, ElidedLabel):
+            found.append(widget.whole)  # what is shown is a piece of it, cut mid-word
+        elif isinstance(widget, QLabel | QAbstractButton):
             found.append(widget.text())
         elif isinstance(widget, QGroupBox):
             found.append(widget.title())

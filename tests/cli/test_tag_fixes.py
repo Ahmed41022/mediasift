@@ -45,10 +45,8 @@ def test_the_dry_run_shows_old_beside_new_with_reasons(cli_run: Cli, media: Path
     assert f'artist: "{GARBLED}" -> "{FAIRUZ}"  (encoding: {words})' in text
     spelled = "(spelling: other files write the same name this way)"
     assert f'artist: "BJÖRK" -> "Björk"  {spelled}' in text
-    assert (
-        "1 file(s) or folder(s) cannot be fixed:" in text and "Plain.wav cannot be changed" in text
-    )
-    assert "The tags of 4 file(s) would be fixed; 1 refused." in text
+    assert "1 file or folder cannot be fixed:" in text and "Plain.wav cannot be changed" in text
+    assert "The tags of 4 files would be fixed; 1 refused." in text
     assert "the one chosen is a guess" in result.stderr
     assert "(tags_lost, unsupported): that shows only when a copy is made" in result.stderr
     assert "Nothing was changed. Run again with --yes" in result.stderr
@@ -116,7 +114,7 @@ def test_without_ffmpeg_nothing_is_fixed(
     (libdir / "config.toml").write_text(config, encoding="utf-8")
     try:
         dry = cli_run.run("tags", "--fix")
-        assert "Install ffmpeg" in dry.stderr and "4 file(s) would be fixed" in dry.stdout
+        assert "Install ffmpeg" in dry.stderr and "4 files would be fixed" in dry.stdout
         failed = cli_run.run("tags", "--fix", "--yes", code=1)
         assert "ffmpeg was not found" in failed.stderr
     finally:

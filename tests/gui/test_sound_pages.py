@@ -135,7 +135,7 @@ def test_files_with_the_same_tags_are_only_hints(qtbot: QtBot, sound_worker: Lib
     assert page.only_hints.isVisible() and "only alike by their tags" in page.only_hints.text()
     assert not page.suggest_button.isVisible()
     assert HINT_TAGS["title"] in _rows(page)[0] and "to free" not in _rows(page)[0]
-    assert page.groups.header.text() == "1 groups, only hints"
+    assert page.groups.header.text() == "1 group, only a hint"
     group = page.compare.group
     assert group is not None and len(group.members) == 2
     assert all(m.decision != "remove" for m in group.members)  # though Suggest was run

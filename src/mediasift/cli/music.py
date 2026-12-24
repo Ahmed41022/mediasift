@@ -45,16 +45,18 @@ from mediasift.cli.organize import (
 )
 from mediasift.cli.progress import job_context
 from mediasift.cli.videos import tools_missing
+from mediasift.cli.wording import counted, either
 
 SHOWN_LINES = 20
 
 UNTAGGED = "untagged"
-_WHY_LEFT = {
-    UNTAGGED: "they have no artist, album and title (voice notes, recordings); --untagged moves "
-    "them too",
-    "tags_unread": "their tags could not be read",
+_WHY_LEFT = {  # why files of one code stay, said of one file and of several
+    UNTAGGED: (
+        "it has no artist, album and title (voice notes, recordings); --untagged moves it too",
+        "they have no artist, album and title (voice notes, recordings); --untagged moves them too",
+    ),
+    "tags_unread": ("its tags could not be read", "their tags could not be read"),
 }
-
 
 # --- music ----------------------------------------------------------------------------
 
@@ -86,7 +88,8 @@ def print_leftovers(plan: OrganizePlanInfo) -> None:
     if not plan.leftovers:
         return
     out(
-        f"{len(plan.leftovers)} folder(s) where covers, lyrics or playlists stay behind "
+        f"{counted(len(plan.leftovers), 'folder')} where covers, lyrics or playlists "
+        f"{either(len(plan.leftovers), 'stays', 'stay')} behind "
         "(only the songs are moved):"
     )
     _print_some([show(folder) for folder in plan.leftovers])
@@ -95,16 +98,18 @@ def print_leftovers(plan: OrganizePlanInfo) -> None:
 def _print_refused(plan: OrganizePlanInfo) -> None:
     """Voice notes and unread files as a count each, as there can be thousands; the rest named."""
     counts = Counter(refusal.code for refusal in plan.refused)
-    for code, why in _WHY_LEFT.items():
+    for code, (one, several) in _WHY_LEFT.items():
         if counts[code]:
-            out(f"{counts[code]} file(s) stay: {why}.")
+            stays = either(counts[code], "stays", "stay")
+            why = either(counts[code], one, several)
+            out(f"{counted(counts[code], 'file')} {stays}: {why}.")
     others = [
         f"{show(refusal.path)}: {refusal.message} ({refusal.code})"
         for refusal in plan.refused
         if refusal.code not in _WHY_LEFT
     ]
     if others:
-        out(f"{len(others)} file(s) will not be moved:")
+        out(f"{counted(len(others), 'file')} will not be moved:")
         _print_some(others)
 
 
@@ -122,7 +127,8 @@ def print_music_plan(plan: OrganizePlanInfo) -> None:
     _print_refused(plan)
     print_leftovers(plan)
     out(
-        f"{len(plan.moves)} file(s) would move into {folder_count(plan.moves)} folder(s); "
+        f"{counted(len(plan.moves), 'file')} would move into "
+        f"{counted(folder_count(plan.moves), 'folder')}; "
         f"{len(plan.in_place)} in place, {len(plan.refused)} left where they are."
     )
 
@@ -178,7 +184,7 @@ def music(target: Path, template: str, roots: tuple[int, ...], untagged: bool, y
     else:
         if problem is not None:
             unread = sum(1 for refusal in plan.refused if refusal.code == "tags_unread")
-            tools_missing(problem, unread, config, what="sound files")
+            tools_missing(problem, unread, config, what="sound file")
         if applied is None:
             print_music_plan(plan)
             if plan.moves:
@@ -259,11 +265,12 @@ def track_line(album: TrackProblem) -> str:
 
 
 def print_tags(report: TagReportInfo) -> None:
-    out(f"{report.files} sound files looked at.")
+    out(f"{counted(report.files, 'sound file')} looked at.")
     if report.untagged:
         out(
-            f"{len(report.untagged)} have no artist, album and title (voice notes, recordings): "
-            "`mediasift music` leaves them where they are."
+            f"{len(report.untagged)} {either(len(report.untagged), 'has', 'have')} no artist, "
+            "album and title (voice notes, recordings): `mediasift music` leaves "
+            f"{either(len(report.untagged), 'it where it is', 'them where they are')}."
         )
     if report.unread and report.unavailable_reason is None:
         out(f"{len(report.unread)} could not be read:")
@@ -275,15 +282,16 @@ def print_tags(report: TagReportInfo) -> None:
         ("track number", report.without_track),
     ):
         if files:
-            out(f"{len(files)} songs without {'an' if what[0] == 'a' else 'a'} {what}:")
+            article = "an" if what[0] == "a" else "a"
+            out(f"{counted(len(files), 'song')} without {article} {what}:")
             _print_some([show(file.path) for file in files])
     if report.spellings:
-        out(f"{len(report.spellings)} names written in more than one way:")
+        out(f"{counted(len(report.spellings), 'name')} written in more than one way:")
         _print_some([spelling_line(group) for group in report.spellings])
     # One song of an album is not an album with gaps; --json has those too.
     albums = [album for album in report.tracks if album.files > 1]
     if albums:
-        out(f"{len(albums)} albums with missing or repeated track numbers:")
+        out(f"{counted(len(albums), 'album')} with missing or repeated track numbers:")
         _print_some([track_line(album) for album in albums])
 
 
@@ -335,7 +343,8 @@ def change_line(name: str, before: str, after: str, reason: str) -> str:
 
 def _print_fix_refused(plan: TagFixPlanInfo) -> None:
     if plan.refused:
-        out(f"{len(plan.refused)} file(s) or folder(s) cannot be fixed:")
+        things = either(len(plan.refused), "file or folder", "files or folders")
+        out(f"{len(plan.refused)} {things} cannot be fixed:")
         _print_some([f"{r.message} ({r.code})" for r in plan.refused])  # it names the file
 
 
@@ -348,7 +357,10 @@ def print_fixes(plan: TagFixPlanInfo) -> None:
     if len(plan.fixes) > SHOWN_FILES:
         out(f"  ... and {len(plan.fixes) - SHOWN_FILES} more (use --json for all)")
     _print_fix_refused(plan)
-    out(f"The tags of {len(plan.fixes)} file(s) would be fixed; {len(plan.refused)} refused.")
+    out(
+        f"The tags of {counted(len(plan.fixes), 'file')} would be fixed; "
+        f"{len(plan.refused)} refused."
+    )
     if any("spelling" in fix.reasons.values() for fix in plan.fixes):
         say("Where two spellings are used equally often, the one chosen is a guess: check them.")
     if plan.fixes:
@@ -369,13 +381,17 @@ def print_fixed(plan: TagFixPlanInfo, applied: TagFixInfo) -> None:
         out("No tags to fix.")
         return
     out(
-        f"Fixed the tags of {applied.count(DONE)} of {len(plan.fixes)} files "
+        f"Fixed the tags of {applied.count(DONE)} of {counted(len(plan.fixes), 'file')} "
         f"(session {applied.session_id})."
     )
     if applied.stopped:
         say(f"Fixing stopped: {applied.stopped}")
     if applied.not_reached:
-        say(f"{applied.not_reached} file(s) were not reached. Run the command again to go on.")
+        were = either(applied.not_reached, "was", "were")
+        say(
+            f"{counted(applied.not_reached, 'file')} {were} not reached. "
+            "Run the command again to go on."
+        )
     print_problems(applied.results, applied.problems)
     if applied.count(DONE):
         say("The originals are in the quarantine folder; `mediasift undo` brings them back.")
@@ -396,7 +412,7 @@ def _fix(roots: list[int] | None, only: str | None, files: list[int] | None, yes
         emit_json("tags", fix_json(plan, applied))
     else:
         if plan.unavailable_reason is not None:
-            tools_missing(plan.unavailable_reason, 0, config, what="sound files")
+            tools_missing(plan.unavailable_reason, 0, config, what="sound file")
         if applied is None:
             print_fixes(plan)
         else:
@@ -470,5 +486,5 @@ def tags(
         emit_json("tags", tags_json(report))
         return
     if report.unavailable_reason is not None:
-        tools_missing(report.unavailable_reason, len(report.unread), config, what="sound files")
+        tools_missing(report.unavailable_reason, len(report.unread), config, what="sound file")
     print_tags(report)

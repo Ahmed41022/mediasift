@@ -24,12 +24,15 @@ from mediasift.cli.review import (
     list_groups,
     parse_threshold,
 )
+from mediasift.cli.wording import counted, either
 
 
-def tools_missing(reason: str, unread: int, config: Path, *, what: str = "videos") -> None:
+def tools_missing(reason: str, unread: int, config: Path, *, what: str = "video") -> None:
     """The line people need when ffmpeg cannot be used: what to do, and where to set it."""
-    cannot = f"{what.capitalize()} cannot be read now"
-    say(f"{f'{unread} {what} were not read' if unread else cannot}: {reason}.")
+    said = f"{what.capitalize()}s cannot be read now"
+    if unread:
+        said = f"{counted(unread, what)} {either(unread, 'was', 'were')} not read"
+    say(f"{said}: {reason}.")
     say(f"Install ffmpeg, or set [tools] ffmpeg and ffprobe in {show(config)}.")
 
 
@@ -62,18 +65,26 @@ def videos(threshold: int | str, limit: int, show_all: bool) -> None:
         if found.unavailable_reason is not None:
             tools_missing(found.unavailable_reason, found.unavailable, config)
         out(
-            f"{found.groups} groups of copies among {found.videos} videos; "
+            f"{counted(found.groups, 'group')} of copies among "
+            f"{counted(found.videos, 'video')}; "
             f"{human_size(found.reclaimable_bytes)} could be freed."
         )
         if found.low_detail:
-            say(f"{found.low_detail} videos that are mostly black or flat were left out.")
+            were = either(
+                found.low_detail,
+                "is mostly black or flat and was",
+                "are mostly black or flat and were",
+            )
+            say(f"{counted(found.low_detail, 'video')} that {were} left out.")
         if found.sound_only:
             say(
-                f'{found.sound_only} videos share only the sound with their group ("sound '
-                'only"): look at them before removing anything.'
+                f"{counted(found.sound_only, 'video')} "
+                f"{either(found.sound_only, 'shares', 'share')} only the sound with "
+                f'{either(found.sound_only, "its", "their")} group ("sound only"): look at '
+                f"{either(found.sound_only, 'it', 'them')} before removing anything."
             )
         if found.unreadable:
-            say(f"{found.unreadable} videos could not be read.")
+            say(f"{counted(found.unreadable, 'video')} could not be read.")
     list_groups("videos", SIMILAR_VIDEO, limit, show_all, {"videos": fields_of(found)})
     finish(int(ExitCode.PARTIAL) if found.has_issues else 0)
 
@@ -98,10 +109,11 @@ def clips(limit: int, show_all: bool) -> None:
         if found.unavailable_reason is not None:
             tools_missing(found.unavailable_reason, found.unavailable, config)
         out(
-            f"{found.clips} clips of {found.groups} longer videos among {found.videos} "
-            f"videos; {human_size(found.reclaimable_bytes)} in the clips."
+            f"{counted(found.clips, 'clip')} of "
+            f"{counted(found.groups, 'longer video')} among "
+            f"{counted(found.videos, 'video')}; {human_size(found.reclaimable_bytes)} in the clips."
         )
         if found.unreadable:
-            say(f"{found.unreadable} videos could not be read.")
+            say(f"{counted(found.unreadable, 'video')} could not be read.")
     list_groups("clips", VIDEO_CLIP, limit, show_all, {"clips": fields_of(found)})
     finish(int(ExitCode.PARTIAL) if found.has_issues else 0)

@@ -10,6 +10,7 @@ import click
 from mediasift.api import ExitCode, IssueInfo, Library, ScanSummary
 from mediasift.cli.common import Leaf, emit_json, env_of, finish, open_library, out, say, show
 from mediasift.cli.progress import job_context
+from mediasift.cli.wording import counted
 
 ISSUES_SHOWN = 10
 ISSUES_IN_JSON = 1000
@@ -58,7 +59,7 @@ def scan_json(summary: ScanSummary, issues: tuple[IssueInfo, ...]) -> dict[str, 
 
 
 def _print_issues(summary: ScanSummary, issues: tuple[IssueInfo, ...]) -> None:
-    say(f"{summary.errors} problem(s) while scanning:")
+    say(f"{counted(summary.errors, 'problem')} while scanning:")
     for issue in issues[:ISSUES_SHOWN]:
         say(f"  {issue.kind}: {show(issue.path)}  {issue.message}".rstrip())
     if summary.errors > ISSUES_SHOWN:
@@ -91,7 +92,7 @@ def scan(targets: tuple[str, ...]) -> None:
         if summary.cancelled:
             say("Cancelled. What was indexed so far is kept; scan again to continue.")
         out(
-            f"{summary.seen} files seen: {summary.new} new, {summary.changed} changed, "
+            f"{counted(summary.seen, 'file')} seen: {summary.new} new, {summary.changed} changed, "
             f"{summary.unchanged} unchanged, {summary.moved} moved, {summary.missing} missing."
         )
         if summary.errors or summary.unreachable_roots:

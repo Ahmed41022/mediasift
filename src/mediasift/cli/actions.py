@@ -20,6 +20,7 @@ from mediasift.api import (
 from mediasift.cli.common import Leaf, emit_json, env_of, finish, open_library, out, say, show
 from mediasift.cli.progress import job_context
 from mediasift.cli.review import KIND_NAMES, kind_option
+from mediasift.cli.wording import counted, either
 
 SHOWN_FILES = 50
 _KIND_WORDS = {"retag": "tag fix"}
@@ -64,7 +65,8 @@ def result_json(result: ActionResult) -> dict[str, Any]:
 def print_plan(plan: PlanInfo) -> None:
     where = "the quarantine folder" if plan.backend == "quarantine" else "the Recycle Bin / Trash"
     out(
-        f"{len(plan.files)} files in {plan.groups} groups would move to {where}, "
+        f"{counted(len(plan.files), 'file')} in {counted(plan.groups, 'group')} "
+        f"would move to {where}, "
         f"freeing {human_size(plan.bytes_freed)}."
     )
     for f in plan.files[:SHOWN_FILES]:
@@ -137,7 +139,7 @@ def apply(kind: str, backend: str | None, groups: tuple[int, ...], yes: bool) ->
             say("Nothing was changed. Run again with --yes to carry this out.")
     else:
         out(
-            f"Moved {applied.count(DONE)} of {len(applied.results)} files, "
+            f"Moved {applied.count(DONE)} of {counted(len(applied.results), 'file')}, "
             f"freeing {human_size(applied.bytes_freed)} (session {applied.session_id})."
         )
         print_problems(applied.results, applied.problems)
@@ -173,18 +175,21 @@ def undo(session: int | None) -> None:
             },
         )
     else:
-        counted = f"{done.count(DONE)} of {len(done.results)} files"
+        share = f"{done.count(DONE)} of {counted(len(done.results), 'file')}"
         if done.undone_kind == "retag":
-            out(f"Put the old tags back in {counted} of session {done.undone_session}.")
+            out(f"Put the old tags back in {share} of session {done.undone_session}.")
         else:
-            out(f"Restored {counted} of session {done.undone_session}.")
+            out(f"Restored {share} of session {done.undone_session}.")
         for path in done.renamed:
             say(f"  restored beside the file now at its place: {show(path)}")
         print_problems(done.results, done.problems)
     if done.count(DONE) < len(done.results):
         attention = done.count(ATTENTION)
         if attention and not env_of().json:
-            say(f"{attention} file(s) need your attention; nothing was changed for them.")
+            say(
+                f"{counted(attention, 'file')} {either(attention, 'needs', 'need')} your "
+                f"attention; nothing was changed for {either(attention, 'it', 'them')}."
+            )
         finish(int(ExitCode.PARTIAL))
 
 
@@ -218,4 +223,4 @@ def history(limit: int) -> None:
         counts = s.summary.get("counts", {})
         moved = counts.get(DONE, 0) if isinstance(counts, dict) else 0
         kind = "music" if s.summary.get("music") is True else _KIND_WORDS.get(s.kind, s.kind)
-        out(f"  {s.id:>4}  {kind:<8}  {s.state:<16}  {s.created_at}  {moved} file(s)")
+        out(f"  {s.id:>4}  {kind:<8}  {s.state:<16}  {s.created_at}  {counted(moved, 'file')}")

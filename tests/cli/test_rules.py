@@ -131,7 +131,7 @@ def test_a_preview_saves_nothing(cli_run: Cli, suggested: Path) -> None:
     args = ("--kind", "similar", "--folders-first", "--preview")
     before = cli_run.doc("review", "--kind", "similar")
     text = cli_run.run("rules", *args).stdout
-    assert text.startswith("1 of 1 groups would keep another file.")
+    assert text.startswith("1 of 1 group would keep another file.")
     lines = [line.split() for line in text.splitlines()]
     assert (
         next(line[0] for line in lines if any(part.endswith("صورة.jpg") for part in line)) == "now"

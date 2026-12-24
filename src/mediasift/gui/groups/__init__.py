@@ -222,10 +222,12 @@ class GroupsPage(QWidget):
             self.header.setText(tr("Reading groups"))
             return
         if self.kind == AUDIO_TAGS:
-            text = tr("{groups} groups, only hints", groups=self._count.groups)
+            text = tr(
+                "{groups} {groups:group, only a hint|groups, only hints}", groups=self._count.groups
+            )
         else:
             text = tr(
-                "{count} groups, {size} to free",
+                "{count} {count:group|groups}, {size} to free",
                 count=self._count.groups,
                 size=human_size(self._count.reclaimable_bytes),
             )

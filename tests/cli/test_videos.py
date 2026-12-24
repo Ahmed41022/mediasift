@@ -98,19 +98,19 @@ def test_videos_table_shows_arabic_names_lengths_and_the_sound_only_mark(
     cli_run: Cli, scanned: Path
 ) -> None:
     result = cli_run.run("videos")
-    assert "1 groups of copies among 6 videos" in result.stdout
+    assert "1 group of copies among 6 videos" in result.stdout
     lines = result.stdout.splitlines()
     arabic = next(line for line in lines if "نسخة صغيرة.mp4" in line)
     assert "[0:04, 80×60]" in arabic
     mirrored = next(line for line in lines if "mirrored.mp4" in line)
     assert mirrored.endswith("sound only]")
-    assert 'share only the sound with their group ("sound only")' in result.stderr
+    assert 'shares only the sound with its group ("sound only")' in result.stderr
 
 
 @needs_ffmpeg
 def test_clips_shows_the_range_in_the_long_video(cli_run: Cli, scanned: Path) -> None:
     result = cli_run.run("clips")
-    assert "1 clips of 1 longer videos among 6 videos" in result.stdout
+    assert "1 clip of 1 longer video among 6 videos" in result.stdout
     clip = next(line for line in result.stdout.splitlines() if "clip.mp4" in line)
     assert re.search(r"\[0:04, 160×120, clip 0:0\d–0:0\d\]", clip), clip
     long = next(line for line in result.stdout.splitlines() if "long.mp4" in line)
@@ -127,7 +127,7 @@ def test_an_unreadable_video_exits_with_3(cli_run: Cli, media: Path) -> None:
     (media / "broken.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x17" * 2000)
     cli_run.run("scan", str(media))
     result = cli_run.run("videos", code=3)
-    assert "1 videos could not be read." in result.stderr
+    assert "1 video could not be read." in result.stderr
     # Its problem is stored, as for pictures: the next run does not read it, or count it, again.
     assert cli_run.doc("clips")["clips"]["unreadable"] == 0
 
@@ -175,7 +175,7 @@ def test_a_clip_is_only_removed_when_you_decide(cli_run: Cli, scanned: Path) -> 
     group = review["groups"][0]["id"]
     cli_run.run("review", "--kind", "clips", "--set", str(group), str(files[CLIP]["id"]), "remove")
     result = cli_run.run("apply", "--kind", "video_clip", "--yes")
-    assert "Moved 1 of 1 files" in result.stdout
+    assert "Moved 1 of 1 file" in result.stdout
     cli_run.run("undo")
     assert snapshot(scanned) == before
 
@@ -214,7 +214,7 @@ def test_without_ffmpeg_the_commands_say_what_to_do_and_exit_0(
     cli_run.run("scan", str(folder))
     for command in ("videos", "clips"):
         result = cli_run.run(command)
-        assert "1 videos were not read: ffmpeg was not found at" in result.stderr
+        assert "1 video was not read: ffmpeg was not found at" in result.stderr
         assert "Install ffmpeg, or set [tools] ffmpeg and ffprobe in" in result.stderr
         assert result.stdout.startswith("0 ")
     document = cli_run.doc("videos")
@@ -223,7 +223,7 @@ def test_without_ffmpeg_the_commands_say_what_to_do_and_exit_0(
     stats = cli_run.doc("stats")
     [skipped] = stats["skipped"]
     assert (skipped["media_type"], skipped["files"]) == ("video", 1)
-    assert "Not readable now: 1 video files" in cli_run.run("stats").stdout
+    assert "Not readable now: 1 video file" in cli_run.run("stats").stdout
 
 
 # --------------------------------------------------------------------------- goes with

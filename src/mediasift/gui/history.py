@@ -45,6 +45,7 @@ Confirmer = Callable[[QWidget, str], bool]
 
 HISTORY_LIMIT = 200
 COLUMNS = 7
+WHAT = 1
 _UNDONE_STATES = ("undone",)
 _NOT_FINISHED = ("planned", "running")
 _PROBLEM_COUNTS = (SKIPPED, FAILED, ATTENTION)
@@ -161,9 +162,9 @@ def organize_confirmation_text(session: SessionInfo) -> str:
             number=session.id,
         )
     return tr(
-        "Put back {count} file(s) of session {number} where they were before organizing? "
-        "A file whose place is taken now comes back beside it with a new name; nothing is "
-        "overwritten.",
+        "Put back {count} {count:file|files} of session {number} where {count:it "
+        "was|they were} before organizing? A file whose place is taken now comes "
+        "back beside it with a new name; nothing is overwritten.",
         count=files_done(session),
         number=session.id,
     )
@@ -179,9 +180,10 @@ def import_confirmation_text(session: SessionInfo) -> str:
             number=session.id,
         )
     return tr(
-        "Take back {count} imported file(s) of session {number}? The copies go to the "
-        "quarantine folder of the folder they were copied into. The source you imported from "
-        "is not touched.",
+        "Take back {count} imported {count:file|files} of session {number}? The "
+        "{count:copy goes|copies go} to the quarantine folder of the folder "
+        "{count:it was|they were} copied into. The source you imported from is not "
+        "touched.",
         count=files_done(session),
         number=session.id,
     )
@@ -197,9 +199,10 @@ def retag_confirmation_text(session: SessionInfo) -> str:
             number=session.id,
         )
     return tr(
-        "Bring back the original of {count} file(s) of session {number}, with the tags they "
-        "had before? The files with the fixed tags go to the quarantine folder; nothing is "
-        "overwritten or deleted.",
+        "Bring back the {count:original|originals} of {count} {count:file|files} of "
+        "session {number}, with the tags {count:it|they} had before? The "
+        "{count:file|files} with the fixed tags {count:goes|go} to the quarantine "
+        "folder; nothing is overwritten or deleted.",
         count=files_done(session),
         number=session.id,
     )
@@ -223,9 +226,10 @@ def confirmation_text(session: SessionInfo) -> str:
             place=place,
         )
     return tr(
-        "Bring back {count} file(s) of session {number} from {place}? "
-        "They go back to the folders they were removed from. A file whose place is "
-        "taken now comes back beside it with a new name; nothing is overwritten.",
+        "Bring back {count} {count:file|files} of session {number} from {place}? "
+        "{count:It goes|They go} back to the {count:folder it was|folders they were} "
+        "removed from. A file whose place is taken now comes back beside it with a "
+        "new name; nothing is overwritten.",
         count=files_done(session),
         number=session.id,
         place=place,
@@ -284,14 +288,14 @@ def describe_undo(info: UndoInfo) -> str:
     done, total, number = info.count(DONE), len(info.results), info.undone_session
     if info.undone_kind == "retag":
         first = tr(
-            "The old tags are back in {done} of {total} files of session {number}.",
+            "The old tags are back in {done} of {total} {total:file|files} of session {number}.",
             done=done,
             total=total,
             number=number,
         )
     else:
         first = tr(
-            "Restored {done} of {total} files of session {number}.",
+            "Restored {done} of {total} {total:file|files} of session {number}.",
             done=done,
             total=total,
             number=number,
@@ -305,7 +309,8 @@ def describe_undo(info: UndoInfo) -> str:
     if attention:
         lines.append(
             tr(
-                "{count} file(s) need your attention; nothing was changed for them.",
+                "{count} {count:file|files} {count:needs|need} your attention; "
+                "nothing was changed for {count:it|them}.",
                 count=attention,
             )
         )
@@ -357,7 +362,10 @@ class HistoryPage(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
         self.table.setWordWrap(False)  # a wrapped path shows its drive and nothing else
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # The numbers need little room; "What" is a sentence and gets all that is left.
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(WHAT, QHeaderView.ResizeMode.Stretch)
         self.table.itemSelectionChanged.connect(self._selected)
 
         self.details = QPlainTextEdit()

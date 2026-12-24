@@ -110,7 +110,7 @@ def left_out_text(plan: OrganizePlanInfo, limit: int) -> str:
         lines.append(tr("{subject}: {detail}", subject=refusal.path, detail=refusal.message))
     hidden = len(plan.in_place) + len(refused) - len(lines)
     if hidden > 0:
-        lines.append(tr("and {count} more files", count=hidden))
+        lines.append(tr("and {count} more {count:file|files}", count=hidden))
     return "\n".join(counted + lines)
 
 
@@ -128,8 +128,9 @@ def leftovers_text(plan: OrganizePlanInfo) -> str:
 def confirmation_text(plan: OrganizePlanInfo) -> str:
     """The question before moving: how many files, where to, and that undo exists."""
     question = tr(
-        "Move {count} files into {folder}? Every move is logged first, nothing is overwritten "
-        "or deleted, and the History page can put the files back where they were.",
+        "Move {count} {count:file|files} into {folder}? Every move is logged first, "
+        "nothing is overwritten or deleted, and the History page can put the "
+        "{count:file back where it was|files back where they were}.",
         count=len(plan.moves),
         folder=plan.target,
     )
@@ -141,7 +142,7 @@ def describe_result(info: OrganizeInfo, folder: str) -> str:
     moved = info.count(DONE)
     lines = [
         tr(
-            "Moved {done} of {total} files into {folder}.",
+            "Moved {done} of {total} {total:file|files} into {folder}.",
             done=moved,
             total=len(info.results),
             folder=folder,
@@ -150,14 +151,20 @@ def describe_result(info: OrganizeInfo, folder: str) -> str:
     if info.copied:
         lines.append(
             tr(
-                "{count} files went to another drive: they were copied and checked, and the "
-                "originals are in the quarantine folder.",
+                "{count} {count:file|files} went to another drive: {count:it "
+                "was|they were} copied and checked, and the {count:original "
+                "is|originals are} in the quarantine folder.",
                 count=info.copied,
             )
         )
     others = [r for r in info.results if r.state != DONE]
     if others:
-        lines.append(tr("{count} files were left where they are:", count=len(others)))
+        lines.append(
+            tr(
+                "{count} {count:file|files} {count:was left where it is|were left where they are}:",
+                count=len(others),
+            )
+        )
         for result in others:
             state = result_state_title(result.state)
             lines.append(

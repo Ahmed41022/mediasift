@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from mediasift.api import JobContext, Library, TagFixInfo, TagFixPlanInfo, TagReportInfo
 from mediasift.gui.common import describe_error
 from mediasift.gui.i18n import tr
-from mediasift.gui.tags.model import NEW, OLD, TAG, FixModel
+from mediasift.gui.tags.model import FILE, NEW, OLD, TAG, WHY, FixModel
 from mediasift.gui.tags.text import (
     confirmation_text,
     outcome_text,
@@ -142,11 +142,13 @@ class TagsPage(QWidget):
         table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         table.verticalHeader().setVisible(False)
         header = table.horizontalHeader()
+        # The file and the reason are the long texts: they share what the tag and texts leave.
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(True)
-        for column in range(self.model.columnCount()):
-            width = {TAG: 100, OLD: 120, NEW: 120}.get(column, 220)
-            header.resizeSection(column, width)
+        header.setSectionResizeMode(TAG, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (FILE, WHY):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        for column in (OLD, NEW):
+            header.resizeSection(column, 120)
         return table
 
     # --- checking ---

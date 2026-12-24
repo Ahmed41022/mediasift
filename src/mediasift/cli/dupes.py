@@ -20,6 +20,7 @@ from mediasift.cli.common import (
     show,
 )
 from mediasift.cli.progress import job_context
+from mediasift.cli.wording import counted
 
 DEFAULT_LIMIT = 20
 PAGE = 200
@@ -64,7 +65,7 @@ def group_json(number: int, group: GroupInfo) -> dict[str, Any]:
 
 def print_group(number: int, group: GroupInfo) -> None:
     out(
-        f"Group {number}: {len(group.members)} files of {human_size(group.size)}, "
+        f"Group {number}: {counted(len(group.members), 'file')} of {human_size(group.size)}, "
         f"{human_size(group.reclaimable_bytes)} can be freed"
     )
     by_id = {m.file_id: m for m in group.members}
@@ -129,13 +130,18 @@ def dupes(limit: int, show_all: bool, min_size: int) -> None:
         )
     else:
         out(
-            f"{exact.groups} groups of identical files; {human_size(exact.reclaimable_bytes)} can "
-            f"be freed. Hashed {exact.hashed_samples} samples and {exact.hashed_full} whole files."
+            f"{counted(exact.groups, 'group')} of identical files; "
+            f"{human_size(exact.reclaimable_bytes)} can "
+            f"be freed. Hashed {counted(exact.hashed_samples, 'sample')} "
+            f"and {counted(exact.hashed_full, 'whole file')}."
         )
         for number, group in enumerate(groups, start=1):
             print_group(number, group)
         if more:
             say(f"More groups exist; use --all to list them (showing {len(groups)}).")
         if exact.has_issues:
-            say(f"{exact.issue_count} file(s) could not be hashed, {exact.changed_files} changed.")
+            say(
+                f"{counted(exact.issue_count, 'file')} could not be hashed, "
+                f"{exact.changed_files} changed."
+            )
     finish(int(ExitCode.PARTIAL) if exact.has_issues else 0)

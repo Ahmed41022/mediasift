@@ -150,7 +150,7 @@ def _folder(f: Facts) -> Shown:
 
 
 def _size(f: Facts) -> Shown:
-    return (human_size(f.size), f.size, tr("{count} bytes", count=f"{f.size:,}"))
+    return (human_size(f.size), f.size, tr("{count} {count:byte|bytes}", count=f"{f.size:,}"))
 
 
 def _time_text(value: datetime | None, *, local: bool) -> str:
@@ -209,7 +209,7 @@ def _duration(f: Facts) -> Shown:
     return (
         clock(f.duration),
         round(f.duration, 1),
-        tr("{seconds} seconds", seconds=f"{f.duration:.2f}"),
+        tr("{seconds} {seconds:second|seconds}", seconds=f"{f.duration:.2f}"),
     )
 
 
@@ -217,7 +217,7 @@ def _fps(f: Facts) -> Shown:
     if f.fps is None:
         return (UNKNOWN, None, "")
     text = f"{f.fps:.3f}".rstrip("0").rstrip(".")
-    return (tr("{fps} frames a second", fps=text), text, "")
+    return (tr("{fps} {fps:frame|frames} a second", fps=text), text, "")
 
 
 def _audio_codec(f: Facts) -> Shown:
@@ -231,7 +231,11 @@ def _audio_codec(f: Facts) -> Shown:
 def _bitrate(f: Facts) -> Shown:
     if f.bitrate is None:
         return (UNKNOWN, None, "")
-    return (bitrate_text(f.bitrate), f.bitrate, tr("{count} bits a second", count=f"{f.bitrate:,}"))
+    return (
+        bitrate_text(f.bitrate),
+        f.bitrate,
+        tr("{count} {count:bit|bits} a second", count=f"{f.bitrate:,}"),
+    )
 
 
 def _rotation(f: Facts) -> Shown:
@@ -383,6 +387,7 @@ class DetailsTable(QTableWidget):
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setWordWrap(False)
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)  # folders differ at their ends
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.rows: tuple[Row, ...] = ()

@@ -95,12 +95,14 @@ CATALOG: dict[str, str] = {
         "جارٍ ترقية المكتبة إلى هذا الإصدار. يحدث هذا مرة واحدة وقد يستغرق دقيقة."
     ),
     "Library folder: {path}": "مجلد المكتبة: {path}",
-    "{count} files, {size}": "عدد الملفات: {count}، الحجم: {size}",
+    "{count} {count:file|files}, {size}": "عدد الملفات: {count}، الحجم: {size}",
     "Last scan: {time}": "آخر فحص: {time}",
     "Folders:": "المجلدات:",
     "No folders yet. Add one to start.": "لا توجد مجلدات بعد. أضف مجلدًا للبدء.",
     "not searched yet": "لم يُبحث بعد",
-    "{groups} groups, {size} to free": "عدد المجموعات: {groups}، المساحة الممكن تحريرها: {size}",
+    "{groups} {groups:group|groups}, {size} to free": (
+        "عدد المجموعات: {groups}، المساحة الممكن تحريرها: {size}"
+    ),
     "Add a folder": "إضافة مجلد",
     "Add a folder…": "إضافة مجلد…",
     "Scan": "فحص",
@@ -133,8 +135,12 @@ CATALOG: dict[str, str] = {
     "Counting groups": "جارٍ عدّ المجموعات",
     "Reading groups": "جارٍ قراءة المجموعات",
     "The groups could not be read: {error}": "تعذّرت قراءة المجموعات: {error}",
-    "{count} groups, {size} to free": "عدد المجموعات: {count}، المساحة الممكن تحريرها: {size}",
-    "{count} files, {size} to free": "عدد الملفات: {count}، المساحة الممكن تحريرها: {size}",
+    "{count} {count:group|groups}, {size} to free": (
+        "عدد المجموعات: {count}، المساحة الممكن تحريرها: {size}"
+    ),
+    "{count} {count:file|files}, {size} to free": (
+        "عدد الملفات: {count}، المساحة الممكن تحريرها: {size}"
+    ),
     "{kept} kept, {removed} to remove": "للإبقاء: {kept}، للإزالة: {removed}",
     "{kept} chosen, {other} not chosen": "المختارة: {kept}، غير المختارة: {other}",
     "Nothing decided yet": "لم يُحسم شيء بعد",
@@ -148,8 +154,8 @@ CATALOG: dict[str, str] = {
     "No bursts were found.": "لم يُعثر على لقطات متتابعة.",
     # --- the compare view ---
     "Choose a group to compare its files.": "اختر مجموعة لمقارنة ملفاتها.",
-    "{count} files, {size} each": "عدد الملفات: {count}، حجم كل منها: {size}",
-    "{count} files, {size} in all": "عدد الملفات: {count}، الحجم الكلي: {size}",
+    "{count} {count:file|files}, {size} each": "عدد الملفات: {count}، حجم كل منها: {size}",
+    "{count} {count:file|files}, {size} in all": "عدد الملفات: {count}، الحجم الكلي: {size}",
     "this kind of file cannot be read": "لا يمكن قراءة هذا النوع من الملفات",
     "an optional library that reads this kind of file is not installed": (
         "المكتبة الاختيارية التي تقرأ هذا النوع من الملفات غير مثبتة"
@@ -193,7 +199,7 @@ CATALOG: dict[str, str] = {
     "Picture": "صورة",
     "Video": "فيديو",
     "Sound": "صوت",
-    "{count} bytes": "{count} بايت",
+    "{count} {count:byte|bytes}": "{count} بايت",
     # Width before height, read left to right as on every screen and camera.
     "{width} × {height}": isolate_left_to_right("{width} × {height}"),
     "Differs from the other files.": "يختلف عن الملفات الأخرى.",
@@ -288,14 +294,15 @@ CATALOG: dict[str, str] = {
     "Nothing to take back or do again.": "لا يوجد ما يُتراجع عنه أو يُعاد.",
     "The decisions of that group are back as they were.": "عادت قرارات تلك المجموعة كما كانت.",
     "Reading the decisions": "جارٍ قراءة القرارات",
-    "{groups} groups decided, {files} files to remove, {size} to free": (
+    "{groups} {groups:group|groups} decided, {files} {files:file|files} to remove, "
+    "{size} to free": (
         "مجموعات محسومة: {groups}، ملفات للإزالة: {files}، المساحة الممكن تحريرها: {size}"
     ),
     "Saving your decision": "جارٍ حفظ قرارك",
     "Restoring your decisions": "جارٍ استعادة قراراتك",
     "Suggesting files to keep": "جارٍ اقتراح الملفات التي يُبقى عليها",
-    "Suggestions made for {groups} groups: keep {keep}, remove {remove}, undecided "
-    "{undecided}. Your own decisions were not changed.": (
+    "Suggestions made for {groups} {groups:group|groups}: keep {keep}, remove "
+    "{remove}, undecided {undecided}. Your own decisions were not changed.": (
         "عدد المجموعات التي قُدّمت لها اقتراحات: {groups}؛ إبقاء: {keep}، إزالة: {remove}، "
         "غير محسوم: {undecided}. لم تتغير قراراتك أنت."
     ),
@@ -309,31 +316,35 @@ CATALOG: dict[str, str] = {
     "Reading what would move…": "جارٍ قراءة ما سيُنقل…",
     "Planning what would move": "جارٍ تحديد ما سيُنقل",
     "Nothing would move.": "لن يُنقل أي ملف.",
-    "{count} files in {groups} groups would move to {place}, freeing {size}.": (
+    "{count} {count:file|files} in {groups} {groups:group|groups} would move to "
+    "{place}, freeing {size}.": (
         "سيُنقل {count} من الملفات في {groups} من المجموعات إلى {place}، وتُحرَّر مساحة {size}."
     ),
     "{path}\n    to {destination}": "{path}\n    إلى {destination}",
     "{path}\n    to the Recycle Bin / Trash": "{path}\n    إلى سلة المحذوفات / سلة المهملات",
-    "and {count} more files": "وملفات أخرى عددها {count}",
-    "{count} groups are left alone (see the warnings).": (
+    "and {count} more {count:file|files}": "وملفات أخرى عددها {count}",
+    "{count} {count:group is|groups are} left alone (see the warnings).": (
         "مجموعات تُركت دون تغيير: {count} (انظر التحذيرات)."
     ),
     "Warnings:": "التحذيرات:",
-    "Move {count} files ({size}) to the quarantine folder? Nothing is deleted, and the "
-    "History page can bring the files back.": (
+    "Move {count} {count:file|files} ({size}) to the quarantine folder? Nothing is "
+    "deleted, and the History page can bring the {count:file|files} back.": (
         "نقل {count} من الملفات ({size}) إلى مجلد العزل؟ لا يُحذف شيء، ويمكن إرجاع الملفات "
         "من صفحة «السجل»."
     ),
-    "Move {count} files ({size}) to the Recycle Bin / Trash? Nothing is deleted directly, "
-    "and the History page can bring the files back.": (
+    "Move {count} {count:file|files} ({size}) to the Recycle Bin / Trash? Nothing is "
+    "deleted directly, and the History page can bring the {count:file|files} back.": (
         "نقل {count} من الملفات ({size}) إلى سلة المحذوفات / سلة المهملات؟ لا يُحذف شيء "
         "مباشرة، ويمكن إرجاع الملفات من صفحة «السجل»."
     ),
     "Moving the files…": "جارٍ نقل الملفات…",
     "Moving the files marked remove": "جارٍ نقل الملفات المعلَّمة للإزالة",
     "Result": "النتيجة",
-    "Moved {count} files, {size} freed.": "الملفات المنقولة: {count}، المساحة المحررة: {size}.",
-    "{count} files were left where they are:": "بقيت {count} من الملفات في مكانها:",
+    "Moved {count} {count:file|files}, {size} freed.": (
+        "الملفات المنقولة: {count}، المساحة المحررة: {size}."
+    ),
+    "{count} {count:file|files} {count:was left where it is|were left where they "
+    "are}:": "بقيت {count} من الملفات في مكانها:",
     "- {path}: {state}, {reason}": "- {path}: {state}، {reason}",
     "moved": "نُقل",
     "left alone": "تُرك دون تغيير",
@@ -385,9 +396,10 @@ CATALOG: dict[str, str] = {
         "لم يُنقل أي ملف في هذه الجلسة، فلا يوجد ما يُرجَع."
     ),
     "Wait for the running job to finish.": "انتظر حتى تنتهي المهمة الجارية.",
-    "Bring back {count} file(s) of session {number} from {place}? They go back to the "
-    "folders they were removed from. A file whose place is taken now comes back beside it "
-    "with a new name; nothing is overwritten.": (
+    "Bring back {count} {count:file|files} of session {number} from {place}? "
+    "{count:It goes|They go} back to the {count:folder it was|folders they were} "
+    "removed from. A file whose place is taken now comes back beside it with a new "
+    "name; nothing is overwritten.": (
         "إرجاع ملفات الجلسة {number} (عددها {count}) من {place}؟" + _BRING_BACK_TAIL
     ),
     "Bring back the files of session {number} that are still in {place}? They go back to "
@@ -406,15 +418,14 @@ CATALOG: dict[str, str] = {
     "Failed: {count}": "التي فشلت: {count}",
     "Need your attention: {count}": "التي تحتاج إلى انتباهك: {count}",
     "No problems.": "لا توجد مشكلات.",
-    "Restored {done} of {total} files of session {number}.": (
+    "Restored {done} of {total} {total:file|files} of session {number}.": (
         "الملفات المستعادة من الجلسة {number}: {done} من {total}."
     ),
     "Came back beside the file now at its place, as {path}": (
         "عاد بجانب الملف الموجود الآن في مكانه، باسم {path}"
     ),
-    "{count} file(s) need your attention; nothing was changed for them.": (
-        "ملفات تحتاج إلى انتباهك: {count}؛ لم يُغيَّر فيها شيء."
-    ),
+    "{count} {count:file|files} {count:needs|need} your attention; nothing was "
+    "changed for {count:it|them}.": ("ملفات تحتاج إلى انتباهك: {count}؛ لم يُغيَّر فيها شيء."),
     "Problems:": "المشكلات:",
     # --- organizing ---
     "Organize": "تنظيم",
@@ -439,7 +450,8 @@ CATALOG: dict[str, str] = {
     "Checking the template": "جارٍ فحص القالب",
     "The template cannot be used: {reason}": "تعذّر استخدام القالب: {reason}",
     "Planning where the files would go": "جارٍ تحديد أماكن الملفات",
-    "The table shows the first {shown} moves; {count} more are not shown and will move as well.": (
+    "The table shows the first {shown} {shown:move|moves}; {count} more "
+    "{count:is|are} not shown and will move as well.": (
         "يعرض الجدول أول {shown} من عمليات النقل؛ وهناك {count} أخرى غير معروضة ستُنقل أيضًا."
     ),
     "Organizing the files": "جارٍ تنظيم الملفات",
@@ -460,18 +472,18 @@ CATALOG: dict[str, str] = {
         "{in_place}؛ التي لن تُنقل: {refused}."
     ),
     "{path}: in place already": "{path}: موجود في مكانه أصلًا",
-    "Move {count} files into {folder}? Every move is logged first, nothing is overwritten "
-    "or deleted, and the History page can put the files back where they were.": (
+    "Move {count} {count:file|files} into {folder}? Every move is logged first, "
+    "nothing is overwritten or deleted, and the History page can put the {count:file "
+    "back where it was|files back where they were}.": (
         "نقل {count} من الملفات إلى {folder}؟ يُسجَّل كل نقل قبل تنفيذه، ولا يُكتب فوق أي "
         "ملف ولا يُحذف شيء، ويمكن إعادة الملفات إلى أماكنها من صفحة «السجل»."
     ),
-    "Moved {done} of {total} files into {folder}.": (
+    "Moved {done} of {total} {total:file|files} into {folder}.": (
         "الملفات المنقولة إلى {folder}: {done} من {total}."
     ),
-    "{count} files went to another drive: they were copied and checked, and the originals "
-    "are in the quarantine folder.": (
-        "ملفات ذهبت إلى قرص آخر: {count}؛ نُسخت وفُحصت، وأصولها في مجلد العزل."
-    ),
+    "{count} {count:file|files} went to another drive: {count:it was|they were} "
+    "copied and checked, and the {count:original is|originals are} in the quarantine "
+    "folder.": ("ملفات ذهبت إلى قرص آخر: {count}؛ نُسخت وفُحصت، وأصولها في مجلد العزل."),
     "To put the files back, open the History page and press Undo for session {number}.": (
         "لإعادة الملفات إلى أماكنها، افتح صفحة «السجل» واضغط «تراجع» للجلسة {number}."
     ),
@@ -484,9 +496,9 @@ CATALOG: dict[str, str] = {
         "المجلدات التي كانت فيها، والملف الذي صار مكانه مشغولًا يعود بجانبه باسم جديد؛ "
         "ولا يُكتب فوق أي ملف."
     ),
-    "Put back {count} file(s) of session {number} where they were before organizing? A "
-    "file whose place is taken now comes back beside it with a new name; nothing is "
-    "overwritten.": (
+    "Put back {count} {count:file|files} of session {number} where {count:it "
+    "was|they were} before organizing? A file whose place is taken now comes back "
+    "beside it with a new name; nothing is overwritten.": (
         "إعادة ملفات الجلسة {number} (عددها {count}) إلى أماكنها قبل التنظيم؟ والملف الذي "
         "صار مكانه مشغولًا يعود بجانبه باسم جديد؛ ولا يُكتب فوق أي ملف."
     ),
@@ -510,8 +522,10 @@ CATALOG: dict[str, str] = {
     ),
     "Reading what is new on the source…": "جارٍ قراءة الجديد في المصدر…",
     "Looking for new files to import": "جارٍ البحث عن ملفات جديدة للاستيراد",
-    "The table shows the first {shown} files; {count} more are not shown and will be copied "
-    "as well.": ("يعرض الجدول أول {shown} من الملفات؛ وهناك {count} أخرى غير معروضة ستُنسخ أيضًا."),
+    "The table shows the first {shown} {shown:file|files}; {count} more "
+    "{count:is|are} not shown and will be copied as well.": (
+        "يعرض الجدول أول {shown} من الملفات؛ وهناك {count} أخرى غير معروضة ستُنسخ أيضًا."
+    ),
     "Copying the files…": "جارٍ نسخ الملفات…",
     "Nothing was copied: {error}": "لم يُنسخ شيء: {error}",
     "Nothing new to import. Already in the library: {known}; repeated in the source: "
@@ -527,21 +541,21 @@ CATALOG: dict[str, str] = {
     "{path}: already in the library as {match}": "{path}: موجود في المكتبة أصلًا باسم {match}",
     "{path}: same content as {match}": "{path}: محتواه مطابق لمحتوى {match}",
     "{subject}: not looked into, {detail}": "{subject}: لم يُفحص، {detail}",
-    "Copy {count} new files ({size}) from {source} into {folder}? Every copy is checked and "
-    "logged first, nothing is overwritten, and the source is not changed. The History page "
-    "can take the copies back.": (
+    "Copy {count} new {count:file|files} ({size}) from {source} into {folder}? Every "
+    "copy is checked and logged first, nothing is overwritten, and the source is not "
+    "changed. The History page can take the {count:copy|copies} back.": (
         "نسخ {count} من الملفات الجديدة ({size}) من {source} إلى {folder}؟ يُسجَّل كل نسخ قبل "
         "تنفيذه ويُفحص، ولا يُكتب فوق أي ملف، ولا يتغير المصدر. ويمكن إرجاع النسخ من صفحة "
         "«السجل»."
     ),
-    "Copied {done} of {total} files into {folder}.": (
+    "Copied {done} of {total} {total:file|files} into {folder}.": (
         "الملفات المنسوخة إلى {folder}: {done} من {total}."
     ),
     "The import stopped: {reason}": "توقف الاستيراد: {reason}",
-    "{count} files were not reached. Preview and import again to go on.": (
+    "{count} {count:file|files} {count:was|were} not reached. Preview and import again to go on.": (
         "ملفات لم يصل إليها الاستيراد: {count}. اضغط «معاينة» ثم استورد مرة أخرى للمتابعة."
     ),
-    "{count} files were not copied:": "ملفات لم تُنسخ: {count}",
+    "{count} {count:file|files} {count:was|were} not copied:": "ملفات لم تُنسخ: {count}",
     "To take the copies back, open the History page and press Undo for session {number}. "
     "The source is not touched.": (
         "لإرجاع النسخ، افتح صفحة «السجل» واضغط «تراجع» للجلسة {number}. ولا يُمسّ المصدر."
@@ -555,9 +569,9 @@ CATALOG: dict[str, str] = {
         "إرجاع النسخ المستوردة في الجلسة {number} التي ما زالت موجودة؟ تذهب إلى مجلد العزل "
         "الخاص بالمجلد الذي نُسخت إليه، ولا يُمسّ المصدر الذي استوردتَ منه."
     ),
-    "Take back {count} imported file(s) of session {number}? The copies go to the quarantine "
-    "folder of the folder they were copied into. The source you imported from is not "
-    "touched.": (
+    "Take back {count} imported {count:file|files} of session {number}? The "
+    "{count:copy goes|copies go} to the quarantine folder of the folder {count:it "
+    "was|they were} copied into. The source you imported from is not touched.": (
         "إرجاع ملفات الجلسة {number} المستوردة (عددها {count})؟ تذهب النسخ إلى مجلد العزل "
         "الخاص بالمجلد الذي نُسخت إليه، ولا يُمسّ المصدر الذي استوردتَ منه."
     ),
@@ -579,18 +593,20 @@ CATALOG: dict[str, str] = {
         "لا يمكن قراءة الفيديوهات: {problem}. ثبّت {program} (من {site} أو من حزم نظامك)، "
         "أو اضبط {setting} و{other} في الملف {file} الخاص بالمكتبة، ثم افتح النافذة من جديد."
     ),
-    "{groups} groups of similar videos among {videos} videos compared.": (
+    "{groups} {groups:group|groups} of similar videos among {videos} "
+    "{videos:video|videos} compared.": (
         "مجموعات الفيديوهات المتشابهة: {groups}، من بين الفيديوهات التي قورنت: {videos}."
     ),
     "Matched by their sound only (look at them before deciding): {count}": (
         "ما تطابق بصوته فقط (انظر إليه قبل أن تقرر): {count}"
     ),
-    "{clips} clips found in {groups} longer videos, among {videos} videos compared.": (
+    "{clips} {clips:clip|clips} found in {groups} longer {groups:video|videos}, "
+    "among {videos} {videos:video|videos} compared.": (
         "المقاطع التي عُثر عليها: {clips}، في فيديوهات أطول عددها {groups}، من بين "
         "الفيديوهات التي قورنت: {videos}."
     ),
     "Videos that could not be read: {count}": "فيديوهات تعذّرت قراءتها: {count}",
-    "{count} groups found.": "المجموعات التي عُثر عليها: {count}.",
+    "{count} {count:group|groups} found.": "المجموعات التي عُثر عليها: {count}.",
     "Keys: Left/Right other file · K keep this, remove the others · Shift+K keep this only · "
     "R remove · U undecided · Space play/pause · Down/J next group · Up/F previous group · "
     "Ctrl+Z undo · Ctrl+Y redo": (
@@ -651,9 +667,9 @@ CATALOG: dict[str, str] = {
     "Bit rate": "معدل البت",
     "Rotation": "التدوير",
     "Goes with": "يرافق",
-    "{seconds} seconds": "الثواني: {seconds}",
-    "{fps} frames a second": "إطارات في الثانية: {fps}",
-    "{count} bits a second": "بت في الثانية: {count}",
+    "{seconds} {seconds:second|seconds}": "الثواني: {seconds}",
+    "{fps} {fps:frame|frames} a second": "إطارات في الثانية: {fps}",
+    "{count} {count:bit|bits} a second": "بت في الثانية: {count}",
     "no sound": "بلا صوت",
     "none": "لا شيء",
     "turned {degrees}° clockwise": "مُدار {degrees}° باتجاه عقارب الساعة",
@@ -679,8 +695,10 @@ CATALOG: dict[str, str] = {
     "One search fills three pages: Similar sounds, Voice notes and Same tags.": (
         "بحث واحد يملأ ثلاث صفحات: «الأصوات المتشابهة» و«الرسائل الصوتية» و«الوسوم نفسها»."
     ),
-    "{groups} groups, only hints": "عدد المجموعات: {groups}، وهي إشارات فقط",
-    "{count} files": "عدد الملفات: {count}",
+    "{groups} {groups:group, only a hint|groups, only hints}": (
+        "عدد المجموعات: {groups}، وهي إشارات فقط"
+    ),
+    "{count} {count:file|files}": "عدد الملفات: {count}",
     "No copies of one recording were found.": "لم يُعثر على نسخ من تسجيل واحد.",
     "No copies of voice notes were found.": "لم يُعثر على نسخ من رسائل صوتية.",
     "No other files with the same artist and title were found.": (
@@ -693,8 +711,8 @@ CATALOG: dict[str, str] = {
         "أو اضبط {setting} و{other} في الملف {file} الخاص بالمكتبة، ثم افتح النافذة من جديد."
     ),
     "the file holds no picture": "لا توجد صورة في الملف",
-    "Among {files} sound files: {groups} groups on Similar sounds, {voice} on Voice notes, "
-    "{hints} on Same tags.": (
+    "Among {files} sound {files:file|files}: {groups} {groups:group|groups} on "
+    "Similar sounds, {voice} on Voice notes, {hints} on Same tags.": (
         "من بين الملفات الصوتية ({files})، المجموعات في «الأصوات المتشابهة»: {groups}، وفي "
         "«الرسائل الصوتية»: {voice}، وفي «الوسوم نفسها»: {hints}."
     ),
@@ -821,16 +839,17 @@ CATALOG: dict[str, str] = {
         "السابقة، وتذهب الملفات ذات الوسوم المُصلَحة إلى مجلد العزل؛ ولا يُكتب فوق أي ملف ولا "
         "يُحذف."
     ),
-    "Bring back the original of {count} file(s) of session {number}, with the tags they had "
-    "before? The files with the fixed tags go to the quarantine folder; nothing is "
-    "overwritten or deleted.": (
+    "Bring back the {count:original|originals} of {count} {count:file|files} of "
+    "session {number}, with the tags {count:it|they} had before? The "
+    "{count:file|files} with the fixed tags {count:goes|go} to the quarantine "
+    "folder; nothing is overwritten or deleted.": (
         "إرجاع أصول ملفات الجلسة {number} (عددها {count}) بوسومها السابقة؟ وتذهب الملفات ذات "
         "الوسوم المُصلَحة إلى مجلد العزل؛ ولا يُكتب فوق أي ملف ولا يُحذف."
     ),
     "Files whose tags were fixed: {count}": "الملفات التي أُصلحت وسومها: {count}",
     "The originals are in the quarantine folder.": "الأصول في مجلد العزل.",
     "Files with their old tags again: {count}": "الملفات التي عادت إليها وسومها السابقة: {count}",
-    "The old tags are back in {done} of {total} files of session {number}.": (
+    "The old tags are back in {done} of {total} {total:file|files} of session {number}.": (
         "الملفات التي عادت إليها وسومها السابقة من الجلسة {number}: {done} من {total}."
     ),
     # --- the Tags page ---
@@ -890,14 +909,15 @@ CATALOG: dict[str, str] = {
     "Where two spellings are used equally often, the one proposed is a guess.": (
         "إذا تساوى استعمال كتابتين للاسم فالمقترح مجرد تخمين."
     ),
-    "Change {tags} tag(s) in {files} file(s)? For each file a copy with the new tags is made "
-    "and checked, then it takes the file's place. The originals go to the quarantine folder, "
-    "and the History page can bring them back.": (
+    "Change {tags} {tags:tag|tags} in {files} {files:file|files}? For each file a "
+    "copy with the new tags is made and checked, then it takes the file's place. The "
+    "{files:original goes|originals go} to the quarantine folder, and the History "
+    "page can bring {files:it|them} back.": (
         "تغيير الوسوم (عددها {tags}) في الملفات (عددها {files})؟ تُصنع لكل ملف نسخة بالوسوم "
         "الجديدة وتُفحص ثم تأخذ مكان الملف. وتذهب الأصول إلى مجلد العزل، ويمكن إرجاعها من صفحة "
         "«السجل»."
     ),
-    "The tags of {done} of {total} files were fixed.": (
+    "The tags of {done} of {total} {total:file|files} were fixed.": (
         "الملفات التي أُصلحت وسومها: {done} من {total}."
     ),
     "Files that were not reached: {count}": "ملفات لم يصل إليها الدور: {count}",

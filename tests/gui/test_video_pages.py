@@ -150,7 +150,7 @@ def test_find_fills_both_pages_with_lengths_sound_only_and_clip_ranges(
         videos.find_button.click()  # the page's own Find, a job like any other
         qtbot.waitUntil(lambda: videos.groups.model.rowCount() == 1, timeout=60_000)
         qtbot.waitUntil(
-            lambda: "groups of similar videos" in videos.message.text(), timeout=WAIT_MS
+            lambda: "1 group of similar videos" in videos.message.text(), timeout=WAIT_MS
         )
         assert "Matched by their sound only (look at them before deciding): 1" in (
             videos.message.text()

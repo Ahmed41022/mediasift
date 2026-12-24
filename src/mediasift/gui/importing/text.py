@@ -91,16 +91,17 @@ def left_out_text(plan: ImportPlanInfo, limit: int) -> str:
         lines.append(tr("{subject}: {detail}", subject=refusal.path, detail=refusal.message))
     shown = lines[:limit]
     if len(lines) > limit:
-        shown.append(tr("and {count} more files", count=len(lines) - limit))
+        shown.append(tr("and {count} more {count:file|files}", count=len(lines) - limit))
     return "\n".join(shown)
 
 
 def confirmation_text(plan: ImportPlanInfo, size: int) -> str:
     """The question before copying: how many files, how big, where to, and that undo exists."""
     return tr(
-        "Copy {count} new files ({size}) from {source} into {folder}? Every copy is checked and "
-        "logged first, nothing is overwritten, and the source is not changed. The History page "
-        "can take the copies back.",
+        "Copy {count} new {count:file|files} ({size}) from {source} into {folder}? "
+        "Every copy is checked and logged first, nothing is overwritten, and the "
+        "source is not changed. The History page can take the {count:copy|copies} "
+        "back.",
         count=len(plan.files),
         size=human_size(size),
         source=plan.source,
@@ -113,7 +114,7 @@ def describe_result(info: ImportInfo, folder: str) -> str:
     copied = info.count(DONE)
     lines = [
         tr(
-            "Copied {done} of {total} files into {folder}.",
+            "Copied {done} of {total} {total:file|files} into {folder}.",
             done=copied,
             total=len(info.results),
             folder=folder,
@@ -124,13 +125,16 @@ def describe_result(info: ImportInfo, folder: str) -> str:
     if info.not_reached:
         lines.append(
             tr(
-                "{count} files were not reached. Preview and import again to go on.",
+                "{count} {count:file|files} {count:was|were} not reached. Preview "
+                "and import again to go on.",
                 count=info.not_reached,
             )
         )
     others = [r for r in info.results if r.state != DONE]
     if others:
-        lines.append(tr("{count} files were not copied:", count=len(others)))
+        lines.append(
+            tr("{count} {count:file|files} {count:was|were} not copied:", count=len(others))
+        )
         for result in others:
             state = result_state_title(result.state)
             lines.append(

@@ -209,9 +209,10 @@ def plan_text(plan: TagFixPlanInfo, files: int) -> str:
 
 def confirmation_text(tags: int, files: int) -> str:
     return tr(
-        "Change {tags} tag(s) in {files} file(s)? For each file a copy with the new tags is made "
-        "and checked, then it takes the file's place. The originals go to the quarantine "
-        "folder, and the History page can bring them back.",
+        "Change {tags} {tags:tag|tags} in {files} {files:file|files}? For each file "
+        "a copy with the new tags is made and checked, then it takes the file's "
+        "place. The {files:original goes|originals go} to the quarantine folder, and "
+        "the History page can bring {files:it|them} back.",
         tags=tags,
         files=files,
     )
@@ -222,7 +223,7 @@ def outcome_text(info: TagFixInfo) -> str:
     fixed = info.count(DONE)
     lines = [
         tr(
-            "The tags of {done} of {total} files were fixed.",
+            "The tags of {done} of {total} {total:file|files} were fixed.",
             done=fixed,
             total=len(info.results) + info.not_reached,
         )

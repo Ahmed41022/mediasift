@@ -124,10 +124,10 @@ def group_text(group: GroupInfo) -> str:
     third with each member's length, or for clips where each one is in the long video, and a
     sound group the song's name and a line for each file."""
     if group.kind == AUDIO_TAGS:  # a hint frees nothing
-        files = tr("{count} files", count=len(group.members))
+        files = tr("{count} {count:file|files}", count=len(group.members))
     else:
         files = tr(
-            "{count} files, {size} to free",
+            "{count} {count:file|files}, {size} to free",
             count=len(group.members),
             size=human_size(group.reclaimable_bytes),
         )

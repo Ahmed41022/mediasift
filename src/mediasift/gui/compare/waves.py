@@ -10,7 +10,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -22,6 +22,49 @@ RULER_HEIGHT = 20
 TICK_ROOM = 70
 """Pixels between two times on the ruler, at least."""
 TICK_STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400)
+QUIET_CONTRAST = 3.0
+"""The least a waveform stands out from its ground: what WCAG asks of a graphic."""
+CHOSEN_CONTRAST = 4.5
+"""The chosen file's waveform stands out more than the others, besides having the colour of
+the selection."""
+
+
+def contrast(one: QColor, other: QColor) -> float:
+    """The contrast ratio of two colours as WCAG defines it: 1 (same) to 21."""
+
+    def luminance(colour: QColor) -> float:
+        parts = (colour.redF(), colour.greenF(), colour.blueF())
+        red, green, blue = (
+            part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4 for part in parts
+        )
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    low, high = sorted((luminance(one), luminance(other)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def standing_out(colour: QColor, ground: QColor, text: QColor, ratio: float) -> QColor:
+    """``colour``, moved towards the text's colour just as far as it takes to have ``ratio``
+    against ``ground``. So it stays the palette's own, in a light window and a dark one."""
+    for step in range(21):
+        part = step / 20
+        mixed = QColor(
+            round(colour.red() + (text.red() - colour.red()) * part),
+            round(colour.green() + (text.green() - colour.green()) * part),
+            round(colour.blue() + (text.blue() - colour.blue()) * part),
+        )
+        if contrast(mixed, ground) >= ratio:
+            break
+    return mixed
+
+
+def wave_colour(palette: QPalette, chosen: bool) -> QColor:
+    """The colour of a waveform: a grey between ground and text for the files not chosen."""
+    role = QPalette.ColorRole
+    ground, text = palette.color(role.Base), palette.color(role.Text)
+    if chosen:
+        return standing_out(palette.color(role.Highlight), ground, text, CHOSEN_CONTRAST)
+    return standing_out(ground, ground, text, QUIET_CONTRAST)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +180,11 @@ class Lane(TimeStrip):
         self._drawn = None
         self.update()
 
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange:
+            self._redraw()  # the drawn waveform still has the colours of before
+
     def paintEvent(self, _event: QPaintEvent) -> None:
         ratio = self.devicePixelRatioF()
         size = (self.size().toSizeF() * ratio).toSize()
@@ -156,7 +204,7 @@ class Lane(TimeStrip):
         palette = self.palette()
         role = QPalette.ColorRole
         target.fill(palette.color(role.Base))
-        colour = palette.color(role.Highlight if self.is_current else role.Mid)
+        colour = wave_colour(palette, self.is_current)
         painter = QPainter(target)
         if self.waveform is None or self.length <= 0:
             painter.setPen(palette.color(role.Text))

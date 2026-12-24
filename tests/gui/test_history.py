@@ -162,7 +162,7 @@ def test_undo_restores_the_tree_exactly(
     run_undo(qtbot, page)
 
     assert len(asked) == 1
-    assert f"{len(removed.gone)} file(s) of session 1" in asked[0]
+    assert f"{len(removed.gone)} files of session 1" in asked[0]
     assert "the quarantine folder" in asked[0]
     assert snapshot(tree.root) == removed.before
     kinds = {s.id: (s.kind, s.state) for s in page.sessions}

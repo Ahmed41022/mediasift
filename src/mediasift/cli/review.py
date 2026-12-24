@@ -32,6 +32,7 @@ from mediasift.api import (
 )
 from mediasift.cli.common import Leaf, emit_json, env_of, finish, iso, open_library, out, say, show
 from mediasift.cli.progress import job_context
+from mediasift.cli.wording import counted, either
 
 DEFAULT_LIMIT = 20
 PAGE = 200
@@ -59,7 +60,6 @@ RULES_CHANGED = (
     "The rules, the files or your decisions changed since this was suggested: --auto suggests anew."
 )
 MARKS = {"keep": "KEEP  ", "remove": "remove", "undecided": "?     ", None: "      "}
-
 
 kind_option = click.option(
     "--kind",
@@ -251,7 +251,7 @@ def said(rules: Iterable[RuleEffect], before: str = "") -> str:
 def print_group(number: int, group: GroupInfo, explained: Explained | None = None) -> None:
     freed = f"{human_size(group.reclaimable_bytes)} can be freed"
     out(
-        f"Group {number} (#{group.id}): {len(group.members)} files, "
+        f"Group {number} (#{group.id}): {counted(len(group.members), 'file')}, "
         f"{TAG_HINT if group.kind == AUDIO_TAGS else freed}"
     )
     for m in group.members:
@@ -342,13 +342,22 @@ def similar(threshold: int | str, limit: int, show_all: bool) -> None:
         return
     if not env_of().json:
         out(
-            f"{found.groups} groups of similar pictures among {found.images} pictures; "
+            f"{counted(found.groups, 'group')} of similar pictures among "
+            f"{counted(found.images, 'picture')}; "
             f"{human_size(found.reclaimable_bytes)} could be freed."
         )
         if found.low_detail:
-            say(f"{found.low_detail} plain pictures (almost one colour) are only matched exactly.")
+            pictures = either(found.low_detail, "picture", "pictures")
+            say(
+                f"{found.low_detail} plain {pictures} (almost one colour) "
+                f"{either(found.low_detail, 'is', 'are')} only matched exactly."
+            )
         if found.unavailable:
-            say(f"{found.unavailable} pictures need an optional reader (HEIC or RAW support).")
+            need = either(found.unavailable, "needs", "need")
+            say(
+                f"{counted(found.unavailable, 'picture')} {need} an optional reader "
+                "(HEIC or RAW support)."
+            )
     list_groups("similar", "similar_image", limit, show_all, {"similar": fields_of(found)})
     finish(int(ExitCode.PARTIAL) if found.unreadable else 0)
 
@@ -369,8 +378,9 @@ def bursts(limit: int, show_all: bool) -> None:
         return
     if not env_of().json:
         out(
-            f"{found.groups} bursts among {found.dated} pictures with a time taken "
-            f"({found.shots} shots in bursts)."
+            f"{counted(found.groups, 'burst')} among "
+            f"{counted(found.dated, 'picture')} with a time taken "
+            f"({counted(found.shots, 'shot')} in bursts)."
         )
     list_groups("bursts", "burst", limit, show_all, {"bursts": fields_of(found)})
 
@@ -429,12 +439,14 @@ def review(
             return
     if suggested is not None and chosen == AUDIO_TAGS and not env_of().json:
         out(
-            f"{suggested.groups} groups of files that only their tags connect: nothing is "
-            "suggested for them, listen and decide yourself (--set)."
+            f"{counted(suggested.groups, 'group')} of files that only their tags connect: "
+            f"nothing is suggested for {either(suggested.groups, 'it', 'them')}, "
+            "listen and decide yourself (--set)."
         )
     elif suggested is not None and not env_of().json:
         out(
-            f"Suggested a keeper in {suggested.groups} groups: {suggested.keep} to keep, "
+            f"Suggested a keeper in {counted(suggested.groups, 'group')}: "
+            f"{suggested.keep} to keep, "
             f"{suggested.remove} to remove, {suggested.undecided} for you to decide."
         )
     extra = {"kind": chosen, "suggested": None if suggested is None else fields_of(suggested)}

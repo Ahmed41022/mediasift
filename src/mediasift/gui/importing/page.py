@@ -38,7 +38,13 @@ from mediasift.gui.importing.text import (
     plan_summary,
 )
 from mediasift.gui.messages import library_text
-from mediasift.gui.organize.model import COLUMNS
+from mediasift.gui.organize.model import (
+    DATE,
+    DATE_SOURCE,
+    DESTINATION,
+    NOTES,
+    SOURCE,
+)
 from mediasift.gui.organize.page import (
     CHECK_DELAY_MS,
     LEFT_OUT_LINES,
@@ -174,10 +180,13 @@ class ImportPage(QWidget):
         self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
+        # The two paths are what a person reads: they share what the other columns leave.
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(True)
-        for column in range(COLUMNS):
-            header.resizeSection(column, 180 if column < 2 else 105)
+        for column in (SOURCE, DESTINATION):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        for column in (DATE, DATE_SOURCE):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.resizeSection(NOTES, 150)
         self.more_label = QLabel("")
         self.more_label.setObjectName("importMore")
         self.more_label.setWordWrap(True)
@@ -336,8 +345,8 @@ class ImportPage(QWidget):
         hidden = len(plan.files) - self.model.rowCount()
         self.more_label.setText(
             tr(
-                "The table shows the first {shown} files; {count} more are not shown and "
-                "will be copied as well.",
+                "The table shows the first {shown} {shown:file|files}; {count} more "
+                "{count:is|are} not shown and will be copied as well.",
                 shown=self.model.limit,
                 count=hidden,
             )

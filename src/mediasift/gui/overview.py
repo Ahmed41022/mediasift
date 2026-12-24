@@ -155,7 +155,7 @@ class OverviewPage(QWidget):
         self.library_label.setText(tr("Library folder: {path}", path=stats.directory))
         self.files_label.setText(
             tr(
-                "{count} files, {size}",
+                "{count} {count:file|files}, {size}",
                 count=stats.present_files,
                 size=human_size(stats.present_bytes),
             )
@@ -176,11 +176,16 @@ class OverviewPage(QWidget):
             if count.searched_at is None:
                 label.setText(tr("not searched yet"))
             elif count.kind == AUDIO_TAGS:  # nothing is freed by a hint
-                label.setText(tr("{groups} groups, only hints", groups=count.groups))
+                label.setText(
+                    tr(
+                        "{groups} {groups:group, only a hint|groups, only hints}",
+                        groups=count.groups,
+                    )
+                )
             else:
                 label.setText(
                     tr(
-                        "{groups} groups, {size} to free",
+                        "{groups} {groups:group|groups}, {size} to free",
                         groups=count.groups,
                         size=human_size(count.reclaimable_bytes),
                     )

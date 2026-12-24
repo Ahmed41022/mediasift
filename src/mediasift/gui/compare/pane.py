@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from mediasift.api import MemberInfo
 from mediasift.gui.compare.picture import PictureView
+from mediasift.gui.flow import ElidedLabel
 from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.reasons import member_reason
 
@@ -86,13 +87,12 @@ class MemberPane(QFrame):
         bold = self.name.font()
         bold.setBold(True)
         self.name.setFont(bold)
-        self.folder = QLabel(isolate_in_rtl(member.path.parent))
+        self.folder = ElidedLabel(member.path.parent)
         self.folder.setObjectName("paneFolder")
         self.folder.setToolTip(isolate_in_rtl(member.path))
-        for label in (self.name, self.folder):
-            # Long names are cut rather than widening the pane; the tooltip and the table
-            # below have them whole.
-            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        # A long name is cut rather than widening the pane, as the folder is in its middle;
+        # the tooltips and the table below have them whole.
+        self.name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.badge = QLabel("")
         self.badge.setObjectName("decisionBadge")
         self.reason = QLabel("")

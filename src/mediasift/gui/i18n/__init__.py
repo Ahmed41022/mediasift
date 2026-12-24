@@ -2,7 +2,12 @@
 
 The English text is the key: ``tr("Scan")``. A translation that is missing falls back to the
 English text, so the window never shows a blank. Placeholders use ``{name}`` and are filled
-from keyword arguments: ``tr("{count} groups", count=3)``.
+from keyword arguments: ``tr("Version {version}", version="1.0")``.
+
+A word that follows a number is written with both its forms, and the number picks one:
+``tr("{count} {count:group|groups}", count=1)`` is "1 group". The first form is for exactly
+one, the second for every other number, and one text may hold several such choices. Arabic
+needs none, as its texts are written as "label: number".
 
 In a right-to-left language every value put into a sentence is isolated (see ``bidi``): a
 path, a size or an English error message inside Arabic text stays in one piece and in its
@@ -15,6 +20,7 @@ This package does not import Qt: the layout direction is set by the window
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 
 from mediasift.gui.i18n import ar, ar_reasons
@@ -52,6 +58,9 @@ RIGHT_TO_LEFT = frozenset({"ar", "fa", "he", "ur"})
 
 # Each language is offered under its own name, so people find theirs whatever is shown now.
 _NAMES = {ENGLISH: "English", ARABIC: "العربية"}
+
+# "{count:file|files}": the name of a number, the word for one, the word for the others.
+_CHOICE = re.compile(r"\{(\w+):([^{}|]*)\|([^{}|]*)\}")
 
 _catalogs: dict[str, Mapping[str, str]] = {ENGLISH: {}}
 _rule_titles: Mapping[str, Mapping[str, str]] = {ARABIC: ar_reasons.RULE_TITLES}
@@ -116,6 +125,14 @@ def mark(text: str) -> str:
     return text
 
 
+def _choose_words(template: str, values: Mapping[str, object]) -> str:
+    """``template`` with each "{name:one|other}" replaced by the word that ``name`` asks for.
+
+    Done before the values are filled in, as an isolated value can no longer be compared.
+    """
+    return _CHOICE.sub(lambda m: m[2] if str(values[m[1]]) == "1" else m[3], template)
+
+
 def tr(text: str, /, **values: object) -> str:
     """``text`` in the current language, with ``values`` filled in."""
     return tr_marked(text, **values)
@@ -126,6 +143,7 @@ def tr_marked(text: str, /, **values: object) -> str:
     template = _catalogs.get(_current, {}).get(text) or text
     if not values:
         return template
+    template = _choose_words(template, values)
     if is_right_to_left():
         values = {name: isolate(value) for name, value in values.items()}
     return template.format(**values)

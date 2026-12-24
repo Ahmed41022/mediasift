@@ -205,7 +205,7 @@ def test_r_marks_remove_and_u_goes_back_to_undecided(
     first, second = group.members[0].path.name, group.members[1].path.name
     now = decisions(stored(qtbot, worker, group.id))
     assert now[second] == ("remove", "user") and now[first] == (None, None)
-    assert fresh.summary.text().startswith("1 groups decided, 1 files to remove")
+    assert fresh.summary.text().startswith("1 group decided, 1 file to remove")
     press(qtbot, fresh, U)
     assert decisions(stored(qtbot, worker, group.id))[second] == ("undecided", "user")
     assert fresh.compare.panes[1].badge.text() == "? Undecided"

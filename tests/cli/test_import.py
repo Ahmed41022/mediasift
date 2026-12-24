@@ -49,7 +49,7 @@ def test_dry_run_changes_nothing_and_says_what_would_happen(
     assert " -> " in result.stdout and "(from " in result.stdout
     assert "in the library already" in result.stdout and "kept from last year.jpg" in result.stdout
     assert "repeat another file of the source" in result.stdout
-    assert "new file(s)" in result.stdout and " in all; " in result.stdout
+    assert "new files" in result.stdout and " in all; " in result.stdout
     assert cli_run.doc("history")["sessions"] == []
 
     document = cli_run.doc("import", str(card.root), str(target), "--template", TEMPLATE)
@@ -97,7 +97,7 @@ def test_running_it_again_copies_nothing(cli_run: Cli, card: Expected, photos: P
     )
     assert files_below(photos) == after_first
     human = cli_run.run("import", str(card.root), str(target), "--template", TEMPLATE)
-    assert "0 new file(s)" in human.stdout and "Nothing was changed" not in human.stderr
+    assert "0 new files" in human.stdout and "Nothing was changed" not in human.stderr
 
 
 def test_undo_brings_the_target_back_and_the_source_never_changes(

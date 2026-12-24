@@ -82,10 +82,12 @@ def group_heading(group: GroupInfo) -> str:
     """How many files, and their size: one size for identical copies, the total otherwise."""
     if group.kind == EXACT:
         return tr(
-            "{count} files, {size} each", count=len(group.members), size=human_size(group.size)
+            "{count} {count:file|files}, {size} each",
+            count=len(group.members),
+            size=human_size(group.size),
         )
     return tr(
-        "{count} files, {size} in all",
+        "{count} {count:file|files}, {size} in all",
         count=len(group.members),
         size=human_size(sum(m.size for m in group.members)),
     )

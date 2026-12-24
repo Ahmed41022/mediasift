@@ -20,6 +20,7 @@ from mediasift.cli.common import (
     show,
 )
 from mediasift.cli.review import KIND_NAMES, TAG_HINT, kind_option
+from mediasift.cli.wording import counted
 
 
 def stats_json(stats: LibraryStats) -> dict[str, Any]:
@@ -62,14 +63,17 @@ def _print_stats(stats: LibraryStats) -> None:
     if last is None:
         out("Last scan: never")
     else:
-        out(f"Last scan: #{last.id} {last.state}, {last.started_at}, {stats.issue_count} problems")
+        problems = counted(stats.issue_count, "problem")
+        out(f"Last scan: #{last.id} {last.state}, {last.started_at}, {problems}")
     for skipped in stats.skipped:
-        out(f"Not readable now: {skipped.files} {skipped.media_type} files ({skipped.reason})")
+        files = counted(skipped.files, f"{skipped.media_type} file")
+        out(f"Not readable now: {files} ({skipped.reason})")
     if stats.exact_run_at is None:
         out("Duplicates: not searched yet (mediasift dupes)")
     else:
         out(
-            f"Duplicates: {stats.groups} groups, {human_size(stats.reclaimable_bytes)} can be "
+            f"Duplicates: {counted(stats.groups, 'group')}, "
+            f"{human_size(stats.reclaimable_bytes)} can be "
             f"freed (searched {stats.exact_run_at})"
         )
 
@@ -119,4 +123,4 @@ def report(csv_file: Path | None, html_file: Path | None, kind: str) -> None:
             if written is not None:
                 say(f"Wrote {show(written)}")
         freed = f"{human_size(summary.reclaimable_bytes)} can be freed"
-        out(f"{summary.groups} groups, {TAG_HINT if chosen == AUDIO_TAGS else freed}.")
+        out(f"{counted(summary.groups, 'group')}, {TAG_HINT if chosen == AUDIO_TAGS else freed}.")

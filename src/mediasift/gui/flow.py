@@ -9,11 +9,25 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QKeyEvent, QKeySequence
-from PySide6.QtWidgets import QLabel, QLayout, QLayoutItem, QMenu, QStyle, QWidget
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
+from PySide6.QtGui import (
+    QContextMenuEvent,
+    QGuiApplication,
+    QKeyEvent,
+    QKeySequence,
+    QResizeEvent,
+)
+from PySide6.QtWidgets import (
+    QLabel,
+    QLayout,
+    QLayoutItem,
+    QMenu,
+    QSizePolicy,
+    QStyle,
+    QWidget,
+)
 
-from mediasift.gui.i18n import tr
+from mediasift.gui.i18n import isolate_in_rtl, tr
 
 LONG_WORD = 24
 """A word this long gets places where a line may break inside it."""
@@ -78,6 +92,50 @@ class WrapLabel(QLabel):
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.addAction(tr("Copy")).triggered.connect(self.copy_selection)
         menu.popup(event.globalPos())
+
+
+class Notice(WrapLabel):
+    """A line that is only there while it says something: an empty label still takes a line
+    and a gap in its layout. Give it to a layout before it has anything to say."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self.hide()
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        # Never shown before it has a parent: that would open it as a window of its own.
+        self.setVisible(bool(text) and self.parentWidget() is not None)
+
+
+class ElidedLabel(QLabel):
+    """A path on one line that loses its middle, not its end, when there is no room: the end is
+    what tells copies in different folders apart. The tooltip should have it whole."""
+
+    def __init__(self, path: object, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._whole = str(path)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._fit()
+
+    @property
+    def whole(self) -> str:
+        """The path as it would read with room for all of it."""
+        return isolate_in_rtl(self._whole)
+
+    def _fit(self) -> None:
+        room = self.contentsRect().width()
+        shown = self.fontMetrics().elidedText(self._whole, Qt.TextElideMode.ElideMiddle, room)
+        self.setText(isolate_in_rtl(shown))
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._fit()
 
 
 class FlowLayout(QLayout):

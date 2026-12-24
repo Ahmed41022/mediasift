@@ -48,7 +48,14 @@ from mediasift.gui.common import describe_error, no_ffmpeg_text
 from mediasift.gui.flow import FlowLayout, WrapLabel
 from mediasift.gui.i18n import isolate_in_rtl, tr
 from mediasift.gui.messages import library_text
-from mediasift.gui.organize.model import COLUMNS, DATE, DATE_SOURCE, PlanModel
+from mediasift.gui.organize.model import (
+    DATE,
+    DATE_SOURCE,
+    DESTINATION,
+    NOTES,
+    SOURCE,
+    PlanModel,
+)
 from mediasift.gui.organize.text import (
     MUSIC_FIELDS,
     TAGS_UNREAD,
@@ -209,10 +216,13 @@ class OrganizePage(QWidget):
         self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
+        # The two paths are what a person reads: they share what the other columns leave.
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(True)
-        for column in range(COLUMNS):
-            header.resizeSection(column, 180 if column < 2 else 105)
+        for column in (SOURCE, DESTINATION):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        for column in (DATE, DATE_SOURCE):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.resizeSection(NOTES, 150)
         self.more_label = QLabel("")
         self.more_label.setObjectName("organizeMore")
         self.more_label.setWordWrap(True)
@@ -394,8 +404,8 @@ class OrganizePage(QWidget):
         hidden = len(moves) - self.model.rowCount()
         self.more_label.setText(
             tr(
-                "The table shows the first {shown} moves; {count} more are not shown and "
-                "will move as well.",
+                "The table shows the first {shown} {shown:move|moves}; {count} more "
+                "{count:is|are} not shown and will move as well.",
                 shown=self.model.limit,
                 count=hidden,
             )

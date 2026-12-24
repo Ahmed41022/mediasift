@@ -124,7 +124,7 @@ def test_english_text_is_left_as_it_is() -> None:
 def test_values_in_an_arabic_sentence_are_isolated() -> None:
     path = "/home/sara/2024/a.jpg"
     assert i18n.tr("Library folder: {path}", path=path) == f"مجلد المكتبة: {FSI}{path}{PDI}"
-    assert i18n.tr("{count} files, {size}", count=3, size="1.5 MiB") == (
+    assert i18n.tr("{count} {count:file|files}, {size}", count=3, size="1.5 MiB") == (
         f"عدد الملفات: {FSI}3{PDI}، الحجم: {FSI}1.5 MiB{PDI}"
     )
     assert i18n.isolate_in_rtl(path) == f"{RLM}{FSI}{path}{PDI}"

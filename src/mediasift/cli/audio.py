@@ -26,6 +26,7 @@ from mediasift.cli.review import (
     print_group,
 )
 from mediasift.cli.videos import tools_missing
+from mediasift.cli.wording import counted, either
 
 _TITLES = {
     SIMILAR_AUDIO: "Copies of one recording:",
@@ -36,18 +37,27 @@ _TITLES = {
 
 def print_summary(found: AudioSummary) -> None:
     out(
-        f"{found.groups} groups of copies and {found.voice_groups} groups of voice notes among "
-        f"{found.files} sound files; {human_size(found.reclaimable_bytes)} could be freed."
+        f"{counted(found.groups, 'group')} of copies and "
+        f"{counted(found.voice_groups, 'group')} of voice notes among "
+        f"{counted(found.files, 'sound file')}; "
+        f"{human_size(found.reclaimable_bytes)} could be freed."
     )
     if found.tag_groups:
-        out(f"{found.tag_groups} groups are only a hint: the same artist and title in the tags.")
+        hint = either(found.tag_groups, "is", "are")
+        out(
+            f"{counted(found.tag_groups, 'group')} {hint} only a hint: "
+            "the same artist and title in the tags."
+        )
     if found.short or found.silent:
         say(
-            f"{found.short + found.silent} files are silent or too short to compare; "
-            "`mediasift dupes` still finds their exact copies."
+            f"{counted(found.short + found.silent, 'file')} "
+            f"{either(found.short + found.silent, 'is', 'are')} silent or too short "
+            "to compare; "
+            "`mediasift dupes` still finds "
+            f"{either(found.short + found.silent, 'its', 'their')} exact copies."
         )
     if found.unreadable:
-        say(f"{found.unreadable} sound files could not be read.")
+        say(f"{counted(found.unreadable, 'sound file')} could not be read.")
 
 
 @click.command(cls=Leaf)
@@ -92,7 +102,7 @@ def audio(limit: int, show_all: bool) -> None:
         )
     else:
         if found.unavailable_reason is not None:
-            tools_missing(found.unavailable_reason, found.unavailable, config, what="sound files")
+            tools_missing(found.unavailable_reason, found.unavailable, config, what="sound file")
         print_summary(found)
         number = 0
         for kind, (picked, _) in listed.items():

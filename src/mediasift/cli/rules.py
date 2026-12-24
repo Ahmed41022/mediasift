@@ -21,6 +21,7 @@ from mediasift.api import (
 from mediasift.cli.common import Leaf, emit_json, env_of, open_library, out, say, show
 from mediasift.cli.progress import job_context
 from mediasift.cli.review import KIND_NAMES, cancelled, fields_of
+from mediasift.cli.wording import counted, either
 from mediasift.core import paths
 
 KIND_TITLES = {
@@ -171,13 +172,16 @@ def _preview(kind: str, changes: RuleChanges, reset: bool) -> None:
         emit_json("rules", {"saved": False, "preview": preview_json(found)})
         return
     out(
-        f"{found.changed} of {found.groups} groups would keep another file"
+        f"{found.changed} of {counted(found.groups, 'group')} would keep another file"
         + (f", {found.other_changes} more would change in part." if found.other_changes else ".")
     )
     if found.yours:
-        out(f"{found.yours} stay as they are because you decided them.")
+        stay = either(found.yours, "stays as it is", "stay as they are")
+        them = either(found.yours, "it", "them")
+        out(f"{found.yours} {stay} because you decided {them}.")
     if found.unsuggested:
-        out(f"{found.unsuggested} have no suggestion yet to compare with.")
+        have = either(found.unsuggested, "has", "have")
+        out(f"{found.unsuggested} {have} no suggestion yet to compare with.")
     for example in found.examples[:SHOWN_EXAMPLES]:
         out(f"  #{example.group_id}")
         out(f"    now   {_file_line(example.now)}")

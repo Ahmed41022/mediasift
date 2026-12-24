@@ -107,7 +107,7 @@ def test_audio_json_has_the_three_kinds_in_one_list(cli_run: Cli, scanned: Path)
 @needs_ffmpeg
 def test_audio_table_sets_the_hints_apart(cli_run: Cli, scanned: Path) -> None:
     text = cli_run.run("audio").stdout
-    head = "4 groups of copies and 1 groups of voice notes among 13 sound files; "
+    head = "4 groups of copies and 1 group of voice notes among 13 sound files; "
     assert text.startswith(head) and "could be freed" in text.splitlines()[0]
     copies, rest = text.split("Copies of voice notes:")
     voice, hints = rest.split("Only a hint, never removed by itself:")
@@ -133,7 +133,7 @@ def test_an_unreadable_sound_file_exits_with_3(cli_run: Cli, tmp_path: Path) -> 
     (folder / "broken.mp3").write_bytes(b"not a song " * 200)
     cli_run.run("scan", str(folder))
     result = cli_run.run("audio", code=3)
-    assert "1 sound files could not be read." in result.stderr
+    assert "1 sound file could not be read." in result.stderr
 
 
 # --------------------------------------------------------------------------- review, apply
@@ -186,7 +186,7 @@ def test_nothing_is_ever_suggested_for_tag_hints(cli_run: Cli, scanned: Path) ->
     before = files_below(scanned)
     cli_run.run("audio")
     text = cli_run.run("review", "--kind", "tags", "--auto").stdout
-    assert "nothing is suggested for them" in text and HINT in text
+    assert "nothing is suggested for it" in text and HINT in text
     assert "remove [" not in text and "KEEP" not in text
     document = cli_run.doc("review", "--kind", "audio_tags", "--auto")
     assert (document["suggested"]["keep"], document["suggested"]["remove"]) == (0, 0)
@@ -200,7 +200,7 @@ def test_nothing_is_ever_suggested_for_tag_hints(cli_run: Cli, scanned: Path) ->
     choices = [(STUDIO, "keep"), (CONCERT, "remove")]
     flags = [x for rel, c in choices for x in ("--set", group, str(files[rel]["id"]), c)]
     cli_run.run("review", "--kind", "tags", *flags)
-    assert "Moved 1 of 1 files" in cli_run.run("apply", "--kind", "tags", "--yes").stdout
+    assert "Moved 1 of 1 file" in cli_run.run("apply", "--kind", "tags", "--yes").stdout
     cli_run.run("undo")
     assert files_below(scanned) == before
 
@@ -213,7 +213,7 @@ def test_reports_of_the_sound_kinds(cli_run: Cli, scanned: Path, tmp_path: Path)
     cli_run.run("report", "--kind", "audio", "--csv", str(tmp_path / "a.csv"))
     assert SONG_TAGS["artist"] in (tmp_path / "a.csv").read_text(encoding="utf-8-sig")
     done = cli_run.run("report", "--kind", "tags", "--html", str(tmp_path / "t.html"))
-    assert done.stdout == f"1 groups, {HINT}.\n"
+    assert done.stdout == f"1 group, {HINT}.\n"
     assert HINT_TAGS["title"] in (tmp_path / "t.html").read_text(encoding="utf-8")
 
 
@@ -227,9 +227,9 @@ def test_music_dry_run_then_yes_then_undo(cli_run: Cli, scanned: Path) -> None:
     result = cli_run.run("music", str(target))
     song = Path("فيروز") / "القدس في البال" / "01 زهرة المدائن.flac"
     assert f"{scanned / FLAC} -> {target / song}" in result.stdout
-    assert "9 file(s) stay: they have no artist, album and title" in result.stdout
-    assert "1 folder(s) where covers, lyrics or playlists stay behind" in result.stdout
-    assert "4 file(s) would move into 2 folder(s); 0 in place, 9 left" in result.stdout
+    assert "9 files stay: they have no artist, album and title" in result.stdout
+    assert "1 folder where covers, lyrics or playlists stays behind" in result.stdout
+    assert "4 files would move into 2 folders; 0 in place, 9 left" in result.stdout
     assert "('' -> '')" not in result.stdout
     assert "Nothing was changed." in result.stderr
     assert everything_below(scanned) == everything
@@ -295,9 +295,9 @@ def test_without_ffmpeg_the_commands_say_what_to_do_and_exit_0(
     cli_run.run("scan", str(folder))
     for command in (["audio"], ["tags"], ["music", str(folder / "Sorted")]):
         result = cli_run.run(*command)
-        assert "1 sound files were not read: ffmpeg was not found at" in result.stderr
+        assert "1 sound file was not read: ffmpeg was not found at" in result.stderr
         assert "Install ffmpeg, or set [tools] ffmpeg and ffprobe in" in result.stderr
-    assert "1 file(s) stay: their tags could not be read." in result.stdout
+    assert "1 file stays: its tags could not be read." in result.stdout
     document = cli_run.doc("audio")
     assert document["groups"] == [] and document["audio"]["unavailable"] == 1
-    assert "Not readable now: 1 audio files" in cli_run.run("stats").stdout
+    assert "Not readable now: 1 audio file" in cli_run.run("stats").stdout

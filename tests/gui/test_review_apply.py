@@ -189,7 +189,7 @@ def test_the_preview_lists_what_is_left_alone(
     qtbot.waitUntil(lambda: suggested.tally is not None, timeout=WAIT_MS)
     preview(qtbot, suggested)
     text = suggested.preview.toPlainText()
-    assert "1 groups are left alone" in text and "Warnings:" in text
+    assert "1 group is left alone" in text and "Warnings:" in text
     assert all(str(m.path) not in text.split("Warnings:")[0] for m in group.members)
 
 

@@ -29,6 +29,7 @@ from mediasift.api import (
 from mediasift.cli.actions import print_problems, result_json
 from mediasift.cli.common import Leaf, emit_json, env_of, finish, iso, open_library, out, say, show
 from mediasift.cli.progress import job_context
+from mediasift.cli.wording import counted, either
 
 SHOWN_FILES = 50
 
@@ -107,19 +108,21 @@ def print_plan(plan: OrganizePlanInfo) -> None:
     if len(moves) > SHOWN_FILES:
         out(f"  ... and {len(moves) - SHOWN_FILES} more (use --json for all)")
     if plan.in_place:
-        out(f"{len(plan.in_place)} file(s) are in place already:")
+        are = either(len(plan.in_place), "is", "are")
+        out(f"{counted(len(plan.in_place), 'file')} {are} in place already:")
         for file in plan.in_place[:SHOWN_FILES]:
             out(f"  {show(file.path)}")
         if len(plan.in_place) > SHOWN_FILES:
             out(f"  ... and {len(plan.in_place) - SHOWN_FILES} more")
     if plan.refused:
-        out(f"{len(plan.refused)} file(s) will not be moved:")
+        out(f"{counted(len(plan.refused), 'file')} will not be moved:")
         for refusal in plan.refused[:SHOWN_FILES]:
             out(f"  {show(refusal.path)}: {refusal.message} ({refusal.code})")
         if len(plan.refused) > SHOWN_FILES:
             out(f"  ... and {len(plan.refused) - SHOWN_FILES} more")
     out(
-        f"{len(moves)} file(s) would move into {folder_count(moves)} folder(s); "
+        f"{counted(len(moves), 'file')} would move into "
+        f"{counted(folder_count(moves), 'folder')}; "
         f"{len(plan.in_place)} in place, {len(plan.refused)} refused."
     )
 
@@ -136,10 +139,13 @@ def outcome_json(applied: OrganizeInfo) -> dict[str, Any]:
 
 
 def print_outcome(info: OrganizeInfo) -> None:
-    out(f"Moved {info.count(DONE)} of {len(info.results)} files (session {info.session_id}).")
+    out(
+        f"Moved {info.count(DONE)} of {counted(len(info.results), 'file')} "
+        f"(session {info.session_id})."
+    )
     if info.copied:
         say(
-            f"{info.copied} file(s) went to another drive: copied and checked, "
+            f"{counted(info.copied, 'file')} went to another drive: copied and checked, "
             "the original is in quarantine."
         )
     print_problems(info.results, info.problems)

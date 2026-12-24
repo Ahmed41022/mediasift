@@ -29,6 +29,7 @@ from mediasift.api import (
 from mediasift.cli.actions import print_problems, result_json
 from mediasift.cli.common import Leaf, emit_json, env_of, finish, iso, open_library, out, say, show
 from mediasift.cli.progress import job_context
+from mediasift.cli.wording import counted, either
 
 SHOWN_FILES = 50
 
@@ -158,22 +159,40 @@ def print_plan(plan: ImportPlanInfo, size: int) -> None:
         out(f"  ... and {len(plan.files) - SHOWN_FILES} more (use --json for all)")
     in_library = [k for k in plan.known if k.code == "in_library"]
     in_source = [k for k in plan.known if k.code != "in_library"]
-    print_known(f"{len(in_library)} file(s) are in the library already (not copied):", in_library)
-    print_known(f"{len(in_source)} file(s) repeat another file of the source:", in_source)
-    print_refusals(f"{len(not_walked(plan))} folder(s) were not looked into:", not_walked(plan))
-    print_refusals(f"{len(refusals(plan))} file(s) will not be copied:", refusals(plan))
+    print_known(
+        f"{counted(len(in_library), 'file')} {either(len(in_library), 'is', 'are')} "
+        "in the library already (not copied):",
+        in_library,
+    )
+    print_known(
+        f"{counted(len(in_source), 'file')} {either(len(in_source), 'repeats', 'repeat')} "
+        "another file of the source:",
+        in_source,
+    )
+    print_refusals(
+        f"{counted(len(not_walked(plan)), 'folder')} "
+        f"{either(len(not_walked(plan)), 'was', 'were')} not looked into:",
+        not_walked(plan),
+    )
+    print_refusals(f"{counted(len(refusals(plan)), 'file')} will not be copied:", refusals(plan))
     out(
-        f"{len(plan.files)} new file(s), {human_size(size)} in all; "
+        f"{counted(len(plan.files), 'new file')}, {human_size(size)} in all; "
         f"{len(plan.known)} known, {len(refusals(plan))} refused."
     )
 
 
 def print_outcome(info: ImportInfo) -> None:
-    out(f"Copied {info.count(DONE)} of {len(info.results)} files (session {info.session_id}).")
+    out(
+        f"Copied {info.count(DONE)} of {counted(len(info.results), 'file')} "
+        f"(session {info.session_id})."
+    )
     if info.stopped:
         say(f"The import stopped: {info.stopped}")
     if info.not_reached:
-        say(f"{info.not_reached} file(s) were not reached. Run the same command again to go on.")
+        say(
+            f"{counted(info.not_reached, 'file')} {either(info.not_reached, 'was', 'were')} "
+            "not reached. Run the same command again to go on."
+        )
     print_problems(info.results, info.problems)
     if info.count(DONE):
         say("Run `mediasift undo` to take the copies back (the source is never changed).")
