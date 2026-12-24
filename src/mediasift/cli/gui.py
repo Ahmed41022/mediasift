@@ -24,11 +24,13 @@ LANGUAGES = ("ar", "en")
 @click.pass_context
 def gui(ctx: click.Context, language: str | None) -> None:
     """Open the window to review groups with pictures side by side."""
+    # Loaded by name: the command line must not depend on the window's libraries.
+    start = importlib.import_module("mediasift.gui.start")
     try:
-        # Loaded by name: the command line must not depend on the window's libraries.
-        app = importlib.import_module("mediasift.gui.app")
-    except ImportError as exc:
-        say(f"error: the window needs PySide6 ({exc})")
-        say("install it with: pip install 'mediasift[gui]'")
-        ctx.exit(int(ExitCode.FAILURE))
-    ctx.exit(int(app.run(env_of(ctx).library, language=language)))
+        code = start.open_window(env_of(ctx).library, language)
+    except Exception as exc:
+        if env_of(ctx).debug:
+            raise
+        say(f"error: {start.why_no_window(exc)}")
+        code = ExitCode.FAILURE
+    ctx.exit(int(code))

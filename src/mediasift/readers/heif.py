@@ -40,7 +40,7 @@ from mediasift.readers.image import (
 )
 
 EXTENSIONS = frozenset({".heic", ".heif", ".hif"})
-_LIBRARIES = ("pi_heif", "pillow_heif")
+LIBRARIES = ("pi_heif", "pillow_heif")
 _MAX_META_BYTES = 16 * 1024 * 1024
 _TRANSFORM_BOXES = (b"irot", b"imir")
 
@@ -49,7 +49,7 @@ def _import_library() -> ModuleType | None:
     """Import the first available HEIF library, or None. Never raises."""
     import importlib
 
-    for name in _LIBRARIES:
+    for name in LIBRARIES:
         try:
             return importlib.import_module(name)
         except Exception:  # noqa: BLE001 - a broken native library must read as "missing"
@@ -189,7 +189,7 @@ class HeifReader:
         lib = _import_library()
         if lib is None:
             raise ReaderError(
-                "HEIC support needs the optional package pi-heif (pip install mediasift[heic])",
+                "HEIC support needs the optional package pi-heif (pip install pi-heif)",
                 kind="unsupported",
             )
         return lib

@@ -71,3 +71,60 @@ def test_layering(path: Path) -> None:
         assert LAYER[target] < LAYER[part], f"{path}: {part} must not import {target}"
         if part in INTERFACES:
             assert target in INTERFACE_MAY_USE, f"{path}: interfaces use mediasift.api only"
+
+
+STARTS_PROGRAMS = {
+    "subprocess": {"run", "Popen", "call", "check_call", "check_output"},
+    "os": {"posix_spawn", "posix_spawnp"},
+}
+# These cannot be given an environment, or not in a way this test could see.
+NEVER_USED = {
+    "subprocess": {"getoutput", "getstatusoutput"},
+    "os": {"system", "popen", "startfile"},
+}
+
+
+def unclean_starts(tree: ast.AST) -> list[str]:
+    """Programs that ``tree`` starts without ``env=child_environment()``, by line."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            found.append(f"line {node.lineno}: write subprocess.run, so that this test sees it")
+        if isinstance(node, ast.Name) and node.id == "QProcess":
+            found.append(f"line {node.lineno}: QProcess")
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        owner, name = ast.unparse(node.func.value), node.func.attr
+        given = [ast.unparse(k.value) for k in node.keywords if k.arg == "env"]
+        if name in NEVER_USED.get(owner, ()) or (owner == "os" and name.startswith("spawn")):
+            found.append(f"line {node.lineno}: {owner}.{name}")
+        if name in STARTS_PROGRAMS.get(owner, ()) and given != ["child_environment()"]:
+            found.append(f"line {node.lineno}: {owner}.{name} without env=child_environment()")
+    return found
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.relative_to(SRC).as_posix())
+def test_programs_are_started_with_a_clean_environment(path: Path) -> None:
+    """In the packaged program ffmpeg would otherwise load our libraries (``core.bundle``)."""
+    assert unclean_starts(ast.parse(path.read_text(encoding="utf-8"))) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "subprocess.run(['ffmpeg'])",
+        "subprocess.Popen(['ffmpeg'], env=os.environ)",
+        "from subprocess import run",
+        "os.system('ffmpeg')",
+        "os.spawnv(os.P_WAIT, 'ffmpeg', [])",
+        "QProcess().start('ffmpeg')",
+    ],
+)
+def test_an_unclean_start_is_noticed(code: str) -> None:
+    assert unclean_starts(ast.parse(code))
+
+
+def test_somewhere_programs_are_started() -> None:
+    """Else the test above could look for the wrong thing."""
+    text = "\n".join(path.read_text(encoding="utf-8") for path in FILES)
+    assert text.count("env=child_environment()") >= 4

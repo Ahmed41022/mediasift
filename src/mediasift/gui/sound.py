@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from mediasift.api import MediaSiftError, open_pcm
+from mediasift.core.bundle import child_environment
 
 log = logging.getLogger(__name__)
 
@@ -188,7 +189,12 @@ def _takes_raw(name: str, path: str) -> bool:
         return True
     try:
         told = subprocess.run(
-            [path, "--help"], capture_output=True, timeout=2, stdin=subprocess.DEVNULL, check=False
+            [path, "--help"],
+            capture_output=True,
+            timeout=2,
+            stdin=subprocess.DEVNULL,
+            env=child_environment(),
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -237,6 +243,7 @@ class PipeOutput(SilentOutput):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=child_environment(),
                 bufsize=0,
                 start_new_session=True,
             )
@@ -504,6 +511,19 @@ class WaveOut:
 def default_output() -> Output:
     """The output for this system. Nothing is opened by making it."""
     return WaveOut() if sys.platform == "win32" else PipeOutput()
+
+
+def how_played() -> str | None:
+    """How sound is played here, for people; None when it cannot be. Opens no device."""
+    output = default_output()
+    if not output.available():
+        return None
+    if not isinstance(output, PipeOutput):
+        return "Windows (waveOut)"
+    try:
+        return output.command(RATE, CHANNELS)[0]
+    except SoundError:
+        return None
 
 
 # --------------------------------------------------------------------------- playing

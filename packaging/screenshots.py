@@ -57,7 +57,8 @@ from mediasift.gui.app import application
 from mediasift.gui.main_window import HISTORY, OVERVIEW, PHONE, MainWindow, use_language
 from mediasift.gui.phone import network
 from mediasift.gui.worker import LibraryWorker
-from mediasift.web.server import PairingCode, PhoneServer
+from mediasift.web import PairingCode
+from mediasift.web.server import PhoneServer
 
 WINDOW = (1200, 760)
 PICTURE = (1600, 1200)
@@ -74,7 +75,9 @@ def _sky(top: str, bottom: str, size: tuple[int, int]) -> Image.Image:
     return Image.composite(Image.new("RGB", size, bottom), Image.new("RGB", size, top), ramp)
 
 
-def _hills(draw: ImageDraw.ImageDraw, size: tuple[int, int], base: float, colour: str, seed: int):
+def _hills(
+    draw: ImageDraw.ImageDraw, size: tuple[int, int], base: float, colour: str, seed: int
+) -> None:
     width, height = size
     rng = random.Random(seed)
     heights = [base + rng.uniform(-0.09, 0.09) for _ in range(9)]

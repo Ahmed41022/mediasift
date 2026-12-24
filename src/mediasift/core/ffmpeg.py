@@ -43,6 +43,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Protocol
 
+from mediasift.core.bundle import child_environment
 from mediasift.core.errors import JobCancelled, ReaderError
 from mediasift.core.paths import fs_path
 
@@ -51,6 +52,9 @@ PROBE_TIMEOUT = 30.0
 
 FRAME_TIMEOUT = 60.0
 """Seconds to seek to and decode one picture (a poster frame for thumbnails)."""
+
+VERSION_TIMEOUT = 20.0
+"""Seconds a tool may take to say its version: a virus scanner may look at it first."""
 
 DECODE_TIMEOUT_BASE = 60.0
 DECODE_TIMEOUT_PER_SECOND = 2.0
@@ -385,6 +389,7 @@ def _start(cmd: Sequence[str]) -> tuple[subprocess.Popen[bytes], _Family | None]
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=child_environment(),
             creationflags=subprocess.CREATE_NO_WINDOW | _CREATE_SUSPENDED,
         )
         return process, _in_a_job(process)
@@ -393,6 +398,7 @@ def _start(cmd: Sequence[str]) -> tuple[subprocess.Popen[bytes], _Family | None]
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=child_environment(),
         start_new_session=True,
     )
     return process, None
@@ -416,6 +422,7 @@ def _kill(process: subprocess.Popen[bytes], family: _Family | None = None) -> No
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=child_environment(),
                 creationflags=subprocess.CREATE_NO_WINDOW,
                 timeout=10,
                 check=False,
@@ -519,6 +526,26 @@ def _run(
     finally:
         blocks.close()
     return bytes(output)
+
+
+def version(tool: Path) -> str:
+    """The version ``tool`` gives, by starting it. ``ReaderError`` when it does not run."""
+
+    def failed(code: int, stderr: str) -> ReaderError:
+        return ReaderError(stderr or f"it ended with code {code}", kind="unavailable")
+
+    answer = _run(
+        [str(tool), "-version"],
+        timeout=VERSION_TIMEOUT,
+        cancelled=None,
+        what=tool.name,
+        failed=failed,
+        limit=PROBE_OUTPUT_LIMIT,
+    )
+    found = re.match(rb"\S+ version (\S+)", answer)
+    if found is None:
+        raise ReaderError("it does not answer as FFmpeg does", kind="unavailable")
+    return found[1].decode("ascii", errors="replace")
 
 
 # --------------------------------------------------------------------------- inputs and errors

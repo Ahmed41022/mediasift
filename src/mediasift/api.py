@@ -28,7 +28,7 @@ from mediasift.actions.recovery import recover
 from mediasift.actions.retag import RetagReport, TagEdit, plan_retag, retag_files
 from mediasift.actions.undo import UndoReport
 from mediasift.actions.undo import undo as undo_session
-from mediasift.core import ffmpeg, paths, storage
+from mediasift.core import ffmpeg, installation, paths, storage
 from mediasift.core.config import Settings, config_path, library_dir, load_settings
 from mediasift.core.errors import (
     ActionError,
@@ -41,6 +41,7 @@ from mediasift.core.errors import (
     ReaderError,
     SafetyError,
 )
+from mediasift.core.installation import Installation, PartInfo
 from mediasift.core.log import close_logging, set_up_logging
 from mediasift.core.plugins import Reader
 from mediasift.core.types import (
@@ -124,6 +125,7 @@ from mediasift.organize.music import (
 )
 from mediasift.organize.plan import OrganizePlan, chosen_roots, organize_plan
 from mediasift.organize.templates import DEFAULT_TEMPLATE, Template
+from mediasift.readers import heif, raw
 from mediasift.readers.registry import default_readers, reader_for
 from mediasift.report import ReportGroup, ReportMember, human_size, write_csv, write_html
 from mediasift.scan.scanner import Scanner, ScanResult
@@ -146,6 +148,7 @@ __all__ = [
     "GroupInfo",
     "GroupPage",
     "ImageData",
+    "Installation",
     "IssueInfo",
     "JobCancelled",
     "JobContext",
@@ -157,6 +160,7 @@ __all__ = [
     "MediaSiftError",
     "MemberInfo",
     "PageCursor",
+    "PartInfo",
     "Progress",
     "ReaderError",
     "ReportSummary",
@@ -191,6 +195,7 @@ __all__ = [
     "codec_text",
     "ffmpeg_problem",
     "human_size",
+    "installation_info",
     "leaves_nothing",
     "load_image",
     "load_jpeg",
@@ -1252,6 +1257,40 @@ def ffmpeg_problem() -> str | None:
     except Exception as exc:  # noqa: BLE001 - only an explanation for people
         return str(exc) or "ffmpeg cannot be used"
     return problem or "ffmpeg cannot be used"
+
+
+def installation_info(library: str | Path | None = None) -> Installation:
+    """What this copy of MediaSift can do, and which library folder it would use.
+
+    Reads the settings of that library and starts ffmpeg to ask for its version; nothing is
+    created, opened or changed. Window and sound are not among the parts: only the window's own
+    code knows them. A part that does not work is said in its ``state``, never raised.
+    """
+    folder = library_dir(library)
+    parts = [
+        installation.library_part(
+            "heic",
+            "HEIC pictures",
+            heif.LIBRARIES,
+            lambda lib: f"libheif {lib.libheif_version()}",
+        ),
+        installation.library_part(
+            "raw",
+            "RAW pictures",
+            raw.LIBRARIES,
+            lambda lib: "LibRaw " + ".".join(str(number) for number in lib.libraw_version),
+        ),
+    ]
+    try:
+        settings = load_settings(config_path(folder))
+    except ConfigError as exc:
+        settings = Settings()
+        advice = "Correct the file, or remove it to go back to the defaults."
+        parts.append(
+            PartInfo("settings", "Settings", installation.BROKEN, detail=str(exc), advice=advice)
+        )
+    parts.extend(installation.tool_parts(settings.tools.ffmpeg, settings.tools.ffprobe))
+    return installation.describe(folder, parts)
 
 
 class Library:

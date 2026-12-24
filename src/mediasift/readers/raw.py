@@ -46,6 +46,7 @@ from mediasift.readers.image import (
 )
 
 EXTENSIONS = RAW_EXTENSIONS
+LIBRARIES = ("rawpy",)
 
 # LibRaw's "flip" (0 none, 3 turn 180, 5 turn 90 counter-clockwise, 6 turn 90 clockwise)
 # written as the EXIF orientation that means the same.
@@ -87,7 +88,7 @@ def _import_rawpy() -> ModuleType | None:
     global _started
     with _LIBRAW:
         try:
-            lib = importlib.import_module("rawpy")
+            lib = importlib.import_module(LIBRARIES[0])
         except Exception:  # noqa: BLE001 - a broken native library must read as "missing"
             return None
         if not _started:
@@ -331,7 +332,7 @@ class RawReader:
         lib = _import_rawpy()
         if lib is None:
             raise ReaderError(
-                "RAW support needs the optional package rawpy (pip install mediasift[raw])",
+                "RAW support needs the optional package rawpy (pip install rawpy)",
                 kind="unsupported",
             )
         return lib

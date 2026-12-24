@@ -11,6 +11,7 @@ from mediasift.api import ExitCode, MediaSiftError
 from mediasift.cli.actions import apply, history, undo
 from mediasift.cli.audio import audio
 from mediasift.cli.common import Env, configure_logging, emit_json, env_of, prepare_streams, say
+from mediasift.cli.doctor import doctor
 from mediasift.cli.dupes import dupes
 from mediasift.cli.gui import gui
 from mediasift.cli.importing import import_command
@@ -22,6 +23,7 @@ from mediasift.cli.rules import rules
 from mediasift.cli.scan import scan
 from mediasift.cli.stats import report, stats
 from mediasift.cli.videos import clips, videos
+from mediasift.core.bundle import prepare
 
 
 class MediaSiftGroup(click.Group):
@@ -95,8 +97,10 @@ cli.add_command(import_command)
 cli.add_command(stats)
 cli.add_command(report)
 cli.add_command(gui)
+cli.add_command(doctor)
 
 
 def main() -> None:
     """Run the command line."""
+    prepare()
     cli()

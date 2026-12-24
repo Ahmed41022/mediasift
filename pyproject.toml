@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mediasift"
-version = "0.1.0.dev0"
+dynamic = ["version"]
 description = "Find duplicate photos, videos and audio, and clean up safely: nothing is ever deleted directly."
 readme = "README.md"
 license = "MIT"
@@ -37,13 +37,19 @@ dev = [
 [project.scripts]
 mediasift = "mediasift.cli.main:main"
 
+[project.gui-scripts]
+mediasift-window = "mediasift.gui.start:main"
+
+[tool.hatch.version]
+path = "src/mediasift/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/mediasift"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "packaging"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "PTH", "RUF", "S110", "BLE"]
@@ -56,14 +62,19 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 "tests/*" = ["PTH"]
 
 [tool.mypy]
-packages = ["mediasift"]
-mypy_path = "src"
+# "packaging" holds scripts, not a package: each is a module of its own.
+files = ["src/mediasift", "packaging"]
+mypy_path = "src:."
 strict = true
 warn_unreachable = false
 
 [[tool.mypy.overrides]]
 module = ["send2trash.*", "pi_heif.*", "pillow_heif.*", "rawpy.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"] # packaging/smoke.py takes its media from there
+follow_imports = "silent"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

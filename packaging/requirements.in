@@ -1,0 +1,3 @@
+# What goes into the package besides the dependencies in pyproject.toml. How to pin again:
+# see the first lines of requirements.txt.
+pyinstaller>=6.22,<7

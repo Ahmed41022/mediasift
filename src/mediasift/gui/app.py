@@ -1,21 +1,37 @@
-"""Start the window: ``mediasift gui`` or ``python -m mediasift.gui``."""
+"""The window as a program: one QApplication, one library, until it is closed.
+
+``mediasift.gui.start`` calls it, and tells the user when even this module cannot be loaded.
+"""
 
 from __future__ import annotations
 
+import ctypes
 import sys
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 
-from PySide6.QtCore import QLocale
+from PySide6.QtCore import QLocale, QMessageLogContext, QtMsgType, qInstallMessageHandler
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from mediasift import __version__
 from mediasift.api import ExitCode, MediaSiftError
-from mediasift.gui import i18n
+from mediasift.core.bundle import bundled
+from mediasift.gui import i18n, start
 from mediasift.gui.common import describe_error
 from mediasift.gui.i18n import tr
 from mediasift.gui.images import collecting_on_this_thread
 from mediasift.gui.main_window import MainWindow, use_language
 from mediasift.gui.worker import LibraryWorker
+
+DESKTOP_FILE = "mediasift"
+"""Name of the desktop file on Linux, by which a desktop finds the icon of the window."""
+
+
+_NO_PLATFORM = (
+    "Could not find the Qt platform plugin",
+    "Could not load the Qt platform plugin",
+)
 
 
 def application(argv: Sequence[str] | None = None) -> QApplication:
@@ -23,10 +39,42 @@ def application(argv: Sequence[str] | None = None) -> QApplication:
     existing = QApplication.instance()
     if isinstance(existing, QApplication):
         return existing
-    app = QApplication(list(argv) if argv is not None else sys.argv[:1])
+    heard = qInstallMessageHandler(_say_last_words)
+    try:
+        app = QApplication(list(argv) if argv is not None else sys.argv[:1])
+    finally:
+        qInstallMessageHandler(heard)
     app.setApplicationName("MediaSift")
     app.setOrganizationName("MediaSift")
+    app.setApplicationVersion(__version__)
+    app.setDesktopFileName(DESKTOP_FILE)
+    _own_taskbar_button()
     return app
+
+
+def _say_last_words(kind: QtMsgType, _context: QMessageLogContext, text: str | None) -> None:
+    """Qt ends the program at once when it finds no way to show windows here, such as a missing
+    library of the desktop on Linux. Say why first: there is no window to say it in.
+
+    On Windows Qt opens a box of its own before its last words, also where nobody can close it.
+    There is only one kind of platform there, so its first complaint is the end as well.
+    """
+    ended = sys.platform == "win32" and str(text).startswith(_NO_PLATFORM)
+    if kind == QtMsgType.QtFatalMsg or ended:
+        start.give_up(f"The window cannot be opened: {text}")
+    elif text:
+        print(text, file=sys.stderr)
+
+
+def _own_taskbar_button() -> None:
+    """Keep the window apart from other Python programs on the taskbar of Windows.
+
+    The packaged program is one of its own already. An id there would even part it from its
+    shortcuts, which know the program only by its file.
+    """
+    if sys.platform == "win32" and not bundled():
+        with suppress(OSError, AttributeError):
+            ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID("MediaSift.Window")
 
 
 def system_language() -> str:
@@ -70,11 +118,3 @@ def run(
         code = app.exec()
     worker.close()
     return failure[0] if failure else int(code)
-
-
-def main() -> None:
-    sys.exit(run())
-
-
-if __name__ == "__main__":
-    main()

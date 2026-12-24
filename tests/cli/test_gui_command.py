@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import types
 from pathlib import Path
 
@@ -54,16 +55,41 @@ def test_gui_refuses_an_unknown_language(cli_run: Cli) -> None:
     assert "--language" in result.stderr
 
 
-def test_gui_without_pyside_says_how_to_install(
-    cli_run: Cli, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    real = importlib.import_module
+def failing(monkeypatch: pytest.MonkeyPatch, problem: Exception, *, pyside: bool) -> None:
+    real, real_spec = importlib.import_module, importlib.util.find_spec
 
     def load(name: str) -> object:
         if name == "mediasift.gui.app":
-            raise ImportError("No module named 'PySide6'")
+            raise problem
         return real(name)
 
+    def spec(name: str, *rest: object) -> object:
+        if name == "PySide6":
+            return object() if pyside else None
+        return real_spec(name, *rest)  # type: ignore[arg-type]
+
     monkeypatch.setattr(importlib, "import_module", load)
-    result = cli_run.run("gui", code=1)
-    assert "mediasift[gui]" in result.stderr
+    monkeypatch.setattr(importlib.util, "find_spec", spec)
+
+
+def test_gui_without_pyside_says_how_to_install(
+    cli_run: Cli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failing(monkeypatch, ModuleNotFoundError("No module named 'PySide6'"), pyside=False)
+    assert "PySide6-Essentials" in cli_run.run("gui", code=1).stderr
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        ImportError("cannot import name 'QtNetwork' from 'PySide6'"),
+        ImportError("libEGL.so.1: cannot open shared object file: No such file or directory"),
+        RuntimeError("something else"),
+    ],
+)
+def test_any_other_error_is_not_blamed_on_pyside(
+    cli_run: Cli, monkeypatch: pytest.MonkeyPatch, problem: Exception
+) -> None:
+    failing(monkeypatch, problem, pyside=True)
+    said = cli_run.run("gui", code=1).stderr
+    assert "PySide6-Essentials" not in said and str(problem) in said
