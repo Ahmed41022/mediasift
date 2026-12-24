@@ -144,3 +144,23 @@ Needs a phone in the same Wi-Fi as the PC, at home. Use a library whose groups y
 6. "Disconnect" on the PC: the phone is back at the code. "Turn off": the page is gone from the phone, and opens no more. Close the window with a phone connected: it closes within a few seconds.
 7. The same with the hotspot of the PC (Windows: Settings, Network and internet, Mobile hotspot) and the phone in it.
 8. With an iPhone and an Android phone, if you have both. Write phone, browser, network, and anything slow, wrong or hard to read here.
+
+## G12: installing on a clean PC (phase 12)
+
+Status: **pending manual test**
+
+Needs a Windows PC (10 or 11) that has never had Python or MediaSift, or a fresh virtual machine or Windows Sandbox, and a Linux desktop if you have one. Take the files from a draft release, or from the artifacts of a run of "Release" started by hand on GitHub. Use made-up or copied pictures.
+
+1. Download the installer with the browser of that PC. Windows will warn that it does not know it. Follow README: compare the SHA-256, then "More info", "Run anyway". Note the exact words, and whether the browser or the virus scanner says something as well.
+2. Install with the settings as they are: no question for an administrator. Read every page in English, then once in Arabic: right to left, nothing cut, natural Arabic?
+3. Start it from the Start menu: how long does the first start take? The icon is right in the Start menu, on the taskbar and in the window. Add a folder, scan, find similar pictures (some HEIC and RAW among them), suggest, apply, undo.
+4. Open Similar videos without ffmpeg: is it clear what to do? Do what it says (`winget install Gyan.FFmpeg`), start MediaSift again: videos work.
+5. Turn on the Phone page: Windows now asks about "MediaSift". Allow private networks only.
+6. Open "About", then the notices: can they be read?
+7. Install again with "add to the PATH" ticked, with the window still open: it asks you to close it. Then `mediasift doctor` in a new terminal says that everything is there.
+8. Uninstall from the Settings of Windows: it says what stays. The Start menu entry is gone; `%LOCALAPPDATA%\mediasift` and the quarantine folders are still there. Install again: your library is there again.
+9. At 125 and 150 percent scaling, and on a small laptop screen: every page fits.
+10. On Linux: the AppImage starts by a double click after it was allowed to run, with the right icon; `./MediaSift-...AppImage doctor` finds the system's ffmpeg and a program that plays sound. Note the distribution and whether FUSE was missing.
+11. Write the systems, times, warnings and anything odd here.
+
+Signing the installer would take most of the warnings away. It needs a certificate, so an account and money: `packaging/windows/build.ps1` has a parameter for it.
