@@ -71,6 +71,10 @@ Nothing is ever deleted. Each file is checked again right before it moves (still
 since the scan, not read-only, and a kept copy still exists); every move is logged first and can be
 undone. The quarantine folder is `.mediasift-quarantine` inside each folder.
 
+A group whose files were moved away is not listed any more, and `undo` brings it back with your
+decisions. Files that a scan does not find, that changed since the search, or that are in a disabled
+folder are left out of the groups in the same way. Search again to look at new and changed files.
+
 `--kind` chooses the kind of group for `review`, `apply` and `report`: `exact` (the default),
 `similar`, `bursts`, `similar_video`, `video_clip`, `audio`, `voice` or `tags`.
 

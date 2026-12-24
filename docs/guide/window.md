@@ -37,6 +37,11 @@ undoes it. Every job can be cancelled.
 shows nine at a time. Left and Right go on to the others, and K marks all the others, also those not
 shown.
 
+After you apply, the finished groups leave the pages and the numbers go down. They are only hidden:
+Undo on the History page brings the files, the groups and your decisions back. The same goes for files
+that a scan does not find, for example on a drive that is not connected, for folders you turned off,
+and for files that changed since the search. Search again after adding files or changing some.
+
 ![Similar pictures: the groups on the left, the files of one group side by side, and a table of their differences](../images/similar-pictures.png)
 
 ## Videos and clips
