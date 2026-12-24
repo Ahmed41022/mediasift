@@ -3,10 +3,16 @@
 What the plan refuses, with a warning each:
 
 * a group in which no file is kept among present files of enabled roots (``no_keeper``);
+* what was decided with files that are gone since, although a file is still kept (``outdated``):
+  everything in a group that is not shown any more, such as the clips of a video that is gone,
+  and what was suggested because of a kept file that is gone, as the file that would go was not
+  weighed against the other one (between exact copies it makes no difference which is kept);
 * a file to be removed in one group and kept in another (``conflicting_decisions``): it is
   kept, and still counts as a keeper where it was chosen as one. A keeper is therefore never
   removed by the same plan, so no chain "a goes because of b, b goes because of c" can form;
 * files not present, in disabled or read-only roots, or without a full hash;
+* a file whose size or time is not that of the file that was compared (``changed``), whoever
+  marked it: nobody ever compared what is there now. A kept file like that counts as gone;
 * a file that is a hard link of one of its keepers (``hardlink_of_keeper``): it is the same
   file, removing that name would only lose a name;
 * a name of a file that keeps another name the plan does not remove (``hardlink_name``): it
@@ -29,6 +35,9 @@ the items that go with it as one unit (checked together, taken back together).
 Edited copies are ordinary files here; suggestions keep both halves (``match.decisions``).
 
 Space freed counts each file on disk once, however many of its names go.
+
+The plan looks at every stored group and decision, also at those that are not shown because
+files of theirs are gone (``db.matches``): what a decision keeps anywhere is not removed.
 """
 
 from __future__ import annotations
@@ -45,7 +54,15 @@ from mediasift.actions.checks import KnownFile
 from mediasift.core import paths
 from mediasift.core.config import Settings
 from mediasift.core.errors import MediaSiftError, SafetyError
-from mediasift.core.types import Choice, FileRecord, FileStatus, MatchGroup, MatchKind, Root
+from mediasift.core.types import (
+    Choice,
+    DecisionSource,
+    FileRecord,
+    FileStatus,
+    MatchGroup,
+    MatchKind,
+    Root,
+)
 from mediasift.db.connection import Database
 from mediasift.db.files import FilesRepo
 from mediasift.db.matches import Decision, MatchesRepo
@@ -188,15 +205,15 @@ def _groups(
     """Groups with at least one ``remove`` decision, by id."""
     matches = MatchesRepo(db)
     if group_ids is None:
-        chosen = list(matches.iter_groups(kind))
+        chosen = matches.stored_groups(kind)
     else:
         chosen = []
-        for group in (matches.get_group(group_id) for group_id in sorted(set(group_ids))):
+        for group in (matches.stored_group(group_id) for group_id in sorted(set(group_ids))):
             if group.kind is kind:
                 chosen.append(group)
             else:
                 builder.warn("wrong_kind", f"group {group.id} is not a {kind} group", group.id)
-    decisions = matches.decisions_many(group.id for group in chosen)
+    decisions = matches.stored_decisions(group.id for group in chosen)
     found = []
     for group in sorted(chosen, key=lambda g: g.id):
         decided = decisions.get(group.id, {})
@@ -213,34 +230,93 @@ def _candidates(
     files = FilesRepo(db).get_many(m.file_id for group, _ in groups for m in group.members)
     roots = {root.id: root for root in RootsRepo(db).list()}
     conflicts = _conflicts(groups, builder)
+    matches = MatchesRepo(db)
+    shown = matches.shown(group.id for group, _ in groups)
+    compared = matches.members_here(group.id for group, _ in groups)
+    valid = matches.decisions_many(shown)
     found: dict[int, _Candidate] = {}
     for group, decided in groups:
-        keepers = {
-            file_id: files[file_id]
-            for file_id, decision in sorted(decided.items())
-            if decision.choice is Choice.KEEP and _usable_keeper(files.get(file_id), roots)
-        }
-        removes = sorted(
+        here = compared.get(group.id, set())
+        removes = [
             file_id
-            for file_id, decision in decided.items()
-            if decision.choice is Choice.REMOVE and file_id not in conflicts
-        )
+            for file_id, decision in sorted(decided.items())
+            if decision.choice is Choice.REMOVE
+            and file_id not in conflicts
+            and _may_go(files.get(file_id), file_id in here, roots, group.id, builder)
+        ]
+        kept = [i for i, d in sorted(decided.items()) if d.choice is Choice.KEEP]
+        keepers = {file_id: files[file_id] for file_id in kept if file_id in here}
         if not removes:
             continue
         if not keepers:
+            changed = any(_is_usable(files.get(file_id), roots) for file_id in kept)
+            _refuse(group.id, [files[i] for i in removes if i in files], changed, builder)
+            continue
+        outdated = {
+            file_id
+            for file_id in removes
+            if file_id in here  # the others have warnings of their own
+            and _outdated(decided[file_id], group.id in shown, valid)
+        }
+        if outdated:
             builder.refused.append(group.id)
             builder.warn(
-                "no_keeper",
-                f"group {group.id} keeps no present file of an enabled folder; nothing in it "
-                "is removed",
+                "outdated",
+                f"group {group.id} was decided with files that are gone or changed since; search "
+                "or suggest again to decide about the others",
                 group.id,
             )
-            continue
         for file_id in removes:
+            if file_id in outdated:
+                continue
             candidate = _candidate(files.get(file_id), roots, group.id, file_id, builder)
             if candidate is not None:
                 found.setdefault(file_id, candidate).keepers.update(keepers)
     return found
+
+
+def _may_go(
+    record: FileRecord | None,
+    here: bool,
+    roots: dict[int, Root],
+    group_id: int,
+    builder: _Builder,
+) -> bool:
+    """False for a file that is not the one the group is about, whoever marked it.
+
+    One that is gone (removed already, or not found by the last scan) needs no word. Others that
+    cannot go are left to ``_candidate``, which says why.
+    """
+    if record is not None and record.status is FileStatus.MISSING:
+        return False
+    if here or record is None or not _is_usable(record, roots):
+        return True
+    shown = paths.display_path(record.path)
+    message = f"{shown} has changed since it was compared; search again"
+    builder.warn("changed", message, group_id, record.id)
+    return False
+
+
+def _refuse(group_id: int, removes: list[FileRecord], changed: bool, builder: _Builder) -> None:
+    """Nothing goes from a group without a kept file; ``changed``: one is there, but it is not
+    what was compared any more."""
+    builder.refused.append(group_id)
+    if changed:
+        for record in removes:
+            builder.warn(*_unverifiable(record), group_id, record.id)
+        return
+    builder.warn(
+        "no_keeper",
+        f"group {group_id} keeps no present file of an enabled folder; nothing in it is removed",
+        group_id,
+    )
+
+
+def _outdated(decision: Decision, shown: bool, valid: Mapping[int, Mapping[int, Decision]]) -> bool:
+    """Whether a "remove" does not count any more, as files it was made with are gone."""
+    if decision.source is DecisionSource.USER:
+        return not shown
+    return decision.file_id not in valid.get(decision.group_id, {})
 
 
 def _conflicts(groups: list[tuple[MatchGroup, dict[int, Decision]]], builder: _Builder) -> set[int]:
@@ -260,7 +336,15 @@ def _conflicts(groups: list[tuple[MatchGroup, dict[int, Decision]]], builder: _B
     return conflicts
 
 
-def _usable_keeper(record: FileRecord | None, roots: dict[int, Root]) -> bool:
+def _unverifiable(record: FileRecord) -> tuple[str, str]:
+    shown = paths.display_path(record.path)
+    return (
+        "keeper_unverifiable",
+        f"no file kept instead of {shown} could be confirmed as a copy of it",
+    )
+
+
+def _is_usable(record: FileRecord | None, roots: dict[int, Root]) -> bool:
     if record is None or record.status is not FileStatus.PRESENT:
         return False
     root = roots.get(record.root_id)
@@ -336,12 +420,7 @@ def _verified(
             if keeper_id in hashes and (kind is not MatchKind.EXACT or hashes[keeper_id] == digest)
         )
         if not keepers:
-            builder.warn(
-                "keeper_unverifiable",
-                f"no file kept instead of {shown} could be confirmed as a copy of it",
-                candidate.group_id,
-                file_id,
-            )
+            builder.warn(*_unverifiable(candidate.record), candidate.group_id, file_id)
             continue
         found.append(
             _Verified(
@@ -607,7 +686,7 @@ def _kept_by_decision(db: Database, file_ids: Iterable[int]) -> set[int]:
     """The files that a decision in any group keeps."""
     matches = MatchesRepo(db)
     groups = {file_id: matches.groups_of_file(file_id) for file_id in file_ids}
-    decided = matches.decisions_many({g for ids in groups.values() for g in ids})
+    decided = matches.stored_decisions({g for ids in groups.values() for g in ids})
     return {
         file_id
         for file_id, ids in groups.items()

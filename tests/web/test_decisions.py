@@ -15,6 +15,8 @@ import pytest
 
 from mediasift import api
 from mediasift.api import GroupInfo, Library
+from mediasift.core.types import FileStatus
+from mediasift.db.files import FilesRepo
 from mediasift.web import PhoneServer
 from mediasift.web.decisions import HISTORY
 from tests.web.support import Answer, Desk, Phone
@@ -167,6 +169,48 @@ def test_a_group_that_was_replaced_is_not_found(desk: Desk) -> None:
     again = desk.group_of("holiday.jpg")
     assert desk.decisions(again.id)[file_id] == "keep"  # the search carried the decision over
     assert phone.get(f"/api/groups/{again.id}").json["undo"] is False
+
+
+def test_a_group_whose_files_were_moved_away_vanishes_and_comes_back(desk: Desk) -> None:
+    """Between two requests of the phone, the PC moves the files or scans a folder without them."""
+    phone, group = desk.phone(), desk.group_of("pair 3.jpg")
+    first, second = ids(group)
+    before = phone.get("/api/state").json["kinds"][0]
+    assert decide(phone, group, {"keep": first}).status == 200
+    mine = desk.decisions(group.id)
+    desk.pc.call(lambda lib: FilesRepo(lib._db).set_status([second], FileStatus.MISSING))
+    path = f"/api/groups/{group.id}"
+    for answer in (
+        phone.get(path),
+        phone.get(f"{path}/files/{first}/picture?size=320"),
+        decide(phone, group, {"keep": first}),
+        decide(phone, group, {"choices": {str(second): "keep"}}),
+        undo(phone, group),
+    ):
+        assert (answer.status, answer.error) == (404, "not_found")
+    listed = phone.get("/api/groups?kind=exact").json["groups"]
+    assert group.id not in [g["id"] for g in listed]
+    state = phone.get("/api/state").json["kinds"][0]
+    assert (state["groups"], state["gone"]) == (before["groups"] - 1, 1)
+    assert (state["decided"], state["remove_files"]) == (0, 0)
+    desk.pc.call(lambda lib: FilesRepo(lib._db).set_status([second], FileStatus.PRESENT))
+    assert desk.decisions(group.id) == mine
+    assert phone.get(path).json["undo"] is True  # this phone's decision can still be taken back
+    assert undo(phone, group).status == 200
+    assert desk.decisions(group.id) == {first: None, second: None}
+
+
+def test_a_file_that_is_gone_is_no_part_of_its_group(desk: Desk) -> None:
+    phone, group = desk.phone(), desk.group_of("holiday.jpg")
+    first, *others = ids(group)
+    desk.pc.call(lambda lib: FilesRepo(lib._db).set_status([first], FileStatus.MISSING))
+    path = f"/api/groups/{group.id}"
+    assert [m["id"] for m in phone.get(path).json["members"]] == others
+    assert phone.get(f"{path}/files/{first}/picture?size=320").error == "not_found"
+    assert decide(phone, group, {"choices": {str(first): "keep"}}).error == "not_found"
+    assert decide(phone, group, {"keep": others[0]}).json["count"] == len(others)
+    desk.pc.call(lambda lib: FilesRepo(lib._db).set_status([first], FileStatus.PRESENT))
+    assert desk.decisions(group.id)[first] is None
 
 
 # --- taking back ------------------------------------------------------------------------

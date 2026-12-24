@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from mediasift.actions.plan import build_plan
 from mediasift.core.types import (
     Choice,
     DecisionSource,
@@ -245,17 +246,29 @@ def test_a_clip_the_user_keeps_does_not_replace_the_long_video(
     assert found["a clip.mp4"] == (Choice.KEEP, "mine")
 
 
-@pytest.mark.parametrize("how", ["user_removes", "missing"])
-def test_no_suggestion_without_the_long_video(
-    lib: Library, clips: tuple[int, dict[str, FileRecord]], how: str
+def test_no_suggestion_when_the_user_removes_the_long_video(
+    lib: Library, clips: tuple[int, dict[str, FileRecord]]
 ) -> None:
     group, records = clips
-    if how == "user_removes":
-        decide(lib, group, records["b long.mp4"], Choice.REMOVE)
-    else:
-        lib.files.set_status([records["b long.mp4"].id], FileStatus.MISSING)
+    decide(lib, group, records["b long.mp4"], Choice.REMOVE)
     found = suggest(lib, MatchKind.VIDEO_CLIP)
     assert all(reason == "mine" for _, reason in found.values())
+
+
+def test_without_the_long_video_no_clip_goes(
+    lib: Library, clips: tuple[int, dict[str, FileRecord]]
+) -> None:
+    """Even when the user keeps one clip and removes another: what they show is only there."""
+    group, records = clips
+    _, *some = sorted(name for name in records if "clip" in name)
+    decide(lib, group, records["a clip.mp4"], Choice.KEEP)
+    for name in some:
+        decide(lib, group, records[name], Choice.REMOVE)
+    assert build_plan(lib.db, kind=MatchKind.VIDEO_CLIP).items
+    lib.files.set_status([records["b long.mp4"].id], FileStatus.MISSING)
+    assert list(MatchesRepo(lib.db).iter_groups(MatchKind.VIDEO_CLIP)) == []
+    plan = build_plan(lib.db, kind=MatchKind.VIDEO_CLIP)
+    assert (plan.items, [w.code for w in plan.warnings]) == ((), ["outdated"])
 
 
 @pytest.mark.parametrize(

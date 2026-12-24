@@ -382,7 +382,8 @@ def _swapped(db: Database, oplog: OperationLog, op: Operation) -> tuple[OpState,
     def catch_up() -> None:
         if undo_of is not None:
             oplog.repo.finish_operation(undo_of, OpState.UNDONE)
-        index_new_content(db, op.file_id, place, current, digest, metadata)
+        edition = op.id if undo_of is None else None
+        index_new_content(db, op.file_id, place, current, digest, metadata, edition=edition)
 
     oplog.settle(op, OpState.DONE, also=catch_up)
     if undo_of is not None:

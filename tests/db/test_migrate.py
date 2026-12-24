@@ -21,6 +21,7 @@ THREE = Migration(3, "three", "CREATE TABLE c (x);")
 
 PLANNED_TABLES = {
     "schema_migrations",
+    "stale_groups",
     "roots",
     "files",
     "features",

@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import quote
 
 from mediasift.core.errors import LibraryBusy, LibraryError
-from mediasift.db import migrate
+from mediasift.db import groups_now, migrate
 from mediasift.db.migrate import Migration
 
 if sys.platform == "win32":
@@ -103,6 +103,7 @@ class Database:
         self._conn = conn
         self._lock = lock
         self._depth = 0
+        self._counts_groups = lock is not None and groups_now.is_known(conn)
         self.directory = directory
 
     @classmethod
@@ -143,6 +144,7 @@ class Database:
                 with _as_library_errors():
                     _configure_writer(conn)
                     migrate.upgrade(conn, steps, folder / BACKUP_FOLDER, on_upgrade)
+                    groups_now.repair(conn)
             except BaseException:
                 conn.close()
                 raise
@@ -199,7 +201,8 @@ class Database:
         """Commit everything in the block, or nothing of it.
 
         Nested blocks are savepoints: an inner failure that is caught undoes the inner
-        block only, and nothing is on disk before the outermost block ends.
+        block only, and nothing is on disk before the outermost block ends. The numbers of the
+        match groups follow the files that changed in the same commit (``groups_now``).
         """
         if not self.writable:
             raise LibraryError("the library is open for reading only")
@@ -211,6 +214,8 @@ class Database:
             try:
                 yield
                 self._check_transaction()
+                if self._depth == 1 and self._counts_groups:
+                    groups_now.count_again(self._conn)
                 self._conn.execute(f"RELEASE {name}" if self._depth > 1 else "COMMIT")
             except BaseException:
                 # A full disk makes SQLite roll everything back by itself.

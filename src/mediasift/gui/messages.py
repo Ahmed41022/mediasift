@@ -122,6 +122,13 @@ _KNOWN: tuple[tuple[str, str], ...] = (
         r"an earlier action was interrupted; .*",
         mark("An earlier action was interrupted. Open the library again to finish it first."),
     ),
+    (
+        r"group \d+ is not shown now: .+",
+        mark(
+            "That group is not shown any more, as its files were moved or changed, or are gone. "
+            "Nothing was changed."
+        ),
+    ),
     (r"session \d+ has nothing left to undo", mark("This session has nothing left to undo.")),
     # the phone page
     (

@@ -7,11 +7,12 @@ from dataclasses import replace
 import pytest
 from pytestqt.qtbot import QtBot
 
-from mediasift.api import BURST, SIMILAR, GroupInfo
+from mediasift.api import BURST, SIMILAR, GroupInfo, Library
 from mediasift.gui.groups import GroupsPage
 from mediasift.gui.worker import LibraryWorker
 from mediasift.report.model import human_size
 from tests.gui.conftest import WAIT_MS
+from tests.gui.review_support import ask
 from tests.media.tree import Expected
 
 
@@ -183,3 +184,33 @@ def test_a_failing_read_is_reported_and_does_not_loop(qtbot: QtBot, worker: Libr
     # The count and the page are read one after the other, and both fail.
     qtbot.waitUntil(lambda: not page.model.has_more, timeout=WAIT_MS)
     assert "could not be read" in page.header.text() and page.model.rowCount() == 0
+
+
+def test_going_on_reads_pages_until_a_group_is_open(qtbot: QtBot, worker: LibraryWorker) -> None:
+    page = make_page(qtbot, worker, page_size=1)
+    page.list.setMaximumHeight(1)  # so that the view itself asks for no page
+    ids = ask(qtbot, worker, lambda library: [g.id for g in library.iter_groups()])
+
+    def keep_all(library: Library) -> None:
+        for group_id in ids[:3]:
+            members = library.group(group_id).members
+            library.decide_many(group_id, dict.fromkeys([m.file_id for m in members], "keep"))
+
+    ask(qtbot, worker, keep_all)
+    shown(qtbot, page, worker)
+    page.refresh(go_on=True)
+    page.refresh()  # another one right behind it does not lose the place
+    qtbot.waitUntil(lambda: page.current_group() is not None, timeout=WAIT_MS)
+    current = page.current_group()
+    assert current is not None and current.id == ids[3]
+
+
+def test_going_on_when_all_is_decided_shows_the_first_group(
+    qtbot: QtBot, worker: LibraryWorker
+) -> None:
+    ask(qtbot, worker, lambda library: library.suggest())
+    page = make_page(qtbot, worker, page_size=2)
+    shown(qtbot, page, worker)
+    page.refresh(go_on=True)
+    qtbot.waitUntil(lambda: page.current_group() is not None, timeout=WAIT_MS)
+    assert page.current_group() is page.model.group_at(0) and page.model.rowCount() == 5

@@ -236,6 +236,8 @@ async function showStart() {
   const found = data.kinds.filter((kind) => kind.groups > 0 && KIND_KEYS[kind.kind]);
   state.counts = Object.fromEntries(found.map((kind) => [kind.kind, kind.groups]));
   byId("kinds").replaceChildren(...found.map(kindCard));
+  const done = data.kinds.some((kind) => kind.gone > 0);
+  byId("empty").textContent = t(done ? "start.done" : "start.empty");
   byId("empty").hidden = found.length > 0;
   if (state.view !== "start") show("start");
 }
@@ -343,7 +345,7 @@ async function refreshGroup() {
   }
 }
 
-// The group was replaced by a new search: go on to the one after it.
+// The files of the group were moved, or a new search replaced it: go on to the one after it.
 async function dropGroup(group) {
   const place = state.groups.indexOf(group);
   if (place < 0 || state.view !== "review") return;

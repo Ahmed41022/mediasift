@@ -18,7 +18,8 @@ What is written, per group:
   development cannot be made from it again, and most programs show only that one;
 - every other available file: REMOVE ("duplicate of <keeper>"), except in bursts, where they
   stay UNDECIDED: a burst is a "pick the best" group and is never thinned out automatically;
-- members that are missing or in a disabled folder: UNDECIDED. They are never keepers.
+- members that are missing or in a disabled folder are never keepers. Groups come from the
+  library without them, so what was decided about them stays as it is, for when they are back.
 
 Videos:
 
@@ -342,9 +343,36 @@ def suggest_keepers(
         for batch in batches(MatchesRepo(db).iter_groups(kind)):
             job.raise_if_cancelled()
             decisions = decide_batch(db, batch, roots, engine, summary)
-            summary.stored += MatchesRepo(db).set_decisions(decisions)
+            with db.transaction():
+                _forget_outdated(db, decisions)
+                summary.stored += MatchesRepo(db).set_decisions(decisions)
             stage.advance(len(batch))
     return summary
+
+
+def _forget_outdated(db: Database, decisions: list[Decision]) -> None:
+    """Forget the suggestions about members that are gone, where another file is kept now.
+
+    They were made for the files kept then. Beside the new ones, a file that comes back could be
+    marked for removal in favour of a file it was never weighed against.
+    """
+    matches = MatchesRepo(db)
+    made: dict[int, dict[int, Decision]] = {}
+    for decision in decisions:
+        made.setdefault(decision.group_id, {})[decision.file_id] = decision
+    earlier = matches.stored_decisions(made)
+    now = matches.decisions_many(made)
+    for group_id, before in earlier.items():
+        after = {**now.get(group_id, {}), **made[group_id]}
+        if _kept(before) == _kept(after):
+            continue
+        for file_id, decision in before.items():
+            if decision.source is DecisionSource.AUTO and file_id not in after:
+                matches.clear_decisions(group_id=group_id, file_id=file_id)
+
+
+def _kept(decisions: Mapping[int, Decision]) -> set[int]:
+    return {file_id for file_id, d in decisions.items() if d.choice is Choice.KEEP}
 
 
 def batches(groups: Iterator[MatchGroup]) -> Iterator[list[MatchGroup]]:

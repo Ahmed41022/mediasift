@@ -316,13 +316,16 @@ def test_nothing_goes_because_of_a_kept_close_call(world: World, kind: MatchKind
     assert world.planned() == set()
 
 
-def test_without_the_centre_a_lone_close_call_removes_nothing(world: World) -> None:
+def test_without_the_centre_nothing_is_suggested_or_removed(world: World) -> None:
     world.files({"song.mp3": lossy(), "a.mp3": lossy(), "b.mp3": lossy()})
-    world.store(AUDIO, {"song.mp3": CENTRE, "a.mp3": like(0.2), "b.mp3": like(0.19)})
+    world.store(AUDIO, {"song.mp3": CENTRE, "a.mp3": like(0.1), "b.mp3": like(0.09)})
+    first = world.suggest()
+    assert sorted(choices(first).values()) == [KEEP, REMOVE, REMOVE]
     world.lib.files.set_status([world.records["song.mp3"].id], FileStatus.MISSING)
-    found = choices(world.suggest())
-    assert found.pop("song.mp3") is UNDECIDED
-    assert sorted(found.values()) == [KEEP, UNDECIDED]
+    assert world.suggest() == {}  # the others were only compared with it
+    assert world.planned() == set()
+    world.lib.files.set_status([world.records["song.mp3"].id], FileStatus.PRESENT)
+    assert world.suggest() == first
 
 
 @SOUND

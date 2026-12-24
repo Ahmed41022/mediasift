@@ -328,7 +328,7 @@ def test_replaced_content_keeps_the_row_and_only_what_is_proven(
             for file in (changed, other)
         ]
     )
-    files.replace_content(changed.id, new, keep=("afp", "stale"))
+    files.replace_content(changed.id, new, edition=1, keep=("afp", "stale"))
     assert files.get(changed.id).signature == new
     assert db.execute(
         "SELECT feature FROM features WHERE file_id = ?", (changed.id,)
@@ -337,5 +337,5 @@ def test_replaced_content_keeps_the_row_and_only_what_is_proven(
     assert features.get(other.id, "full", 1) == b"other"
     assert set(MetadataRepo(db).get_many([changed.id, other.id])) == {other.id}
     assert files.get(other.id) == other
-    files.replace_content(changed.id, old)
+    files.replace_content(changed.id, old, edition=0)
     assert features.get(changed.id, "afp", 1) is None

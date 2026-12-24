@@ -82,7 +82,14 @@ from mediasift.core.errors import (
     SafetyError,
 )
 from mediasift.core.paths import QUARANTINE_FOLDER, display_path, fs_path
-from mediasift.core.types import FileRecord, FileSignature, FileStatus, MediaMetadata, Root
+from mediasift.core.types import (
+    FileRecord,
+    FileSignature,
+    FileStatus,
+    MatchKind,
+    MediaMetadata,
+    Root,
+)
 from mediasift.db.connection import Database
 from mediasift.db.features import FeaturesRepo, FeatureValue
 from mediasift.db.files import FilesRepo
@@ -91,6 +98,7 @@ from mediasift.db.oplog import (
     NewOperation,
     OpAction,
     Operation,
+    OpLogRepo,
     OpSession,
     OpState,
     SessionKind,
@@ -538,7 +546,13 @@ class _Run:
             op,
             OpState.DONE,
             also=lambda: index_new_content(
-                self._db, record.id, path, placed, ready.tagged_hash, ready.metadata
+                self._db,
+                record.id,
+                path,
+                placed,
+                ready.tagged_hash,
+                ready.metadata,
+                edition=op.id,
             ),
         )
         self._add(edit, record, op.id, OpState.DONE, before=ready.before)
@@ -978,11 +992,15 @@ def index_new_content(
     signature: FileSignature,
     full_hash: bytes,
     metadata: MediaMetadata | None,
+    *,
+    edition: int | None = None,
 ) -> None:
     """Bring a file's row up to date after a swap, keeping its id.
 
-    The sound fingerprint stays valid (the sound is proven to be the same), the full hash is
-    the new one, and everything else that was computed from the old content is forgotten.
+    The sound fingerprint stays valid (the sound is proven to be the same), so the file stays in
+    the groups of its sound. The full hash is the new one, and everything else that was computed
+    from the old content is forgotten. ``edition`` is the operation that wrote the tags; without
+    it, the one whose tags are there after an undo (``OpLogRepo.edition_of``).
     Never raises: the log and the files are already right, and the next scan sees the rest.
     """
     if file_id is None:
@@ -993,7 +1011,13 @@ def index_new_content(
             record = files.get_many([file_id]).get(file_id)
             if record is None or record.path != place:
                 return
-            files.replace_content(file_id, signature, keep=(FEATURE_AFP,))
+            files.replace_content(
+                file_id,
+                signature,
+                edition=OpLogRepo(db).edition_of(file_id) if edition is None else edition,
+                keep=(FEATURE_AFP,),
+                stays_in=(MatchKind.SIMILAR_AUDIO, MatchKind.VOICE_NOTE),
+            )
             state = (signature.size, signature.mtime_ns)
             FeaturesRepo(db).put_many(
                 [FeatureValue(file_id, FEATURE_FULL, FULL_VERSION, full_hash, *state)]

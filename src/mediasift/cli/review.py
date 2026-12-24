@@ -59,6 +59,10 @@ TAG_HINT = "maybe the same song, by its tags only"
 RULES_CHANGED = (
     "The rules, the files or your decisions changed since this was suggested: --auto suggests anew."
 )
+NOTHING_LEFT = (
+    "Nothing left here: the files of the groups that were found were moved or changed, or are "
+    "gone. After new files were added, scan and search again: there may be more."
+)
 MARKS = {"keep": "KEEP  ", "remove": "remove", "undecided": "?     ", None: "      "}
 
 kind_option = click.option(
@@ -281,6 +285,7 @@ def list_groups(
 ) -> None:
     with open_library(write=False) as library:
         groups, more = first_groups(library, kind, None if show_all else limit)
+        nothing_left = not groups and library.count_groups(kind).gone > 0
         why: dict[int, Explained] = {}
         if explained:
             why = {g.id: {f.file_id: f for f in library.explain_group(g.id)} for g in groups}
@@ -293,6 +298,8 @@ def list_groups(
         }
         emit_json(command, payload)
         return
+    if nothing_left:
+        say(NOTHING_LEFT)
     for number, group in enumerate(groups, start=1):
         print_group(number, group, why.get(group.id))
     if more:

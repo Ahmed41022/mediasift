@@ -1,4 +1,18 @@
-"""Match runs, their groups, and the decisions about the files in them."""
+"""Match runs, their groups, and the decisions about the files in them.
+
+A file that was moved away, or that a scan does not find, stays a member of its groups and
+keeps its decisions, so that both are back when the file is. So does a file whose content
+changed since the search: what is there now was never compared. Until then nothing shows it:
+
+- ``list_groups``, ``iter_groups``, ``get_group``, ``count_groups`` and ``tally`` know only
+  members that are here (present, in a folder that is switched on, with the size and time they
+  had when the group was stored), and only groups that these still make (the numbers are kept
+  by ``groups_now``, the rules are in migration 0008);
+- ``decisions`` and ``decisions_many`` leave out what was decided because of a file that is
+  gone (see ``_LEFT_OVER``);
+- the methods called ``stored_...`` give everything, for the planner: a file kept in any group,
+  shown or not, must never be removed.
+"""
 
 from __future__ import annotations
 
@@ -37,7 +51,59 @@ ORDER BY CASE od.choice WHEN 'keep' THEN 0 WHEN 'undecided' THEN 1 ELSE 2 END, o
 ON CONFLICT DO NOTHING
 """
 
-_GROUP_COLUMNS = "g.id, g.kind, g.confidence, g.reclaimable_bytes"
+_GROUP_COLUMNS = "g.id, g.kind, g.confidence, g.here_bytes"
+_STORED_COLUMNS = "g.id, g.kind, g.confidence, g.reclaimable_bytes"
+
+# What makes the file "f" of the member "m" one that is here: the condition of members_here.
+_HERE = (
+    "f.status = 'present' AND f.size = m.size AND f.mtime_ns = m.mtime_ns"
+    " AND f.edition = m.edition AND f.root_id IN (SELECT id FROM roots WHERE enabled = 1)"
+)
+
+# What still counts of the decisions of a group that lost members.
+#
+# suggestions: an automatic decision was made with a certain file to be kept. In exact groups
+#   any kept file is as good as another. In the others a suggestion compared the files that go
+#   with the ones that stay, so all of these must still be here. Tag hints keep nothing.
+# removals: as in _CARRY, a user's "remove" needs another file that is not to be removed.
+_LEFT_OVER = f"""
+SELECT g.id, g.shown,
+  g.kind = 'audio_tags' OR (
+    coalesce(sum(f.id IS NOT NULL AND d.choice = 'keep'), 0) > 0
+    AND (g.kind = 'exact' OR (
+      count(*) = g.member_count
+      AND coalesce(sum(f.id IS NULL AND d.choice = 'keep'), 0) = 0))) AS suggestions,
+  sum(f.id IS NOT NULL AND coalesce(d.choice, 'undecided') <> 'remove') > 0 AS removals
+FROM match_groups g
+CROSS JOIN match_members m ON m.group_id = g.id
+LEFT JOIN decisions d ON d.group_id = m.group_id AND d.file_id = m.file_id
+LEFT JOIN files f ON f.id = m.file_id AND {_HERE}
+WHERE {{which}} AND g.here_count < g.member_count
+GROUP BY g.id
+"""
+
+_TALLY = f"""
+WITH left_over AS MATERIALIZED ({_LEFT_OVER.format(which="g.kind = :kind AND g.shown = 1")})
+SELECT count(DISTINCT d.group_id), coalesce(sum(d.choice = 'remove'), 0),
+  coalesce(sum(CASE WHEN d.choice = 'remove' AND NOT (
+    json_type(m.evidence, '$.hardlink_of') IS 'integer' AND (
+      l.id IS NULL
+      OR EXISTS (SELECT 1 FROM members_here h WHERE h.group_id = m.group_id
+        AND h.file_id = json_extract(m.evidence, '$.hardlink_of'))
+      OR EXISTS (SELECT 1 FROM members_here h WHERE h.group_id = m.group_id
+        AND h.file_id < m.file_id AND json_extract(h.evidence, '$.hardlink_of')
+          = json_extract(m.evidence, '$.hardlink_of')))
+  ) THEN f.size END), 0)
+FROM match_groups g
+CROSS JOIN decisions d ON d.group_id = g.id
+CROSS JOIN match_members m ON m.group_id = d.group_id AND m.file_id = d.file_id
+CROSS JOIN files f ON f.id = d.file_id
+LEFT JOIN left_over l ON g.here_count < g.member_count AND l.id = g.id
+WHERE g.kind = :kind AND g.shown = 1 AND d.choice IN ('keep', 'remove')
+  AND (l.id IS NULL OR (
+    {_HERE} AND CASE d.source
+      WHEN 'user' THEN d.choice = 'keep' OR l.removals ELSE l.suggestions END))
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +173,20 @@ class MatchesRepo:
             run_id = cursor.lastrowid or 0
             for chunk in chunked(groups):
                 self._add_groups(run_id, kind, chunk)
+            # What was compared (see migration 0008).
+            self._db.execute(
+                "UPDATE match_members SET size = f.size, mtime_ns = f.mtime_ns,"
+                " edition = f.edition FROM files f WHERE f.id = match_members.file_id"
+                " AND match_members.group_id IN (SELECT id FROM match_groups WHERE run_id = ?)",
+                (run_id,),
+            )
+            # A search takes only files that are here, but nothing makes a caller do so.
+            self._db.execute(
+                "INSERT OR IGNORE INTO stale_groups SELECT g.id FROM match_groups g"
+                " WHERE g.run_id = ? AND g.member_count <>"
+                " (SELECT count(*) FROM members_here h WHERE h.group_id = g.id)",
+                (run_id,),
+            )
             self._db.execute(_CARRY, {"run": run_id, "kind": kind.value})
             self._db.execute(
                 "DELETE FROM match_runs WHERE kind = ? AND id <> ?", (kind.value, run_id)
@@ -123,10 +203,11 @@ class MatchesRepo:
                 raise ValueError(f"a {group.kind} group in a {kind} run")
             if len(group.members) < 2:
                 raise ValueError("a group needs at least two members")
+            size, count = group.reclaimable_bytes, len(group.members)
             cursor = self._db.execute(
                 "INSERT INTO match_groups (run_id, kind, confidence, reclaimable_bytes,"
-                " member_count) VALUES (?, ?, ?, ?, ?)",
-                (run_id, kind.value, group.confidence, group.reclaimable_bytes, len(group.members)),
+                " member_count, here_bytes, here_count, shown) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+                (run_id, kind.value, group.confidence, size, count, size, count),
             )
             group_id = cursor.lastrowid
             members.extend(
@@ -154,12 +235,18 @@ class MatchesRepo:
 
     def count_groups(self, kind: MatchKind | None = None) -> tuple[int, int]:
         """Number of groups and the bytes they could free."""
-        where, params = _kind_filter(kind)
+        where, params = _shown(kind)
         row = self._db.execute(
-            f"SELECT count(*), coalesce(sum(g.reclaimable_bytes), 0) FROM match_groups g{where}",
-            params,
+            f"SELECT count(*), coalesce(sum(g.here_bytes), 0) FROM match_groups g{where}", params
         ).fetchone()
         return row[0], row[1]
+
+    def count_gone(self, kind: MatchKind) -> int:
+        """Number of groups that were found but are not shown, as their files are gone."""
+        row = self._db.execute(
+            "SELECT count(*) FROM match_groups WHERE kind = ? AND shown = 0", (kind.value,)
+        ).fetchone()
+        return int(row[0])
 
     def list_groups(
         self,
@@ -169,20 +256,17 @@ class MatchesRepo:
         after: GroupCursor | None = None,
     ) -> list[MatchGroup]:
         """A page of groups, the ones that free most first."""
-        where, params = _kind_filter(kind)
+        where, params = _shown(kind)
         if after is not None:
-            where += " AND" if where else " WHERE"
             # Redundant upper bound first, which lets the index skip to the page.
-            where += (
-                " g.reclaimable_bytes <= :bytes AND (g.reclaimable_bytes < :bytes OR g.id > :group)"
-            )
+            where += " AND g.here_bytes <= :bytes AND (g.here_bytes < :bytes OR g.id > :group)"
             params.update(bytes=after.reclaimable_bytes, group=after.group_id)
         rows = self._db.execute(
             f"SELECT {_GROUP_COLUMNS} FROM match_groups g{where}"
-            " ORDER BY g.reclaimable_bytes DESC, g.id LIMIT :limit",
+            " ORDER BY g.here_bytes DESC, g.id LIMIT :limit",
             {**params, "limit": limit},
         ).fetchall()
-        return self._with_members(rows)
+        return self._with_members(rows, "members_here")
 
     def iter_groups(
         self, kind: MatchKind | None = None, *, page_size: int = PAGE_SIZE
@@ -194,26 +278,59 @@ class MatchesRepo:
             after = GroupCursor.of(page[-1])
 
     def get_group(self, group_id: int) -> MatchGroup:
-        """A group by id. Ids are never reused, so an outdated one is an error."""
+        """A group by id. Ids are never reused, so an outdated one is an error, and so is one
+        that is not shown now."""
         rows = self._db.execute(
-            f"SELECT {_GROUP_COLUMNS} FROM match_groups g WHERE g.id = ?", (group_id,)
+            f"SELECT {_GROUP_COLUMNS} FROM match_groups g WHERE g.id = ? AND g.shown = 1",
+            (group_id,),
+        ).fetchall()
+        if not rows:
+            self.stored_group(group_id)  # an unknown number is told apart
+            raise LibraryError(
+                f"group {group_id} is not shown now: too few of its files are still there and as "
+                "they were. It comes back with them, by an undo or by a scan that finds them"
+            )
+        return self._with_members(rows, "members_here")[0]
+
+    def stored_groups(self, kind: MatchKind) -> list[MatchGroup]:
+        """Every group of a kind as it was found, by id: gone members and groups too."""
+        rows = self._db.execute(
+            f"SELECT {_STORED_COLUMNS} FROM match_groups g WHERE g.kind = ? ORDER BY g.id",
+            (kind.value,),
+        ).fetchall()
+        return self._with_members(rows, "match_members")
+
+    def stored_group(self, group_id: int) -> MatchGroup:
+        """A group by id as it was found, with the members that are gone."""
+        rows = self._db.execute(
+            f"SELECT {_STORED_COLUMNS} FROM match_groups g WHERE g.id = ?", (group_id,)
         ).fetchall()
         if not rows:
             raise LibraryError(f"there is no group with number {group_id}")
-        return self._with_members(rows)[0]
+        return self._with_members(rows, "match_members")[0]
+
+    def shown(self, group_ids: Iterable[int]) -> set[int]:
+        """Those of the groups that are shown now."""
+        found: set[int] = set()
+        for ids in chunked(group_ids):
+            where = f"shown = 1 AND id IN ({marks(len(ids))})"
+            rows = self._db.execute(f"SELECT id FROM match_groups WHERE {where}", ids)
+            found.update(row[0] for row in rows.fetchall())
+        return found
 
     def groups_of_file(self, file_id: int) -> list[int]:
-        """Ids of the groups a file is in."""
+        """Ids of the stored groups a file is in, whether they are shown or not."""
         rows = self._db.execute(
             "SELECT group_id FROM match_members WHERE file_id = ? ORDER BY group_id", (file_id,)
         ).fetchall()
         return [row[0] for row in rows]
 
-    def _with_members(self, rows: list[tuple[Any, ...]]) -> list[MatchGroup]:
+    def _with_members(self, rows: list[tuple[Any, ...]], source: str) -> list[MatchGroup]:
+        """The groups with the members in the table or view ``source``."""
         members: dict[int, list[MatchMember]] = {row[0]: [] for row in rows}
         for ids in chunked(members):
             found = self._db.execute(
-                "SELECT group_id, file_id, distance, evidence FROM match_members"
+                f"SELECT group_id, file_id, distance, evidence FROM {source}"
                 f" WHERE group_id IN ({marks(len(ids))}) ORDER BY group_id, distance, file_id",
                 ids,
             )
@@ -222,7 +339,7 @@ class MatchesRepo:
         return [
             MatchGroup(
                 kind=MatchKind(kind),
-                members=tuple(members[group_id]),
+                members=tuple(_named_again(members[group_id])),
                 confidence=confidence,
                 reclaimable_bytes=reclaimable,
                 id=group_id,
@@ -237,16 +354,7 @@ class MatchesRepo:
         are to be removed, and their bytes. Another name of a hard-linked file has none, as
         removing it frees nothing.
         """
-        row = self._db.execute(
-            "SELECT count(DISTINCT d.group_id), coalesce(sum(d.choice = 'remove'), 0),"
-            " coalesce(sum(CASE WHEN d.choice = 'remove'"
-            " AND json_type(m.evidence, '$.hardlink_of') IS NOT 'integer' THEN f.size END), 0)"
-            " FROM match_groups g CROSS JOIN decisions d ON d.group_id = g.id"
-            " CROSS JOIN match_members m ON m.group_id = d.group_id AND m.file_id = d.file_id"
-            " CROSS JOIN files f ON f.id = d.file_id"
-            " WHERE g.kind = ? AND d.choice IN ('keep', 'remove')",
-            (kind.value,),
-        ).fetchone()
+        row = self._db.execute(_TALLY, {"kind": kind.value}).fetchone()
         return row[0], row[1], row[2]
 
     def set_decisions(self, decisions: Iterable[Decision]) -> int:
@@ -276,7 +384,44 @@ class MatchesRepo:
         return self.decisions_many([group_id]).get(group_id, {})
 
     def decisions_many(self, group_ids: Iterable[int]) -> dict[int, dict[int, Decision]]:
-        """Decisions by group id and file id."""
+        """The decisions that count now, by group id and file id: in groups that are shown,
+        about files that are here, and not made because of one that is gone."""
+        ids = list(group_ids)
+        found = self.stored_decisions(ids)
+        for some in chunked(ids):
+            where = f"g.id IN ({marks(len(some))})"
+            left = self._db.execute(_LEFT_OVER.format(which=where), some).fetchall()
+            members = self.members_here(row[0] for row in left if row[1] and row[0] in found)
+            for group_id, _, suggestions, removals in left:
+                if group_id not in found:
+                    continue
+                here = members.get(group_id, ())
+                found[group_id] = {
+                    d.file_id: d
+                    for d in found[group_id].values()
+                    if d.file_id in here
+                    and (
+                        (d.choice is not Choice.REMOVE or removals)
+                        if d.source is DecisionSource.USER
+                        else suggestions
+                    )
+                }
+        return {group_id: made for group_id, made in found.items() if made}
+
+    def members_here(self, group_ids: Iterable[int]) -> dict[int, set[int]]:
+        """The members that are here of each stored group, shown or not."""
+        found: dict[int, set[int]] = {}
+        for ids in chunked(group_ids):
+            where = f"group_id IN ({marks(len(ids))})"
+            rows = self._db.execute(
+                f"SELECT group_id, file_id FROM members_here WHERE {where}", ids
+            )
+            for group_id, file_id in rows.fetchall():
+                found.setdefault(group_id, set()).add(file_id)
+        return found
+
+    def stored_decisions(self, group_ids: Iterable[int]) -> dict[int, dict[int, Decision]]:
+        """Every decision by group id and file id, whether it counts now or not."""
         found: dict[int, dict[int, Decision]] = {}
         for ids in chunked(group_ids):
             rows = self._db.execute(
@@ -298,7 +443,7 @@ class MatchesRepo:
         file_id: int | None = None,
         source: DecisionSource | None = None,
     ) -> int:
-        """Forget the decisions that match every given condition. Return how many."""
+        """Forget the stored decisions that match every given condition. Return how many."""
         conditions = {
             "group_id IN (SELECT id FROM match_groups WHERE kind = ?)": kind,
             "group_id = ?": group_id,
@@ -312,5 +457,26 @@ class MatchesRepo:
             return cursor.rowcount
 
 
-def _kind_filter(kind: MatchKind | None) -> tuple[str, dict[str, Any]]:
-    return ("", {}) if kind is None else (" WHERE g.kind = :kind", {"kind": kind.value})
+def _shown(kind: MatchKind | None) -> tuple[str, dict[str, Any]]:
+    where = " WHERE g.shown = 1"
+    return (where, {}) if kind is None else (f"{where} AND g.kind = :kind", {"kind": kind.value})
+
+
+def _named_again(members: list[MatchMember]) -> list[MatchMember]:
+    """The members with every other name of a file told of a name that is among them.
+
+    An exact group notes the first name of a hard-linked file with the others. When that one is
+    gone, the first of the names left takes its place, as in a new search.
+    """
+    known = {member.file_id for member in members}
+    first: dict[int, int] = {}
+    found = []
+    for member in members:
+        owner = member.evidence.get("hardlink_of")
+        if isinstance(owner, int) and owner not in known:
+            name = first.setdefault(owner, member.file_id)
+            rest = {k: v for k, v in member.evidence.items() if k != "hardlink_of"}
+            evidence = rest if name == member.file_id else {**rest, "hardlink_of": name}
+            member = MatchMember(member.file_id, member.distance, evidence)
+        found.append(member)
+    return found

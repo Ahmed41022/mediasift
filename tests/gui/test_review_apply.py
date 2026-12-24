@@ -13,8 +13,9 @@ from PySide6.QtWidgets import QWidget
 from pytestqt.qtbot import QtBot
 
 from mediasift.api import BACKENDS, BURST, EXACT, ApplyInfo, JobContext
-from mediasift.gui.common import human_size
-from mediasift.gui.review import ReviewPage
+from mediasift.gui.common import find_button_text, human_size
+from mediasift.gui.overview import OverviewPage
+from mediasift.gui.review import ReviewPage, Tally
 from mediasift.gui.worker import LibraryWorker
 from tests.gui.conftest import WAIT_MS
 from tests.gui.review_support import (
@@ -332,3 +333,61 @@ def test_a_read_only_folder_is_skipped_and_reported(
         assert all(str(p) in suggested.result.toPlainText() for p in stuck)
     finally:
         os.chmod(folder, 0o755)
+
+
+# --- where the page goes on afterwards ---
+
+
+def group_ids(page: ReviewPage) -> list[int]:
+    groups = map(page.groups.model.group_at, range(page.groups.model.rowCount()))
+    return [group.id for group in groups if group is not None]
+
+
+def test_after_an_apply_the_page_goes_on_with_the_next_open_group(
+    qtbot: QtBot, worker: LibraryWorker
+) -> None:
+    page = make_page(qtbot, worker)
+    worker.changed.connect(page.refresh)  # as the main window does after every job
+    first, second, third, fourth, last = group_ids(page)
+    press(qtbot, page, Qt.Key.Key_Down)
+    press(qtbot, page, Qt.Key.Key_K)
+    press(qtbot, page, Qt.Key.Key_Down)
+    press(qtbot, page, Qt.Key.Key_K)
+    assert page.compare.group is not None and page.compare.group.id == third
+    assert second not in (first, third)
+    preview(qtbot, page)
+    apply_now(qtbot, page)
+    qtbot.waitUntil(lambda: page.groups.current_group() is not None, timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: page.tally is not None and page.idle, timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: not page.groups.model.loading, timeout=WAIT_MS)
+    assert group_ids(page) == [first, fourth, last]  # the two that are done are not listed
+    current = page.groups.current_group()
+    assert current is not None and current.id == fourth  # not back to the first
+    assert page.compare.group is not None and page.compare.group.id == fourth
+    assert page.tally == Tally()
+
+
+def test_a_page_whose_groups_are_done_says_so(
+    qtbot: QtBot, suggested: ReviewPage, worker: LibraryWorker
+) -> None:
+    preview(qtbot, suggested)
+    apply_now(qtbot, suggested)
+    groups = suggested.groups
+    qtbot.waitUntil(lambda: groups.empty.isVisibleTo(groups), timeout=WAIT_MS)
+    assert groups.empty.text().startswith("Nothing left here")
+    assert find_button_text(EXACT) in groups.empty.text()
+    assert groups.header.text().startswith("0 groups")
+    assert suggested.compare.group is None and not suggested.can_undo
+    overview = OverviewPage(worker)
+    qtbot.addWidget(overview)
+    overview.refresh()
+    qtbot.waitUntil(lambda: overview.snapshot is not None, timeout=WAIT_MS)
+    assert overview.kind_labels[EXACT].text() == "nothing left; a new search may find more"
+    assert overview.kind_labels[BURST].text() == "not searched yet"
+
+    ask(qtbot, worker, lambda library: library.undo())
+    suggested.refresh()
+    qtbot.waitUntil(lambda: groups.model.rowCount() == 5, timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: groups.list.isVisibleTo(groups), timeout=WAIT_MS)
+    overview.refresh()
+    qtbot.waitUntil(lambda: "5 groups" in overview.kind_labels[EXACT].text(), timeout=WAIT_MS)

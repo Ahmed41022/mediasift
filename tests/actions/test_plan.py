@@ -121,6 +121,52 @@ def test_keeper_that_is_missing_does_not_count(world: World) -> None:
     assert codes(plan) == ["no_keeper"]
 
 
+def test_a_suggestion_for_a_kept_file_that_is_gone_is_not_carried_out(world: World) -> None:
+    """The best raw file and the best developed picture were kept for a third one. When one of
+    the two is gone, nobody has said that the other may stand for it."""
+    for rel in ("raw.dng", "best.jpg", "small.jpg", "tiny.jpg"):
+        world.write(rel, rel.encode())
+    world.scan()
+    ids = {rel: world.record(rel).id for rel in ("raw.dng", "best.jpg", "small.jpg", "tiny.jpg")}
+    matches = MatchesRepo(world.db)
+    centre = MatchMember(ids["raw.dng"], evidence={"centre": True})
+    members = (centre, *(MatchMember(ids[rel]) for rel in ("best.jpg", "small.jpg", "tiny.jpg")))
+    kind = MatchKind.SIMILAR_IMAGE
+    matches.replace_run(kind, [MatchGroup(kind, members)], matcher="test", matcher_version=1)
+    (group,) = matches.iter_groups(kind)
+    keep, remove, auto = Choice.KEEP, Choice.REMOVE, DecisionSource.AUTO
+    matches.set_decisions(
+        [
+            Decision(group.id, ids["raw.dng"], keep, auto),
+            Decision(group.id, ids["best.jpg"], keep, auto),
+            Decision(group.id, ids["small.jpg"], remove, auto),
+            Decision(group.id, ids["tiny.jpg"], remove, DecisionSource.USER),
+        ]
+    )
+    assert len(world.plan(kind=kind).items) == 2
+    world.path("best.jpg").unlink()
+    world.scan()
+    plan = world.plan(kind=kind)
+    assert [item.file.id for item in plan.items] == [ids["tiny.jpg"]]  # the user said so
+    assert codes(plan) == ["outdated"] and plan.refused_groups == (group.id,)
+    # Without the centre the group is not shown at all, and nothing goes that nobody can see.
+    world.write("best.jpg", b"best.jpg")
+    world.scan()
+    world.path("raw.dng").unlink()
+    world.scan()
+    plan = world.plan(kind=kind)
+    assert (plan.items, codes(plan)) == ((), ["outdated"])
+
+
+def test_a_file_that_is_gone_needs_no_warning(world: World) -> None:
+    three_copies(world)
+    world.keep_first("keep.jpg", "sub/copy1.jpg", "sub/copy2.jpg")
+    world.path("sub/copy1.jpg").unlink()
+    world.scan()
+    plan = world.plan()
+    assert [i.file.rel_path.name for i in plan.items] == ["copy2.jpg"] and codes(plan) == []
+
+
 def test_keeper_in_a_disabled_root_does_not_count(world: World) -> None:
     world.write("a.jpg", b"same")
     world.write("a.jpg", b"same", root="other")

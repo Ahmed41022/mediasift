@@ -16,7 +16,7 @@ from mediasift.core import paths
 from mediasift.core.errors import LibraryError
 from mediasift.core.paths import StrPath
 from mediasift.core.storage import Disk, Disks, StorageKind
-from mediasift.core.types import FileRecord, FileSignature, FileStatus, MediaType
+from mediasift.core.types import FileRecord, FileSignature, FileStatus, MatchKind, MediaType
 from mediasift.db._util import PAGE_SIZE, chunked, marks, to_signed, to_unsigned
 from mediasift.db.connection import Database
 from mediasift.db.roots import RootsRepo
@@ -392,17 +392,44 @@ class FilesRepo:
             return cursor.lastrowid or 0
 
     def replace_content(
-        self, file_id: int, signature: FileSignature, *, keep: Collection[str] = ()
+        self,
+        file_id: int,
+        signature: FileSignature,
+        *,
+        edition: int,
+        keep: Collection[str] = (),
+        stays_in: Collection[MatchKind] = (),
     ) -> None:
         """Record that MediaSift itself has put other content in this file's place.
 
-        The row keeps its id, so groups and decisions stay. What was computed from the old
-        content is forgotten here, not left to its size and time: the new file has the
-        modified time of the old one and may well have its size too. ``keep`` names the
+        The row keeps its id. What was computed from the old content is forgotten here, not
+        left to its size and time: the new file has the modified time of the old one and may
+        well have its size too. ``edition`` tells the two apart: the number of the operation
+        that made the present content, 0 for the one the file had at first. ``keep`` names the
         features that are proven to be the same for the new content.
+
+        ``stays_in`` names the kinds of group that compare only what is proven to be the same:
+        there the new content takes the place of the old one. In the others the file is no
+        member any more until another search, or until its old content is back.
         """
         with self._db.transaction():
             old = self.get(file_id).signature
+            self._db.execute(
+                "UPDATE match_members SET size = ?, mtime_ns = ?, edition = ?"
+                " WHERE file_id = ? AND size = ? AND mtime_ns = ?"
+                " AND edition = (SELECT edition FROM files WHERE id = match_members.file_id)"
+                " AND group_id IN (SELECT id FROM match_groups"
+                f" WHERE kind IN ({marks(len(stays_in))}))",
+                (
+                    signature.size,
+                    signature.mtime_ns,
+                    edition,
+                    file_id,
+                    old.size,
+                    old.mtime_ns,
+                    *(kind.value for kind in stays_in),
+                ),
+            )
             same = f"feature IN ({marks(len(keep))}) AND src_size = ? AND src_mtime_ns = ?"
             self._db.execute(
                 f"DELETE FROM features WHERE file_id = ? AND NOT ({same})",
@@ -415,8 +442,8 @@ class FilesRepo:
             self._db.execute("DELETE FROM metadata WHERE file_id = ?", (file_id,))
             self._db.execute(
                 "UPDATE files SET size = ?, mtime_ns = ?, dev = ?, inode = ?, nlink = ?,"
-                " status = 'present' WHERE id = ?",
-                (*_signature_row(signature), file_id),
+                " status = 'present', edition = ? WHERE id = ?",
+                (*_signature_row(signature), edition, file_id),
             )
 
     def _place_moved(self, move: FileMove, scan_id: int | None, sensitive: dict[int, bool]) -> None:

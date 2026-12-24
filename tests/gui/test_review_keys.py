@@ -11,6 +11,8 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 from pytestqt.qtbot import QtBot
 
 from mediasift.api import BURST, EXACT, GroupInfo
+from mediasift.core.types import FileStatus
+from mediasift.db.files import FilesRepo
 from mediasift.gui.review import ReviewPage
 from mediasift.gui.worker import LibraryWorker
 from tests.gui.conftest import WAIT_MS
@@ -434,3 +436,48 @@ def test_a_step_that_cannot_be_taken_does_not_block_the_one_before(
     press(qtbot, fresh, Qt.Key.Key_Z, CTRL)
     assert stored(qtbot, worker, first.id) == before and group_of(fresh).id == first.id
     assert fresh.can_redo and not fresh.can_undo
+
+
+def set_status(
+    qtbot: QtBot, worker: LibraryWorker, group: GroupInfo, status: FileStatus, count: int
+) -> None:
+    """What a scan does to files that are gone, or back."""
+    ids = [m.file_id for m in group.members[:count]]
+    ask(qtbot, worker, lambda library: FilesRepo(library._db).set_status(ids, status))
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Z, Qt.Key.Key_K], ids=["undo", "decide"])
+def test_nothing_changes_in_a_group_that_is_not_shown_any_more(
+    qtbot: QtBot, fresh: ReviewPage, worker: LibraryWorker, key: Qt.Key
+) -> None:
+    """A scan found its files gone while the page still shows it."""
+    group = group_of(fresh)
+    press(qtbot, fresh, K)
+    decided = stored(qtbot, worker, group.id)
+    if key == Qt.Key.Key_K:
+        press(qtbot, fresh, Qt.Key.Key_Right)
+    set_status(qtbot, worker, group, FileStatus.MISSING, len(group.members) - 1)
+    press(qtbot, fresh, key, CTRL if key == Qt.Key.Key_Z else Qt.KeyboardModifier.NoModifier)
+    assert "not shown any more" in fresh.message.text()
+    assert fresh.can_undo is (key == Qt.Key.Key_K)  # a step that cannot be taken is dropped
+    assert not fresh.can_redo
+    set_status(qtbot, worker, group, FileStatus.PRESENT, len(group.members) - 1)
+    assert stored(qtbot, worker, group.id) == decided
+
+
+def test_undo_changes_nothing_when_some_files_of_the_group_are_gone(
+    qtbot: QtBot, fresh: ReviewPage, worker: LibraryWorker
+) -> None:
+    group = next(
+        g
+        for g in ask(qtbot, worker, lambda library: list(library.iter_groups("exact")))
+        if len(g.members) > 2
+    )
+    assert fresh.groups.select_group(group.id)
+    press(qtbot, fresh, K)
+    decided = stored(qtbot, worker, group.id)
+    set_status(qtbot, worker, group, FileStatus.MISSING, 1)
+    press(qtbot, fresh, Qt.Key.Key_Z, CTRL)
+    assert "changed since" in fresh.message.text() and not fresh.can_undo
+    set_status(qtbot, worker, group, FileStatus.PRESENT, 1)
+    assert stored(qtbot, worker, group.id) == decided

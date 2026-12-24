@@ -340,6 +340,16 @@ class OpLogRepo:
             (operation_id,),
         )
 
+    def edition_of(self, file_id: int) -> int:
+        """The operation that wrote the tags the file has now, 0 when they are its own. Ask it
+        once the operation that was undone is marked so."""
+        row = self._db.execute(
+            "SELECT coalesce(max(id), 0) FROM operations"
+            " WHERE file_id = ? AND action = ? AND state = ?",
+            (file_id, OpAction.RETAG.value, OpState.DONE.value),
+        ).fetchone()
+        return int(row[0])
+
     def pending(self) -> list[Operation]:
         """Operations a crash interrupted, oldest first."""
         return self._select("state = ?", (OpState.PENDING.value,))

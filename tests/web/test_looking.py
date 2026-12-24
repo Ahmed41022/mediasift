@@ -41,6 +41,7 @@ def test_the_counts_of_every_kind(desk: Desk) -> None:
         "kind": "exact",
         "groups": len(desk.groups()),
         "reclaimable": sum(g.reclaimable_bytes for g in desk.groups()),
+        "gone": 0,
         "decided": 0,
         "remove_files": 0,
         "remove_bytes": 0,

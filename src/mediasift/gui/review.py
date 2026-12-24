@@ -69,6 +69,8 @@ from mediasift.api import (
     GroupInfo,
     JobContext,
     Library,
+    LibraryBusy,
+    LibraryError,
     MediaSiftError,
     PlanFile,
     PlanInfo,
@@ -163,9 +165,29 @@ class Outcome:
     refused: str = ""
 
 
+def group_now(library: Library, group_id: int) -> GroupInfo | None:
+    """The group, or None when it is not shown any more: its files were moved or are gone, or
+    another search has replaced it."""
+    try:
+        return library.group(group_id)
+    except LibraryBusy:
+        raise
+    except LibraryError:
+        return None
+
+
+def gone_text() -> str:
+    return tr(
+        "That group is not shown any more, as its files were moved or changed, or are gone. "
+        "Nothing was changed."
+    )
+
+
 def decide(library: Library, group_id: int, file_id: int, mode: str) -> Outcome:
     """Work for the worker: read the group, check the rule, write the user's decisions."""
-    earlier = library.group(group_id)
+    earlier = group_now(library, group_id)
+    if earlier is None:
+        return Outcome(None, None, gone_text())
     if all(m.file_id != file_id for m in earlier.members):
         return Outcome(None, None, tr("Not done: that file is no longer in the group."))
     choices = choices_for(mode, earlier, file_id)
@@ -179,8 +201,11 @@ def restore(library: Library, step: Step) -> Outcome:
 
     Only when its decisions are still those the step left. Otherwise someone, such as a phone,
     has decided since; then nothing changes and the group comes back as it is, with the reason.
+    Nothing changes either in a group that is not shown now: nobody could see it.
     """
-    current = library.group(step.target.id)
+    current = group_now(library, step.target.id)
+    if current is None:
+        return Outcome(None, None, gone_text())
     if _decisions(current) != _decisions(step.left):
         refused = tr(
             "The decisions of this group have changed since, perhaps on a phone. "
@@ -687,9 +712,10 @@ class ReviewPage(QWidget):
 
     # --- loading ---
 
-    def refresh(self) -> None:
-        """Reload the list (the selected group stays selected) and the summary."""
-        self.groups.refresh()
+    def refresh(self, *, go_on: bool = False) -> None:
+        """Reload the list and the summary. The selected group stays selected; with ``go_on``
+        the next one that has something to decide is selected."""
+        self.groups.refresh(go_on=go_on)
         self._read_summary()
 
     def _read_summary(self) -> None:
@@ -1062,6 +1088,8 @@ class ReviewPage(QWidget):
                 self._remember(target, Step(outcome.before, outcome.group))
                 self._show(outcome.group, outcome.before, jump=True)
                 self.message.setText(tr("The decisions of that group are back as they were."))
+        elif isinstance(outcome, Outcome) and outcome.refused:  # the step is dropped here too
+            self.message.setText(outcome.refused)
         self._op_finished()
 
     def _op_failed(self, error: BaseException) -> None:
@@ -1307,7 +1335,7 @@ class ReviewPage(QWidget):
             self.applied.emit(info)
         self._undo.clear()  # the files moved: old decisions can no longer be put back
         self._redo.clear()
-        self.refresh()
+        self.refresh(go_on=True)
         self._update_buttons()
 
     def _apply_failed(self, error: BaseException) -> None:

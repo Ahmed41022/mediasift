@@ -84,7 +84,8 @@ class Wish:
 
 
 def find_group(library: Library, group_id: int) -> GroupInfo:
-    """The group as it is now. ``Refused("not_found")`` when a search has replaced it."""
+    """The group as it is now. ``Refused("not_found")`` when its files were moved away, or a
+    search has replaced it."""
     try:
         return library.group(group_id)
     except LibraryBusy:
@@ -113,11 +114,7 @@ def undo(library: Library, group_id: int, history: History) -> GroupInfo:
     step = history.last(group_id)
     if step is None:
         raise Refused("not_found")
-    try:
-        group = find_group(library, group_id)
-    except Refused:
-        history.drop(step)  # numbers of groups are never used again
-        raise
+    group = find_group(library, group_id)  # the step stays: the group may come back
     own = [m.file_id for m in group.members if _Mark.of(m) == step.after.get(m.file_id)]
     if not own:
         history.drop(step)

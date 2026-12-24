@@ -3,7 +3,8 @@
 ``GroupsPage(worker, kind)`` keeps the contract from 4.1: ``refresh()`` and the
 ``group_selected`` signal carrying an ``api.GroupInfo`` or None. The keyboard review (4.4)
 uses ``current_group``, ``select_next``, ``select_previous``, ``select_group`` and
-``replace_group``.
+``replace_group``. After files were moved, ``refresh(go_on=True)`` selects the next group with
+something to decide.
 """
 
 from __future__ import annotations
@@ -86,6 +87,25 @@ def _nothing_found(kind: str) -> str:
     return texts.get(kind, tr("No exact duplicates were found."))
 
 
+def _nothing_left(kind: str) -> str:
+    """For a page whose groups are all done, or lost their files another way."""
+    return tr(
+        "Nothing left here: the files of the groups that were found were moved or changed, or "
+        'are gone. After adding new files or changing others, scan and press "{button}" again: '
+        "there may be more.",
+        button=find_button_text(kind),
+    )
+
+
+GO_ON_PAGES = 20
+"""Pages read to find a group with something to decide, before the first group will do."""
+
+
+def is_open(group: GroupInfo) -> bool:
+    """Whether something in the group is still to be decided."""
+    return any(member.decision not in ("keep", "remove") for member in group.members)
+
+
 Counted = tuple[GroupCount, str | None]  # the count, and why ffmpeg cannot be used
 
 
@@ -124,6 +144,8 @@ class GroupsPage(QWidget):
         self._first_page_in = False
         self._restore: int | None = None
         self._advance_to: int | None = None
+        self._go_on: list[int] | None = None  # after an apply: the groups to look at first
+        self._pages_read = 0
         self._announced: int | None = None
 
         self.header = WrapLabel()
@@ -156,12 +178,17 @@ class GroupsPage(QWidget):
 
     # --- loading ---
 
-    def refresh(self) -> None:
+    def refresh(self, *, go_on: bool = False) -> None:
         """Count the groups and start again from the first page.
 
-        The group that is selected stays selected when it is still there.
+        The group that is selected stays selected when it is still there. With ``go_on`` the
+        next one that has something to decide is selected instead, also when another refresh
+        comes before it is found.
         """
         current = self.current_group()
+        if go_on:
+            self._go_on = self._ids_from(self.list.currentIndex().row())
+        self._pages_read = 0
         self._restore = None if current is None else current.id
         self._advance_to = None
         self._count = None
@@ -196,14 +223,45 @@ class GroupsPage(QWidget):
     def _read_failed_error(self, error: BaseException) -> None:
         self._read_failed(describe_error(error))
 
+    def _ids_from(self, row: int) -> list[int]:
+        """The loaded groups from a row on."""
+        groups = map(self.model.group_at, range(max(0, row), self.model.rowCount()))
+        return [group.id for group in groups if group is not None]
+
     def _page_loaded(self, _added: int) -> None:
-        if not self._first_page_in:
+        self._pages_read += 1
+        if self._go_on is not None:
+            self._first_page_in = True
+            self._select_open(self._go_on)
+        elif not self._first_page_in:
             self._first_page_in = True
             self._select_after_reload()
         elif self._advance_to is not None:
             row, self._advance_to = self._advance_to, None
             self._select_row(row)
         self._show_state()
+
+    def _select_open(self, wanted: list[int]) -> None:
+        """Select the first of ``wanted`` with something to decide, else the first such group
+        of all, else the first group. A page more is read when none is loaded yet."""
+        if self.list.currentIndex().isValid():
+            self._go_on = None  # the person has chosen one meanwhile
+            return
+        rows = [row for i in wanted if (row := self.model.row_of(i)) is not None]
+        for row in (*rows, *range(self.model.rowCount())):
+            group = self.model.group_at(row)
+            if group is not None and is_open(group):
+                break
+        else:
+            if self.model.has_more and self._pages_read < GO_ON_PAGES:
+                self.model.fetchMore()
+                return
+            row = 0
+        self._go_on = self._restore = None
+        if self.model.rowCount():
+            self._select_row(row, force=True)
+        else:
+            self._announce(None)
 
     def _select_after_reload(self) -> None:
         row = None if self._restore is None else self.model.row_of(self._restore)
@@ -247,7 +305,9 @@ class GroupsPage(QWidget):
             self._stack.setCurrentWidget(self.list)
             return
         searched = self._count.searched_at is not None
-        if self.ffmpeg_problem is not None:
+        if self._count.gone:
+            self.empty.setText(_nothing_left(self.kind))
+        elif self.ffmpeg_problem is not None:
             self.empty.setText(no_ffmpeg_text(self.ffmpeg_problem, self.kind))
         elif searched:
             self.empty.setText(_nothing_found(self.kind))

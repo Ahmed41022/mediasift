@@ -58,6 +58,25 @@ def test_dry_run_apply_changes_nothing(cli_run: Cli, reviewed: Expected) -> None
     assert cli_run.doc("history")["sessions"] == []
 
 
+def test_after_an_apply_the_lists_say_that_nothing_is_left(
+    cli_run: Cli, reviewed: Expected
+) -> None:
+    before = cli_run.doc("review", "--all")["groups"]
+    cli_run.doc("apply", "--yes")
+    assert cli_run.doc("review", "--all")["groups"] == []
+    assert "Nothing left here" in cli_run.run("review").stderr
+    stats = cli_run.doc("stats")
+    assert (stats["duplicate_groups"], stats["reclaimable_bytes"]) == (0, 0)
+    plan = cli_run.doc("apply")["plan"]
+    assert (plan["files"], plan["warnings"]) == ([], [])
+    gone = str(before[0]["id"])
+    refused = cli_run.run("review", "--set", gone, str(before[0]["files"][0]["id"]), "keep", code=1)
+    assert f"group {gone} is not shown now" in refused.stderr
+    cli_run.doc("undo")
+    assert cli_run.doc("review", "--all")["groups"] == before
+    assert "Nothing left here" not in cli_run.run("review").stderr
+
+
 def test_undo_after_apply_restores_the_tree(cli_run: Cli, reviewed: Expected) -> None:
     before = snapshot(reviewed.root)
     document = cli_run.doc("apply", "--yes")

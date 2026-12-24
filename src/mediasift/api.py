@@ -343,8 +343,8 @@ class MemberInfo:
 
 @dataclass(frozen=True, slots=True)
 class GroupInfo:
-    """A set of matching files. ``size`` is the size of one file: of the centre when the
-    group has one, as copies that only look alike differ in size."""
+    """A set of matching files: those that are there now. ``size`` is the size of one file: of
+    the centre when the group has one, as copies that only look alike differ in size."""
 
     id: int
     kind: str
@@ -961,12 +961,18 @@ class ImportInfo:
 
 @dataclass(frozen=True, slots=True)
 class GroupCount:
-    """How many groups of a kind are stored, and when that kind was last searched."""
+    """How many groups of a kind there are, and when that kind was last searched.
+
+    Groups and their space are those of the files that are there now. ``gone`` groups were found
+    too, but are not shown: files of theirs were moved away, or a scan did not find them or
+    found them changed. They are back when the files are, as they were.
+    """
 
     kind: str
     groups: int
     reclaimable_bytes: int
     searched_at: str | None
+    gone: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1795,7 +1801,7 @@ class Library:
         self._need_write()
         if choice not in CHOICES:
             raise ConfigError(f"a decision is one of {', '.join(CHOICES)}, not {choice!r}")
-        MatchesRepo(self._db).get_group(group_id)  # an unknown group is an error
+        self._need_members(group_id, [file_id])
         decision = Decision(group_id, file_id, Choice(choice), DecisionSource.USER, reason)
         MatchesRepo(self._db).set_decisions([decision])
 
@@ -1809,24 +1815,50 @@ class Library:
         for choice in choices.values():
             if choice not in CHOICES:
                 raise ConfigError(f"a decision is one of {', '.join(CHOICES)}, not {choice!r}")
-        repo = MatchesRepo(self._db)
-        repo.get_group(group_id)
-        repo.set_decisions(
+        self._need_members(group_id, choices)
+        MatchesRepo(self._db).set_decisions(
             Decision(group_id, file_id, Choice(choice), DecisionSource.USER, reason)
             for file_id, choice in choices.items()
         )
         return self.group(group_id)
 
+    def _need_members(self, group_id: int, file_ids: Iterable[int]) -> None:
+        """``LibraryError`` unless the group is shown and holds these files now."""
+        group = MatchesRepo(self._db).get_group(group_id)
+        if not {member.file_id for member in group.members}.issuperset(file_ids):
+            raise LibraryError("a decision is about a file that is not in the group")
+
     def restore_decisions(self, earlier: GroupInfo) -> GroupInfo:
         """Put a group's decisions back exactly as ``earlier`` shows them, suggestions too.
 
         This is how the window undoes a decision. Members without a decision in ``earlier``
-        end up without one. Returns the group as it is now.
+        end up without one. What is stored about files that are gone, or are as ``earlier``
+        shows them, is not touched. Returns the group as it is now; ``LibraryError`` when it is
+        not shown now.
         """
         self._need_write()
+        with self._db.transaction():
+            # The user's own first. A suggestion for a kept file that is gone counts again while
+            # the user keeps another copy, and is out of the way once that is taken back.
+            self._put_back(earlier, only=DecisionSource.USER.value)
+            self._put_back(earlier)
+        return self.group(earlier.id)
+
+    def _put_back(self, earlier: GroupInfo, only: str | None = None) -> None:
+        """Give the files that are decided otherwise now (``only`` by whom) the decisions that
+        ``earlier`` shows."""
         repo = MatchesRepo(self._db)
-        repo.get_group(earlier.id)
-        restored = [
+        now = {member.file_id: member for member in self.group(earlier.id).members}
+        changed = [
+            member
+            for member in earlier.members
+            if (found := now.get(member.file_id)) is not None
+            and _decision_of(member) != _decision_of(found)
+            and only in (None, found.decided_by)
+        ]
+        for member in changed:
+            repo.clear_decisions(group_id=earlier.id, file_id=member.file_id)
+        repo.set_decisions(
             Decision(
                 earlier.id,
                 member.file_id,
@@ -1834,18 +1866,25 @@ class Library:
                 DecisionSource(member.decided_by or DecisionSource.USER.value),
                 member.reason,
             )
-            for member in earlier.members
+            for member in changed
             if member.decision is not None
-        ]
-        with self._db.transaction():
-            repo.clear_decisions(group_id=earlier.id)
-            repo.set_decisions(restored)
-        return self.group(earlier.id)
+        )
 
     def forget_decisions(self, group_id: int) -> int:
-        """Forget the user's decisions about a group, so that suggestions apply again."""
+        """Forget the user's decisions about a group, so that suggestions apply again.
+
+        Those about files that are gone stay, as nobody can see them now.
+        """
         self._need_write()
-        return MatchesRepo(self._db).clear_decisions(group_id=group_id, source=DecisionSource.USER)
+        repo = MatchesRepo(self._db)
+        with self._db.transaction():
+            return sum(
+                repo.clear_decisions(
+                    group_id=group_id, file_id=member.file_id, source=DecisionSource.USER
+                )
+                for shown in repo.shown([group_id])
+                for member in repo.get_group(shown).members
+            )
 
     # --- acting on files ---
 
@@ -2196,7 +2235,13 @@ class Library:
     def list_groups(
         self, kind: str = EXACT, limit: int = 100, after: PageCursor | None = None
     ) -> GroupPage:
-        """A page of groups, the ones that free most first."""
+        """A page of groups, the ones that free most first.
+
+        Here and everywhere else a file that is not there now, or whose size or time is not
+        that of the file that was compared, is not shown, nor a group that too few files are
+        left of. Nothing about them is forgotten: they are back, with their decisions, when
+        ``undo`` or a scan brings the files back as they were.
+        """
         if limit < 1:
             raise ValueError("limit must be at least 1")
         cursor = None if after is None else GroupCursor(after.reclaimable_bytes, after.group_id)
@@ -2219,7 +2264,8 @@ class Library:
             after = page.next
 
     def group(self, group_id: int) -> GroupInfo:
-        """One stored group with its members and decisions. Raises ``LibraryError``."""
+        """One group with its members and decisions. Raises ``LibraryError`` for a number that
+        is not known, and for a group that is not shown now."""
         return self._group_infos([MatchesRepo(self._db).get_group(group_id)])[0]
 
     def group_member(self, group_id: int, file_id: int) -> MemberInfo:
@@ -2235,11 +2281,12 @@ class Library:
         return members[0]
 
     def count_groups(self, kind: str = EXACT) -> GroupCount:
-        """The number of stored groups of ``kind`` and the space they could free."""
-        matches = MatchesRepo(self._db)
-        groups, reclaimable = matches.count_groups(_kind(kind))
-        run = matches.latest_run(_kind(kind))
-        return GroupCount(kind, groups, reclaimable, None if run is None else run.created_at)
+        """The number of groups of ``kind`` and the space they could free now."""
+        matches, match_kind = MatchesRepo(self._db), _kind(kind)
+        groups, reclaimable = matches.count_groups(match_kind)
+        run = matches.latest_run(match_kind)
+        searched_at = None if run is None else run.created_at
+        return GroupCount(kind, groups, reclaimable, searched_at, matches.count_gone(match_kind))
 
     def decision_tally(self, kind: str = EXACT) -> DecisionTally:
         """How far the decisions about the groups of ``kind`` go, the suggested ones included."""
@@ -2440,6 +2487,10 @@ def leaves_nothing(group: GroupInfo, choices: Mapping[int, str]) -> bool:
     """
     after = [choices.get(m.file_id, m.decision) for m in group.members]
     return bool(after) and all(choice == "remove" for choice in after)
+
+
+def _decision_of(member: MemberInfo) -> tuple[str | None, str | None, str]:
+    return member.decision, member.decided_by, member.reason
 
 
 def _owner_path(by_id: Mapping[int, MemberInfo], member: MemberInfo) -> str:

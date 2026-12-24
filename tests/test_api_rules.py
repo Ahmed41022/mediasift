@@ -161,7 +161,7 @@ def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Library
 
 
 def rows(library: Library, *tables: str) -> list[list[tuple[Any, ...]]]:
-    return [library._db.execute(f"SELECT * FROM {t} ORDER BY 1, 2").fetchall() for t in tables]
+    return [sorted(library._db.execute(f"SELECT * FROM {t}").fetchall(), key=repr) for t in tables]
 
 
 def everything(library: Library) -> object:

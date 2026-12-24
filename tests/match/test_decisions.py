@@ -209,6 +209,7 @@ def test_missing_files_and_disabled_folders_are_never_keepers(tmp_path: Path, li
     other = lib.add_root(tmp_path / "other")
     write(root, "DCIM/IMG_0001.jpg", b"x")
     write(root, "plain.jpg", b"x")
+    write(root, "copy of plain.jpg", b"x")
     write(other, "DCIM/IMG_0002.jpg", b"x")
     records = {**lib.index(root), **{f"o/{k}": v for k, v in lib.index(other).items()}}
     store(lib, MatchKind.EXACT, list(records.values()))
@@ -221,21 +222,53 @@ def test_missing_files_and_disabled_folders_are_never_keepers(tmp_path: Path, li
 
     suggest(lib)
 
-    decisions = next(iter(all_decisions(lib).values()))
-    assert decisions[records["plain.jpg"].id].choice is Choice.KEEP
-    assert decisions[gone.id].choice is Choice.UNDECIDED
-    assert decisions[gone.id].reason == "not available (missing)"
-    assert decisions[records["o/DCIM/IMG_0002.jpg"].id].reason == "not available (disabled)"
+    ((group, decisions),) = all_decisions(lib).items()
+    assert {i: d.choice for i, d in decisions.items()} == {
+        records["plain.jpg"].id: Choice.KEEP,
+        records["copy of plain.jpg"].id: Choice.REMOVE,
+    }
+    assert MatchesRepo(lib.db).stored_decisions([group]) == {group: decisions}
 
 
-def test_a_group_with_nothing_available_is_skipped(root: Root, lib: Library) -> None:
+def test_a_group_whose_files_are_gone_or_ruled_out_is_left_alone(root: Root, lib: Library) -> None:
     write(root, "a.jpg", b"x")
     write(root, "b.jpg", b"x")
     store(lib, MatchKind.EXACT, list(lib.index(root).values()))
+    ((group, _),) = all_decisions(lib).items()
     RootsRepo(lib.db).set_enabled(root.id, False)
     summary = suggest(lib)
-    assert summary.skipped == 1
-    assert all(not ds for ds in all_decisions(lib).values())
+    assert (summary.groups, summary.stored) == (0, 0)
+    RootsRepo(lib.db).set_enabled(root.id, True)
+    for file_id in names(lib, root):
+        set_user(lib, group, file_id, Choice.UNDECIDED)
+    summary = suggest(lib)
+    assert (summary.skipped, summary.stored) == (1, 0)
+
+
+def test_suggesting_again_keeps_what_was_said_about_a_file_that_is_gone(
+    root: Root, lib: Library
+) -> None:
+    for name in ("a.jpg", "copy of a.jpg", "copy (2) of a.jpg"):
+        write(root, name, b"x")
+    records = lib.index(root)
+    store(lib, MatchKind.EXACT, list(records.values()))
+    suggest(lib)
+    ((group, first),) = all_decisions(lib).items()
+    (kept,) = (i for i, d in first.items() if d.choice is Choice.KEEP)
+    one, _ = (i for i, d in first.items() if d.choice is Choice.REMOVE)
+
+    lib.files.set_status([one], FileStatus.MISSING)
+    suggest(lib)
+    lib.files.set_status([one], FileStatus.PRESENT)
+    assert all_decisions(lib) == {group: first}  # the same file is kept, so nothing changed
+
+    lib.files.set_status([kept], FileStatus.MISSING)
+    suggest(lib)
+    lib.files.set_status([kept], FileStatus.PRESENT)
+    after = all_decisions(lib)[group]
+    # Its suggestion was made for another choice. Now nobody has looked at it beside the new one.
+    assert kept not in after
+    assert sorted(d.choice for d in after.values()) == [Choice.KEEP, Choice.REMOVE]
 
 
 def test_other_names_of_the_keeper_are_kept(root: Root, lib: Library) -> None:

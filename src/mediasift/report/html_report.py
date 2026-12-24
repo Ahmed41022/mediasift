@@ -110,6 +110,6 @@ def write_html(
             stream.write(_group(group) + "\n")
             count += 1
         if count == 0:
-            stream.write("<p>No duplicate files were found.</p>\n")
+            stream.write("<p>There are no groups to show.</p>\n")
         stream.write("</body>\n</html>\n")
     return count

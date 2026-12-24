@@ -38,6 +38,7 @@ def _kind_view(library: Library, kind: str) -> dict[str, Any]:
         "kind": kind,
         "groups": found.groups,
         "reclaimable": found.reclaimable_bytes,
+        "gone": found.gone,
         "decided": decided.groups,
         "remove_files": decided.files,
         "remove_bytes": decided.bytes,

@@ -175,6 +175,8 @@ class OverviewPage(QWidget):
                 continue
             if count.searched_at is None:
                 label.setText(tr("not searched yet"))
+            elif count.gone and not count.groups:
+                label.setText(tr("nothing left; a new search may find more"))
             elif count.kind == AUDIO_TAGS:  # nothing is freed by a hint
                 label.setText(
                     tr(

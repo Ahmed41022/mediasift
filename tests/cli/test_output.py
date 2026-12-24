@@ -127,7 +127,7 @@ def test_html_is_escaped_self_contained_and_bidi_safe(tmp_path: Path) -> None:
 
 def test_html_without_groups_says_so(tmp_path: Path) -> None:
     write_html(tmp_path / "r.html", [])
-    assert "No duplicate files" in (tmp_path / "r.html").read_text(encoding="utf-8")
+    assert "There are no groups to show" in (tmp_path / "r.html").read_text(encoding="utf-8")
 
 
 def test_csv_round_trips_and_defuses_formulas(tmp_path: Path) -> None:

@@ -152,6 +152,17 @@ CATALOG: dict[str, str] = {
     "No exact duplicates were found.": "لم يُعثر على نسخ مطابقة.",
     "No similar pictures were found.": "لم يُعثر على صور متشابهة.",
     "No bursts were found.": "لم يُعثر على لقطات متتابعة.",
+    "Nothing left here: the files of the groups that were found were moved or changed, or "
+    'are gone. After adding new files or changing others, scan and press "{button}" again: '
+    "there may be more.": (
+        "لم يبقَ شيء هنا: ملفات المجموعات التي عُثر عليها نُقلت أو تغيّرت أو لم تعد موجودة. بعد إضافة "
+        "ملفات جديدة أو تغيير غيرها، افحص ثم اضغط «{button}» مرة أخرى: قد يكون هناك المزيد."
+    ),
+    "nothing left; a new search may find more": "لم يبقَ شيء؛ قد يجد بحث جديد المزيد",
+    "That group is not shown any more, as its files were moved or changed, or are gone. "
+    "Nothing was changed.": (
+        "لم تعد تلك المجموعة معروضة، لأن ملفاتها نُقلت أو تغيّرت أو لم تعد موجودة. لم يتغير شيء."
+    ),
     # --- the compare view ---
     "Choose a group to compare its files.": "اختر مجموعة لمقارنة ملفاتها.",
     "{count} {count:file|files}, {size} each": "عدد الملفات: {count}، حجم كل منها: {size}",
