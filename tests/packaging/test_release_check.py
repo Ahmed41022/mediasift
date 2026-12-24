@@ -451,3 +451,16 @@ def test_the_source_of_libfuse_goes_with_the_appimage(checkout, tmp_path, missin
     source = make_tar(tmp_path / "out" / RUNTIME, files)
     problems = release_check.check_release([source], root=checkout)
     assert len(problems) == 1 and RUNTIME in problems[0] and "has no" in problems[0]
+
+
+def test_the_check_does_not_find_itself_on_the_machines_of_github() -> None:
+    """Its own source is in the sdist, which is made there."""
+    patterns = release_check.private_patterns(
+        Path("/home") / "runner",
+        Path("/home") / "runner/work/mediasift/mediasift",
+        "runner",
+        "runnervm",
+    )
+    source = (ROOT / "packaging" / "release_check.py").read_bytes()
+    assert not [pattern.pattern for pattern in patterns if pattern.search(source)]
+    assert not release_check.BUILD_FOLDER.search(source)

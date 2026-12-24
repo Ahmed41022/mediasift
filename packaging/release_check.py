@@ -97,7 +97,8 @@ PERSON = re.compile(
 )
 EXAMPLE_NAMES = frozenset({b"sara", b"user", b"you", b"me", b"public", b"name"})
 BUILD_FOLDER = re.compile(
-    rb"[A-Za-z]:[\\/]{1,4}a[\\/]{1,4}mediasift[\\/]|/home/runner/work/(?:mediasift)/",
+    # In pieces: this file is in the sdist, where the check would find itself.
+    rb"[A-Za-z]:[\\/]{1,4}a[\\/]{1,4}mediasift[\\/]|/home/" rb"runner/work/mediasift/",
     re.IGNORECASE,
 )
 COMMON_USERS = frozenset({"root", "user", "admin", "runner", "runneradmin", "administrator"})
