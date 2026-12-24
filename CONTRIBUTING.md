@@ -43,12 +43,17 @@ python packaging/smoke.py --cli dist\MediaSift\mediasift.exe --window dist\Media
 On Linux the folder of the environment is `bin` and the programs have no `.exe`. `smoke.py` runs with
 the Python of your checkout (`dev` extra), and tries the package as a user would. ffmpeg is never put
 into the package. The workflows in `.github/workflows` do the same in CI, and make the installer, the
-AppImage and the Python packages there. Installers are only ever run in CI.
+AppImage and the Python packages there: see the first lines of `packaging/windows/build.ps1`,
+`packaging/linux/build.sh` and `packaging/wheel.py`. Try installers in CI or in a virtual machine, not
+on the computer you work on.
+
+The build stops when something is in the package that nobody has looked at yet: a library, a
+licence, a new version of a wheel. [docs/licences.md](docs/licences.md) says what to do then.
 
 ## Make a release
 
-1. Set the new version in `src/mediasift/__init__.py` and `pyproject.toml`, and give it a dated
-   section in `CHANGELOG.md`.
+1. Set the new version in `src/mediasift/__init__.py`, the one place that has it, and give it a dated
+   section in `CHANGELOG.md`: `## 1.2.3 - 2027-01-31`.
 2. Merge to `main`, then push a tag `v<version>`.
 3. The Release workflow builds and tests everything, checks the files, and makes a **draft** release
    with `SHA256SUMS`. A person looks at it and publishes it.

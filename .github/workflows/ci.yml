@@ -26,15 +26,17 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.13"]
-        part: [choosing, rest]
+        part: [choosing, packaging, rest]
         # "rest" is everything that "choosing" does not name, so a new folder is always tested.
         include:
           - part: choosing
             tests: tests/gui tests/keeper tests/match tests/quality
+          - part: packaging
+            tests: tests/packaging
           - part: rest
             tests: >-
               tests --ignore=tests/gui --ignore=tests/keeper --ignore=tests/match
-              --ignore=tests/quality
+              --ignore=tests/quality --ignore=tests/packaging
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -47,7 +49,8 @@ jobs:
       - name: ffmpeg and Qt libraries (Linux)
         if: runner.os == 'Linux'
         run: >-
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          sudo timeout 300 apt-get -o Acquire::Retries=3 update -qq &&
+          sudo timeout 600 apt-get -o Acquire::Retries=3 install -y -qq ffmpeg
           libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
