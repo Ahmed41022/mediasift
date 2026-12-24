@@ -32,7 +32,7 @@ _PARTS = (
     "click",
     "rich",
     "platformdirs",
-    "send2trash",
+    "Send2Trash",
     "pi-heif",
     "rawpy",
 )
