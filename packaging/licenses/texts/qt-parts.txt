@@ -1,0 +1,381 @@
+Third-party code inside Qt
+==========================
+
+Qt itself is used under the LGPL version 3. These parts of other authors are compiled into the
+libraries and plugins of Qt that come with MediaSift. The list follows the attributions in the
+documentation of Qt 6.12 (https://doc.qt.io/qt-6/licenses-used-in-qt.html). Not every part is in the
+files for every system.
+
+Qt Core
+  PCRE2 10.49             Copyright (c) 1997-2007 University of Cambridge                 BSD-3-Clause
+                          Copyright (c) 2007-2024 Philip Hazel
+                          Copyright (c) 2010-2024 Zoltan Herczeg
+  PCRE2 SLJIT             Copyright Zoltan Herczeg                                        BSD-2-Clause
+  double-conversion 3.4   Copyright 2006-2012, the V8 project authors                     BSD-3-Clause
+  Easing Equations        Copyright (c) 2001 Robert Penner                                BSD-3-Clause
+  SHA-384 and SHA-512     Copyright (c) 2011 IETF Trust and the persons identified as     BSD-3-Clause
+                          authors of the code. All rights reserved.
+  SHA-3 brg_endian        Copyright (c) 1998-2013, Brian Gladman, Worcester, UK.          BSD-2-Clause
+                          All rights reserved.
+  TinyCBOR                Copyright (C) 2015-2026 Intel Corporation                       MIT
+  forkfd                  Copyright (C) 2016 Intel Corporation                            MIT
+                          Copyright (C) 2015 Klarälvdalens Datakonsult AB, a KDAB Group company
+  zlib                    Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler         Zlib
+  Apache Tika MIME types  Copyright 2026 The Apache Software Foundation                   Apache-2.0
+  Unicode data            Copyright (C) 1991-2025 Unicode, Inc.                           Unicode-DFS-2016
+  Unicode CLDR 48.2       Copyright (C) 2004-2025 Unicode, Inc.                           Unicode-3.0
+  BLAKE2, SHA-3 Keccak, SipHash, tl::expected                                             CC0-1.0
+  MD4, MD5, SHA-1                                                                         public domain
+
+Qt Gui and its platform plugins
+  FreeType 2.15.0         Copyright (c) 1996-2026 David Turner, Robert Wilhelm,           FTL
+                          Dominik Röttsches, and Werner Lemberg, and others
+                          (portions of this software are copyright (c) 2026 The FreeType
+                          Project (https://freetype.org). All rights reserved.)
+  HarfBuzz 15.1.0         see the list of authors in the licence file of Pillow           MIT
+  libjpeg-turbo 3.2.1     Copyright (C) 1991-2026 The libjpeg-turbo Project and others    IJG, BSD-3-Clause
+  libpng 1.6.59           Copyright (c) 1995-2026 The PNG Reference Library Authors.      libpng-2.0
+  MD4C 0.6.0              Copyright (c) 2016-2026 Martin Mitáš                            MIT
+  Pixman 0.17.12          Copyright (c) 2009 Nokia Corporation                            MIT
+  Vulkan Memory Allocator Copyright (c) 2017-2025 Advanced Micro Devices, Inc.            MIT
+  D3D12 Memory Allocator  Copyright (c) 2019-2026 Advanced Micro Devices, Inc.            MIT
+  D3D12 mipmap generator  Copyright (c) 2015 Microsoft                                    MIT
+  OpenGL headers          Copyright (c) 2013-2014 The Khronos Group Inc.                  MIT
+  Vulkan API registry     Copyright (c) 2015-2025 The Khronos Group Inc.                  MIT
+  WebGradients            Copyright (c) 2017 itmeo                                        MIT
+  XCB-XInput              Copyright (C) 2001-2006 Bart Massey, Jamey Sharp, and           MIT
+                          Josh Triplett; Copyright (C) 2006 Peter Hutterer;
+                          Copyright (C) 2013 Daniel Martin
+  X Server helper         Copyright (c) 1987, 1988 X Consortium; Copyright 1987, 1988     X11, HPND
+                          by Digital Equipment Corporation, Maynard, Massachusetts.
+  Adobe Glyph List        Copyright 2002, 2003, 2005, 2006, 2008, 2010, 2015 Adobe        BSD-3-Clause
+                          Systems
+  Emoji Segmenter 0.4.0   Copyright 2019 Google LLC                                       Apache-2.0
+  Smooth scaling          Copyright (C) 2004, 2005 Daniel M. Duley                        BSD-2-Clause
+                          Copyright (C) 2000 Carsten Haitzler and various contributors    Imlib2
+  Wintab API              Copyright 1991-1998 by LCS/Telegraphics.                        free use, see below
+  sRGB colour profile     Copyright International Color Consortium, 2015                  free use, see below
+
+Qt Network
+  Public Suffix List      the list at https://publicsuffix.org; its source form is        MPL-2.0
+                          src/3rdparty/libpsl/psl_data.cpp in the source of Qt
+  libpsl                  Copyright 2014-2016 The Chromium Authors. All rights reserved.  BSD-3-Clause
+
+Qt D-Bus (Linux)
+  libdbus headers         used under the Academic Free License 2.1                        AFL-2.1
+
+Qt Wayland client (Linux): code made from descriptions of protocols
+  KDE D-Bus menu          Copyright 2017 David Edmundson                                  LGPL-2.1-or-later
+  text-input version 2    Copyright its authors, see the file in the source of Qt         HPND
+  all other protocols     Copyright their authors, see the files in the source of Qt      MIT
+
+Plugins for picture formats
+  libtiff 4.7.2           Copyright (c) 1988-1997 Sam Leffler                             libtiff
+                          Copyright (c) 1991-1997 Silicon Graphics, Inc.
+  libwebp 1.6.0           Copyright (c) 2010, Google Inc. All rights reserved.            BSD-3-Clause
+
+ICU 73, separate files on Linux (libicudata, libicui18n, libicuuc)
+                          Copyright (C) 1991-2023 Unicode, Inc. All rights reserved.      Unicode-DFS-2016
+
+The texts of the licences of FreeType (FTL), HarfBuzz, libjpeg-turbo, libpng, libtiff and libwebp
+are in the licence file of Pillow, which uses the same libraries. Apache 2.0, MPL 2.0 and LGPL 2.1
+have files of their own in this folder. All others follow.
+
+
+MIT
+---
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+BSD-2-Clause
+------------
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+BSD-3-Clause
+------------
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+Zlib
+----
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use
+of this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim
+   that you wrote the original software. If you use this software in a product,
+   an acknowledgment in the product documentation would be appreciated but is
+   not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+
+Unicode-DFS-2016 (Unicode data, ICU)
+------------------------------------
+
+UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
+
+See Terms of Use <https://www.unicode.org/copyright.html>
+for definitions of Unicode Inc.'s Data Files and Software.
+
+NOTICE TO USER: Carefully read the following legal agreement.
+BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
+DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
+YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT.
+IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
+THE DATA FILES OR SOFTWARE.
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright (c) 1991-2023 Unicode, Inc. All rights reserved.
+Distributed under the Terms of Use in https://www.unicode.org/copyright.html.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Unicode data files and any associated documentation
+(the "Data Files") or Unicode software and any associated documentation
+(the "Software") to deal in the Data Files or Software
+without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, and/or sell copies of
+the Data Files or Software, and to permit persons to whom the Data Files
+or Software are furnished to do so, provided that either
+(a) this copyright and permission notice appear with all copies
+of the Data Files or Software, or
+(b) this copyright and permission notice appear in associated
+Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT OF THIRD PARTY RIGHTS.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
+NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
+DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder
+shall not be used in advertising or otherwise to promote the sale,
+use or other dealings in these Data Files or Software without prior
+written authorization of the copyright holder.
+
+
+Unicode-3.0 (Unicode CLDR)
+--------------------------
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright (c) 1991-2023 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+
+Imlib2 (smooth scaling)
+-----------------------
+
+Copyright (C) 2000 Carsten Haitzler and various contributors (see AUTHORS)
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies of the Software and its Copyright notices. In addition
+publicly documented acknowledgment must be given that this software has
+been used if no source code of this software is made available publicly.
+This includes acknowledgments in either Copyright notices, Manuals,
+Publicity and Marketing documents or any documentation provided with any
+product containing this software. This License does not apply to any
+software that links to the libraries provided by this software
+(statically or dynamically), but only to the software provided.
+
+Please see the COPYING.PLAIN for a plain-english explanation of this
+notice and it's intent.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+X11 and HPND (X Server helper)
+------------------------------
+
+Copyright (c) 1987, 1988  X Consortium
+
+The text of the MIT licence above, and:
+
+Except as contained in this notice, the name of the X Consortium shall not be
+used in advertising or otherwise to promote the sale, use or other dealings
+in this Software without prior written authorization from the X Consortium.
+
+Copyright 1987, 1988 by Digital Equipment Corporation, Maynard, Massachusetts.
+
+                        All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name of Digital not be
+used in advertising or publicity pertaining to distribution of the
+software without specific, written prior permission.
+
+DIGITAL DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING
+ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL
+DIGITAL BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR
+ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+SOFTWARE.
+
+
+HPND (Wayland text-input version 2)
+-----------------------------------
+
+Permission to use, copy, modify, distribute, and sell this
+software and its documentation for any purpose is hereby granted
+without fee, provided that the above copyright notice appear in
+all copies and that both that copyright notice and this permission
+notice appear in supporting documentation, and that the name of
+the copyright holders not be used in advertising or publicity
+pertaining to distribution of the software without specific,
+written prior permission.  The copyright holders make no
+representations about the suitability of this software for any
+purpose.  It is provided "as is" without express or implied
+warranty.
+
+THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
+SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+
+Wintab API
+----------
+
+The text and information contained in this file may be freely used, copied, or
+distributed without compensation or licensing restrictions.
+
+
+sRGB colour profile
+-------------------
+
+This profile is made available by the International Color Consortium, and may be copied,
+distributed, embedded, made, used, and sold without restriction. Altered versions of this
+profile shall have the original identification and copyright information removed and
+shall not be misrepresented as the original profile.

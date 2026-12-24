@@ -1,0 +1,105 @@
+name: Release
+# A tag v1.2.3 on main builds everything, tests and checks it, and makes a DRAFT of a release.
+# A person looks at the draft and publishes it. Started by hand it does the same without a release:
+# the files are then in the artifact "release-files".
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  PYTHONUTF8: "1"
+defaults:
+  run:
+    shell: bash
+jobs:
+  # First what takes a minute, so that a wrong tag does not cost an hour.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - name: The tag is on main
+        if: github.ref_type == 'tag'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main"
+            exit 1
+          fi
+      - name: Tag, version and changelog say the same
+        if: github.ref_type == 'tag'
+        run: python packaging/release_check.py --tag "$GITHUB_REF_NAME"
+
+  package:
+    needs: version
+    uses: ./.github/workflows/package.yml
+    permissions:
+      contents: read
+
+  check:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: artifacts }
+      - name: Check what is in them, and write SHA256SUMS
+        run: |
+          mkdir release
+          for name in installer-windows appimage-linux python-package; do
+            if [ -d "artifacts/$name" ]; then
+              find "artifacts/$name" -type f -exec cp --no-clobber --target-directory release {} +
+            else
+              echo "::warning::there is no artifact $name"
+            fi
+          done
+          options=(--notes notes.md)
+          for name in bundle-windows bundle-linux; do
+            options+=(--inside "artifacts/$name")
+          done
+          # With a tag every kind of file must be there; a try by hand may lack one.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            options+=(--tag "$GITHUB_REF_NAME")
+          fi
+          python packaging/release_check.py "${options[@]}" release/*
+          mv notes.md release/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+
+  # The only job that may write, so it runs nothing from the repository or its packages.
+  draft:
+    needs: check
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-files, path: release }
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv release/notes.md .
+          (cd release && sha256sum --check SHA256SUMS)
+          options=(--draft --verify-tag --title "MediaSift ${GITHUB_REF_NAME#v}")
+          if [[ "$GITHUB_REF_NAME" =~ (a|b|rc)[0-9]+$ ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${options[@]}" --notes-file notes.md release/*

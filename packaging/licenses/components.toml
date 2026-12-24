@@ -1,0 +1,1292 @@
+# Everything that ends up in a package of MediaSift, on Windows and on Linux.
+#
+# packaging/notices.py reads this. It stops the build when a program file or a Python package in
+# the package belongs to none of these, so a new part is looked at by a person before it is given
+# to others. How to add one: docs/licences.md.
+#
+# A component:
+#   name, copyright, home   for the reader of the notice
+#   with       a file of another component: this one is named whenever that file is there
+#   appimage   true: only in an AppImage (notices.py --appimage)
+#   licences   SPDX names we use it under; each must be in "allowed" below
+#   offered    the choice its authors give, when there is one
+#   version    where the version comes from:  dist:NAME (the installed Python package), probe:NAME
+#              (the library is asked, see notices.py), file (the version inside the Windows file),
+#              ubuntu (the installed package of the system), or the version itself
+#   source     where the source of exactly this version is ({version} is filled in)
+#   files      its program files in the package, below _internal; * stays within one folder
+#   packages   its Python packages in the archive, by the name they are imported with
+#   reviewed   the versions whose contents were looked at. A new version of a wheel may carry
+#              other libraries: look into it, then add the version here
+#   texts      licence texts:  kept:FILE (in texts/ here), dist:NAME (all licence files of the
+#              installed package), python (the licence file of the Python that builds)
+#   lgpl       true: a library its users may replace, named as such in the notice
+#   replace    how, when putting a changed file in the place of the old one is not enough
+#   note       anything else a reader should know
+#   parts      libraries of others that were compiled into its files, or lie beside them
+# version, source and a part's name can differ by system: {windows = "...", linux = "..."}.
+
+# Licences that let us pass on the program as it is, under the MIT licence of our own part.
+allowed = [
+  "0BSD",
+  "AFL-2.1",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSD-3-Clause-Open-MPI",
+  "bzip2-1.0.6",
+  "CC0-1.0",
+  "FTL",
+  "GPL-2.0-or-later WITH Bootloader-exception",
+  "GPL-3.0-or-later WITH GCC-exception-3.1",
+  "HPND",
+  "HPND-sell-variant",
+  "IJG",
+  "ISC",
+  "JasPer-2.0",
+  "LGPL-2.0-or-later",
+  "LGPL-2.1-only",
+  "LGPL-2.1-or-later",
+  "LGPL-3.0-only",
+  "LGPL-3.0-or-later",
+  "libpng-2.0",
+  "LicenseRef-Microsoft-Distributable-Code",
+  "LicenseRef-Public-Domain",
+  "libtiff",
+  "MIT",
+  "MIT-CMU",
+  "MPL-2.0",
+  "NCSA",
+  "PSF-2.0",
+  "Unicode-DFS-2016",
+  "X11",
+  "Zlib",
+]
+
+# Never in a package, whatever the rest of this file says. Only the name of the file counts, in
+# any folder; Python packages are compared by name too.
+[[refused]]
+files = ["libreadline*", "readline.*", "libhistory*"]
+packages = ["readline", "gnureadline"]
+why = "GNU Readline is under the GPL"
+
+[[refused]]
+files = ["libgdbm*", "_gdbm.*"]
+packages = ["_gdbm"]
+why = "GNU dbm is under the GPL"
+
+[[refused]]
+files = ["libdb-*", "libdb.*"]
+why = "Berkeley DB is under the AGPL or the Sleepycat licence"
+
+[[refused]]
+files = ["libx264*", "x264*", "libx265*", "x265*"]
+why = "x264 and x265 are under the GPL"
+
+[[refused]]
+files = [
+  "ffmpeg*",
+  "ffprobe*",
+  "ffplay*",
+  "avcodec*",
+  "avformat*",
+  "avutil*",
+  "avfilter*",
+  "swscale*",
+  "swresample*",
+  "libavcodec*",
+  "libavformat*",
+  "libavutil*",
+  "libavfilter*",
+  "libswscale*",
+  "libswresample*",
+]
+why = "ffmpeg is a program of its own that users install themselves (many builds are under the GPL)"
+
+[[refused]]
+files = ["_pillow_heif.*"]
+packages = ["pillow_heif", "_pillow_heif"]
+why = "the wheels of pillow-heif carry x265 (GPL); pi-heif is the one without it"
+
+[[refused]]
+files = ["libimagequant*", "imagequant*"]
+why = "libimagequant is under the GPL"
+
+[[refused]]
+files = ["libfdk-aac*", "libfaac*"]
+why = "the licence of this encoder does not go together with the LGPL parts, or forbids selling"
+
+[[refused]]
+files = [
+  "*Qt6VirtualKeyboard*",
+  "*qtvirtualkeyboard*",
+  "*Qt6WaylandCompositor*",
+  "*Qt6WaylandEglCompositor*",
+  "*Qt6Lottie*",
+  "*qlottie*",
+  "*Qt6QuickTimeline*",
+  "*Qt6QmlCompiler*",
+  "*Qt6Quick3D*",
+  "*Qt6Graphs*",
+  "*Qt6HttpServer*",
+  "*Qt6NetworkAuth*",
+  "*Qt6Mqtt*",
+  "*Qt6Coap*",
+  "*Qt6Grpc*",
+  "*Qt6CanvasPainter*",
+]
+why = "this module of Qt is offered under the GPL only, not the LGPL"
+
+[[refused]]
+files = ["ucrtbase.dll", "api-ms-win-*.dll"]
+why = """a part of Windows 10 and 11, which always use their own copy; PyInstaller takes it from \
+whatever program is first on PATH. Leave it out in mediasift.spec"""
+
+# ---------------------------------------------------------------------------------------------
+# Python and what comes with it
+# ---------------------------------------------------------------------------------------------
+
+[[component]]
+name = "Python"
+version = "probe:python"
+licences = ["PSF-2.0"]
+copyright = "Copyright (c) 2001 Python Software Foundation. All Rights Reserved."
+home = "https://www.python.org"
+source = "https://www.python.org/ftp/python/{version}/"
+files = [
+  "python3*.dll",
+  "libpython3*.so*",
+  "python3.*/lib-dynload/*.so",
+  "_asyncio.pyd",
+  "_bz2.pyd",
+  "_ctypes.pyd",
+  "_decimal.pyd",
+  "_elementtree.pyd",
+  "_hashlib.pyd",
+  "_interpchannels.pyd",
+  "_interpqueues.pyd",
+  "_interpreters.pyd",
+  "_lzma.pyd",
+  "_multiprocessing.pyd",
+  "_overlapped.pyd",
+  "_queue.pyd",
+  "_remote_debugging.pyd",
+  "_socket.pyd",
+  "_sqlite3.pyd",
+  "_ssl.pyd",
+  "_uuid.pyd",
+  "_wmi.pyd",
+  "_zoneinfo.pyd",
+  "_zstd.pyd",
+  "pyexpat.pyd",
+  "select.pyd",
+  "unicodedata.pyd",
+]
+texts = ["python", "kept:python-parts.txt"]
+
+  [[component.parts]]
+  name = "expat"
+  version = "probe:expat"
+  licences = ["MIT"]
+  copyright = """Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper; \
+Copyright (c) 2001-2025 Expat maintainers"""
+  home = "https://libexpat.github.io"
+
+  [[component.parts]]
+  name = "libmpdec"
+  version = "probe:libmpdec"
+  licences = ["BSD-2-Clause"]
+  copyright = "Copyright (c) 2008-2020 Stefan Krah. All rights reserved."
+  home = "https://www.bytereef.org/mpdecimal/"
+
+  [[component.parts]]
+  name = "zlib"
+  systems = ["windows"]
+  version = "probe:zlib"
+  licences = ["Zlib"]
+  copyright = "Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler"
+  home = "https://zlib.net"
+
+  [[component.parts]]
+  name = "bzip2"
+  systems = ["windows"]
+  version = "1.0.8"
+  licences = ["bzip2-1.0.6"]
+  copyright = "Copyright (C) 1996-2019 Julian R Seward. All rights reserved."
+  home = "https://sourceware.org/bzip2/"
+
+  [[component.parts]]
+  name = "XZ Utils (liblzma)"
+  systems = ["windows"]
+  licences = ["LicenseRef-Public-Domain"]
+  copyright = "public domain (versions from 5.6 on: 0BSD), Lasse Collin and others"
+  home = "https://tukaani.org/xz/"
+
+[[component]]
+name = "OpenSSL"
+version = "probe:openssl"
+licences = ["Apache-2.0"]
+copyright = "Copyright (c) 1998-2025 The OpenSSL Project Authors. All Rights Reserved."
+home = "https://www.openssl.org"
+source = "https://github.com/openssl/openssl/releases/tag/openssl-{version}"
+files = ["libcrypto-3*.dll", "libssl-3*.dll"]
+texts = ["kept:Apache-2.0.txt"]
+
+[[component]]
+name = "SQLite"
+version = "probe:sqlite"
+licences = ["LicenseRef-Public-Domain"]
+copyright = "public domain, D. Richard Hipp and others"
+home = "https://www.sqlite.org"
+source = "https://www.sqlite.org/src/info/version-{version}"
+files = ["sqlite3.dll"]
+
+[[component]]
+name = "libffi"
+licences = ["MIT"]
+copyright = "Copyright (c) 1996-2022 Anthony Green, Red Hat, Inc and others."
+home = "https://sourceware.org/libffi/"
+source = "https://github.com/python/cpython-source-deps"
+files = ["libffi-8.dll"]
+texts = ["kept:python-parts.txt"]
+
+[[component]]
+name = "Microsoft Visual C++ runtime"
+version = "file"
+licences = ["LicenseRef-Microsoft-Distributable-Code"]
+copyright = "Copyright (c) Microsoft Corporation. All rights reserved."
+home = "https://learn.microsoft.com/visualstudio/releases/2022/redistribution"
+files = [
+  "vcruntime140*.dll",
+  "PySide6/msvcp140*.dll",
+  "PySide6/vcruntime140*.dll",
+  "shiboken6/msvcp140*.dll",
+  "shiboken6/vcruntime140*.dll",
+  "numpy.libs/msvcp140-*.dll",
+  "rawpy/vcomp140.dll",
+]
+texts = ["kept:microsoft-runtime.txt"]
+note = """Not free software: Microsoft allows passing the files on unchanged with a program. There \
+is no source for them."""
+
+[[component]]
+name = "PyInstaller (the programs' first part, and the loader of the modules)"
+version = "dist:pyinstaller"
+licences = ["GPL-2.0-or-later WITH Bootloader-exception", "Apache-2.0"]
+copyright = """Copyright (c) 2010-2023, PyInstaller Development Team; Copyright (c) 2005-2009, \
+Giovanni Bajo; based on previous work under copyright (c) 2002 McMillan Enterprises, Inc."""
+home = "https://pyinstaller.org"
+source = "https://github.com/pyinstaller/pyinstaller/tree/v{version}"
+packages = ["pyiboot*", "pyimod*", "pyi_rth_*", "_pyi_rth_utils"]
+texts = ["dist:pyinstaller", "kept:Apache-2.0.txt"]
+note = """Its exception allows passing on programs made with it without any condition. The \
+run-time hooks are under the Apache licence 2.0."""
+
+  [[component.parts]]
+  name = "zlib (in the first part of the programs)"
+  licences = ["Zlib"]
+  copyright = "Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler"
+  home = "https://zlib.net"
+
+# ---------------------------------------------------------------------------------------------
+# The window: Qt
+# ---------------------------------------------------------------------------------------------
+
+[[component]]
+name = "Qt for Python (PySide6 and Shiboken)"
+version = "dist:pyside6-essentials"
+reviewed = ["6.12.0", "6.12.1"]
+licences = ["LGPL-3.0-only"]
+offered = "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+copyright = "Copyright (C) The Qt Company Ltd. and other contributors."
+home = "https://pyside.org"
+source = "https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-{version}-src/"
+files = [
+  "PySide6/QtCore.*",
+  "PySide6/QtDBus.*",
+  "PySide6/QtGui.*",
+  "PySide6/QtNetwork.*",
+  "PySide6/QtSvg.*",
+  "PySide6/QtWidgets.*",
+  "PySide6/*pyside6.abi3.*",
+  "shiboken6/Shiboken.*",
+  "shiboken6/*shiboken6.abi3.*",
+]
+packages = ["PySide6", "shiboken6"]
+texts = ["kept:LGPL-3.0.txt", "kept:GPL-3.0.txt"]
+lgpl = true
+
+[[component]]
+name = "Qt"
+version = "dist:pyside6-essentials"
+reviewed = ["6.12.0", "6.12.1"]
+licences = ["LGPL-3.0-only"]
+offered = "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+copyright = "Copyright (C) The Qt Company Ltd. and other contributors."
+home = "https://www.qt.io"
+source = "https://download.qt.io/official_releases/qt/6.12/{version}/submodules/"
+files = [
+  "PySide6/Qt6Core.dll",
+  "PySide6/Qt6Gui.dll",
+  "PySide6/Qt6Network.dll",
+  "PySide6/Qt6Svg.dll",
+  "PySide6/Qt6Widgets.dll",
+  "PySide6/plugins/generic/qtuiotouchplugin.dll",
+  "PySide6/plugins/iconengines/qsvgicon.dll",
+  "PySide6/plugins/imageformats/q[!p]*.dll",
+  "PySide6/plugins/networkinformation/*.dll",
+  "PySide6/plugins/platforms/q*.dll",
+  "PySide6/plugins/styles/qmodernwindowsstyle.dll",
+  "PySide6/plugins/tls/*.dll",
+  "PySide6/Qt/lib/libQt6Core.so*",
+  "PySide6/Qt/lib/libQt6DBus.so*",
+  "PySide6/Qt/lib/libQt6EglFSDeviceIntegration.so*",
+  "PySide6/Qt/lib/libQt6EglFsKms*Support.so*",
+  "PySide6/Qt/lib/libQt6Gui.so*",
+  "PySide6/Qt/lib/libQt6Network.so*",
+  "PySide6/Qt/lib/libQt6OpenGL.so*",
+  "PySide6/Qt/lib/libQt6Svg.so*",
+  "PySide6/Qt/lib/libQt6WaylandClient.so*",
+  "PySide6/Qt/lib/libQt6Widgets.so*",
+  "PySide6/Qt/lib/libQt6WlShellIntegration.so*",
+  "PySide6/Qt/lib/libQt6XcbQpa.so*",
+  "PySide6/Qt/plugins/egldeviceintegrations/*.so",
+  "PySide6/Qt/plugins/generic/*.so",
+  "PySide6/Qt/plugins/iconengines/libqsvgicon.so",
+  "PySide6/Qt/plugins/imageformats/libq[!p]*.so",
+  "PySide6/Qt/plugins/networkinformation/*.so",
+  "PySide6/Qt/plugins/platforminputcontexts/libcomposeplatforminputcontextplugin.so",
+  "PySide6/Qt/plugins/platforminputcontexts/libibusplatforminputcontextplugin.so",
+  "PySide6/Qt/plugins/platforms/*.so",
+  "PySide6/Qt/plugins/platformthemes/*.so",
+  "PySide6/Qt/plugins/tls/*.so",
+  "PySide6/Qt/plugins/wayland-*/*.so",
+  "PySide6/Qt/plugins/xcbglintegrations/*.so",
+]
+texts = [
+  "kept:LGPL-3.0.txt",
+  "kept:GPL-3.0.txt",
+  "kept:qt-parts.txt",
+  "kept:Apache-2.0.txt",
+  "kept:MPL-2.0.txt",
+  "kept:LGPL-2.1.txt",
+]
+lgpl = true
+note = """The source is in the files qtbase, qtsvg, qtimageformats, qtwayland and qttranslations of \
+that folder. Its libraries contain code of others (PCRE2, FreeType, HarfBuzz, libpng, libjpeg-turbo \
+and more): licenses/qt-parts.txt lists it. Portions of this software are copyright (c) 1996-2026 The \
+FreeType Project (https://freetype.org). All rights reserved."""
+
+[[component]]
+name = "ICU (comes with Qt)"
+version = "73.2"
+licences = ["Unicode-DFS-2016"]
+copyright = "Copyright (C) 1991-2023 Unicode, Inc. All rights reserved."
+home = "https://icu.unicode.org"
+source = "https://github.com/unicode-org/icu/tree/release-73-2"
+files = ["PySide6/Qt/lib/libicu*.so.73"]
+texts = ["kept:qt-parts.txt"]
+
+[[component]]
+name = "Mesa 3D (OpenGL without a graphics card, comes with Qt)"
+version = "11.2.2"
+licences = ["MIT", "NCSA"]
+copyright = "Copyright (C) 1999-2007 Brian Paul All Rights Reserved."
+home = "https://www.mesa3d.org"
+source = "https://archive.mesa3d.org/older-versions/11.x/"
+files = ["PySide6/opengl32sw.dll"]
+texts = ["kept:mesa-llvm.txt"]
+
+  [[component.parts]]
+  name = "LLVM"
+  version = "3.6.2"
+  licences = ["NCSA"]
+  copyright = "Copyright (c) 2003-2014 University of Illinois at Urbana-Champaign."
+  home = "https://llvm.org"
+
+# ---------------------------------------------------------------------------------------------
+# Pictures
+# ---------------------------------------------------------------------------------------------
+
+[[component]]
+name = "Pillow"
+version = "dist:pillow"
+reviewed = ["13.0.0"]
+licences = ["MIT-CMU"]
+copyright = """Copyright (c) 1997-2011 by Secret Labs AB; Copyright (c) 1995-2011 by Fredrik Lundh \
+and contributors; Copyright (c) 2010 by Jeffrey A. Clark and contributors"""
+home = "https://python-pillow.github.io"
+source = "https://github.com/python-pillow/Pillow/tree/{version}"
+files = ["PIL/*.pyd", "PIL/*.so", "pillow.libs/*.so*"]
+packages = ["PIL"]
+texts = ["dist:pillow"]
+note = """On Linux the libraries below are files of their own in pillow.libs; on Windows they are \
+inside Pillow's own files."""
+
+  [[component.parts]]
+  name = "libjpeg-turbo"
+  version = "3.2.0"
+  licences = ["IJG", "BSD-3-Clause", "Zlib"]
+  copyright = """Copyright (C) 1991-2026 The libjpeg-turbo Project and many others. This software is \
+based in part on the work of the Independent JPEG Group."""
+  home = "https://libjpeg-turbo.org"
+
+  [[component.parts]]
+  name = "libtiff"
+  version = "4.7.2"
+  licences = ["libtiff"]
+  copyright = "Copyright (c) 1988-1997 Sam Leffler; Copyright (c) 1991-1997 Silicon Graphics, Inc."
+  home = "https://libtiff.gitlab.io/libtiff/"
+
+  [[component.parts]]
+  name = "libwebp and sharpyuv"
+  version = "1.6.0"
+  licences = ["BSD-3-Clause"]
+  copyright = "Copyright (c) 2010, Google Inc. All rights reserved."
+  home = "https://chromium.googlesource.com/webm/libwebp"
+
+  [[component.parts]]
+  name = "OpenJPEG"
+  version = "2.5.4"
+  licences = ["BSD-2-Clause"]
+  copyright = """Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium, and others \
+named in its licence"""
+  home = "https://www.openjpeg.org"
+
+  [[component.parts]]
+  name = "Little CMS 2"
+  version = "2.19.1"
+  licences = ["MIT"]
+  copyright = "Copyright (c) Marti Maria Saguer"
+  home = "https://www.littlecms.com"
+
+  [[component.parts]]
+  name = "FreeType"
+  version = "2.14.3"
+  licences = ["FTL"]
+  offered = "FTL OR GPL-2.0-only"
+  copyright = """Portions of this software are copyright (c) 1996-2026 The FreeType Project \
+(https://freetype.org). All rights reserved."""
+  home = "https://freetype.org"
+
+  [[component.parts]]
+  name = "HarfBuzz"
+  version = "14.5.0"
+  licences = ["MIT"]
+  copyright = "Copyright (c) 2010-2022 Google, Inc., and others named in its licence"
+  home = "https://harfbuzz.github.io"
+
+  [[component.parts]]
+  name = "libpng"
+  version = "1.6.58"
+  licences = ["libpng-2.0"]
+  copyright = "Copyright (c) 1995-2026 The PNG Reference Library Authors."
+  home = "http://www.libpng.org/pub/png/libpng.html"
+
+  [[component.parts]]
+  name = "Brotli"
+  version = "1.2.0"
+  licences = ["MIT"]
+  copyright = "Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors."
+  home = "https://github.com/google/brotli"
+
+  [[component.parts]]
+  name = "XZ Utils (liblzma)"
+  version = "5.8.4"
+  licences = ["0BSD"]
+  copyright = "The authors of XZ Utils"
+  home = "https://tukaani.org/xz/"
+
+  [[component.parts]]
+  name = "zlib-ng"
+  version = "2.3.3"
+  licences = ["Zlib"]
+  copyright = "Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler"
+  home = "https://github.com/zlib-ng/zlib-ng"
+
+  [[component.parts]]
+  name = "Zstandard"
+  systems = ["linux"]
+  version = "1.5.7"
+  licences = ["BSD-3-Clause"]
+  offered = "BSD-3-Clause OR GPL-2.0-only"
+  copyright = "Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved."
+  home = "https://github.com/facebook/zstd"
+
+  [[component.parts]]
+  name = "libavif"
+  version = "1.4.2"
+  licences = ["BSD-2-Clause"]
+  copyright = "Copyright 2019 Joe Drago. All rights reserved."
+  home = "https://github.com/AOMediaCodec/libavif"
+
+  [[component.parts]]
+  name = "libaom (AV1)"
+  version = "3.14.1"
+  licences = ["BSD-2-Clause"]
+  copyright = "Copyright (c) 2016, Alliance for Open Media. All rights reserved."
+  home = "https://aomedia.googlesource.com/aom/"
+
+  [[component.parts]]
+  name = "dav1d (AV1)"
+  licences = ["BSD-2-Clause"]
+  copyright = "Copyright (c) 2018-2025, VideoLAN and dav1d authors. All rights reserved."
+  home = "https://code.videolan.org/videolan/dav1d"
+
+  [[component.parts]]
+  name = "libyuv"
+  licences = ["BSD-3-Clause"]
+  copyright = "Copyright 2011 The LibYuv Project Authors. All rights reserved."
+  home = "https://chromium.googlesource.com/libyuv/libyuv/"
+
+  [[component.parts]]
+  name = "Raqm"
+  version = "0.11.0"
+  licences = ["MIT"]
+  copyright = "Copyright (c) 2015 Information Technology Authority (ITA); 2016-2025 Khaled Hosny"
+  home = "https://github.com/HOST-Oman/libraqm"
+
+  [[component.parts]]
+  name = "libxcb, libXau and libXdmcp"
+  systems = ["linux"]
+  licences = ["X11", "MIT"]
+  copyright = """Copyright (C) 2001-2006 Bart Massey, Jamey Sharp, and Josh Triplett; Copyright 1988, \
+1993, 1994, 1998 The Open Group; Copyright 1989, 1998 The Open Group"""
+  home = "https://xcb.freedesktop.org"
+
+[[component]]
+name = "pi-heif"
+version = "dist:pi-heif"
+reviewed = ["1.4.0"]
+licences = ["BSD-3-Clause"]
+copyright = "Copyright (c) 2021-2023, Pillow-Heif contributors"
+home = "https://github.com/bigcat88/pillow_heif"
+source = "https://github.com/bigcat88/pillow_heif/tree/v{version}"
+files = ["_pi_heif.*"]
+packages = ["pi_heif", "_pi_heif"]
+texts = ["dist:pi-heif"]
+note = """The versions named in its own list of bundled licences are out of date; the ones here were \
+asked from the libraries themselves."""
+
+[[component]]
+name = "libheif (reads HEIC)"
+version = "probe:libheif"
+licences = ["LGPL-3.0-or-later"]
+copyright = "Copyright (c) 2017-2020 Struktur AG; Copyright (c) 2017-2026 Dirk Farin"
+home = "https://github.com/strukturag/libheif"
+source = "https://github.com/strukturag/libheif/releases/tag/v{version}"
+files = ["libheif-*.dll", "pi_heif.libs/libheif-*.so*"]
+texts = ["kept:LGPL-3.0.txt", "kept:GPL-3.0.txt"]
+lgpl = true
+note = """How it was built: the folder libheif in the source of pi-heif. It is built without any \
+encoder, and with libde265 as the only decoder."""
+
+[[component]]
+name = "libde265 (decodes the HEVC pictures inside HEIC)"
+version = "probe:libde265"
+licences = ["LGPL-3.0-or-later"]
+copyright = "Copyright (c) 2013-2014 Struktur AG; Copyright (c) 2013-2026 Dirk Farin"
+home = "https://github.com/strukturag/libde265"
+source = "https://github.com/strukturag/libde265/releases/tag/v{version}"
+files = ["libde265-*.dll", "pi_heif.libs/libde265-*.so*"]
+texts = ["kept:LGPL-3.0.txt", "kept:GPL-3.0.txt"]
+lgpl = true
+note = """The licence is about copyright. It says nothing about patents on HEVC, which others may \
+hold."""
+
+[[component]]
+name = "GCC runtime libraries (libgcc, libstdc++; come with libheif)"
+version = "16.1.0"
+licences = ["GPL-3.0-or-later WITH GCC-exception-3.1"]
+copyright = "Copyright (C) Free Software Foundation, Inc."
+home = "https://gcc.gnu.org"
+source = "https://ftp.gnu.org/gnu/gcc/gcc-{version}/"
+files = ["libgcc_s_seh-1-*.dll", "libstdc++-6-*.dll"]
+texts = ["kept:GPL-3.0.txt", "kept:GCC-exception-3.1.txt"]
+note = """Built by the MSYS2 project (https://packages.msys2.org/base/mingw-w64-gcc). The exception \
+allows passing them on with programs under any licence."""
+
+[[component]]
+name = "winpthreads (comes with libheif)"
+licences = ["MIT", "BSD-3-Clause"]
+copyright = "Copyright (c) 2011 mingw-w64 project; (C) 2010 Lockless Inc."
+home = "https://www.mingw-w64.org"
+source = "https://packages.msys2.org/base/mingw-w64-winpthreads"
+files = ["libwinpthread-1-*.dll"]
+texts = ["kept:winpthreads.txt"]
+
+[[component]]
+name = "rawpy"
+version = "dist:rawpy"
+reviewed = ["0.28.0"]
+licences = ["MIT"]
+copyright = "Copyright (c) 2014 Maik Riechert"
+home = "https://github.com/letmaik/rawpy"
+source = "https://github.com/letmaik/rawpy/tree/v{version}"
+files = ["rawpy/_rawpy.*"]
+packages = ["rawpy"]
+texts = ["dist:rawpy"]
+
+[[component]]
+name = "LibRaw (reads RAW pictures of cameras)"
+version = "probe:libraw"
+licences = ["LGPL-2.1-only", "BSD-3-Clause", "MIT"]
+offered = "LGPL-2.1-only OR CDDL-1.0 (its parts of others: BSD-3-Clause and MIT)"
+copyright = """Copyright (C) 2008-2025 LibRaw LLC; contains code of dcraw, copyright 1997-2018 by Dave \
+Coffin; DCB and FBDD, Copyright (C) 2010 Jacek Gozdz; X3F, Copyright (c) 2010 Roland Karlsson; DNG \
+SDK, Copyright (c) 2005 Adobe Systems Incorporated"""
+home = "https://www.libraw.org"
+source = "https://github.com/LibRaw/LibRaw/releases/tag/{version}"
+files = ["rawpy/raw_r.dll", "rawpy/libraw_r.so*"]
+texts = ["kept:LGPL-2.1.txt", "kept:libraw-parts.txt"]
+lgpl = true
+note = """The library says itself that the demosaic packs under the GPL are not in it (rawpy.flags); \
+notices.py checks that. rawpy builds it from its folder external/LibRaw, which for rawpy 0.28.0 is \
+the unchanged LibRaw 0.22.2."""
+
+  [[component.parts]]
+  name = "libjpeg-turbo"
+  systems = ["windows"]
+  licences = ["IJG", "BSD-3-Clause", "Zlib"]
+  copyright = """Copyright (C) 1991-2026 The libjpeg-turbo Project and many others. This software is \
+based in part on the work of the Independent JPEG Group."""
+  home = "https://libjpeg-turbo.org"
+
+  [[component.parts]]
+  name = "Little CMS 2"
+  systems = ["windows"]
+  licences = ["MIT"]
+  copyright = "Copyright (c) Marti Maria Saguer"
+  home = "https://www.littlecms.com"
+
+  [[component.parts]]
+  name = "zlib"
+  systems = ["windows"]
+  version = "1.3.2"
+  licences = ["Zlib"]
+  copyright = "Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler"
+  home = "https://zlib.net"
+
+[[component]]
+name = "JasPer, libjpeg-turbo and Little CMS (come with LibRaw)"
+version = "JasPer 4.2.5, libjpeg-turbo 3.1.3, Little CMS 2.11"
+licences = ["JasPer-2.0", "IJG", "BSD-3-Clause", "Zlib", "MIT"]
+copyright = """Copyright (c) 2001-2016 Michael David Adams, 1999-2000 Image Power, Inc., 1999-2000 The \
+University of British Columbia (JasPer); Copyright (C) 1991-2025 The libjpeg-turbo Project and many \
+others; Copyright (c) 1998-2020 Marti Maria Saguer (Little CMS)"""
+home = "https://jasper-software.github.io/jasper/"
+source = "https://github.com/letmaik/rawpy/blob/v0.28.0/.github/scripts/build-linux.sh"
+files = [
+  "rawpy.libs/libjasper-*.so*",
+  "rawpy.libs/libjpeg-*.so*",
+  "rawpy.libs/liblcms2-*.so*",
+]
+texts = ["kept:jasper.txt", "dist:pillow"]
+note = """The texts for libjpeg-turbo and Little CMS are in the licence file of Pillow, which carries \
+the same libraries. The script named as the source has the addresses of all three."""
+
+[[component]]
+name = "JasPer (may be inside LibRaw)"
+licences = ["JasPer-2.0"]
+copyright = """Copyright (c) 2001-2016 Michael David Adams; Copyright (c) 1999-2000 Image Power, Inc.; \
+Copyright (c) 1999-2000 The University of British Columbia"""
+home = "https://jasper-software.github.io/jasper/"
+with = "rawpy/raw_r.dll"
+texts = ["kept:jasper.txt"]
+note = """rawpy is built with it on Windows, but no trace of it was found in the file. It is named to \
+be on the safe side."""
+
+[[component]]
+name = "GCC runtime library for OpenMP (libgomp, comes with LibRaw)"
+version = "8.5.0"
+licences = ["GPL-3.0-or-later WITH GCC-exception-3.1"]
+copyright = "Copyright (C) 2005-2018 Free Software Foundation, Inc."
+home = "https://gcc.gnu.org"
+source = "https://ftp.gnu.org/gnu/gcc/gcc-{version}/"
+files = ["rawpy.libs/libgomp-*.so*"]
+texts = ["kept:GPL-3.0.txt", "kept:GCC-exception-3.1.txt"]
+
+# ---------------------------------------------------------------------------------------------
+# Python packages
+# ---------------------------------------------------------------------------------------------
+
+[[component]]
+name = "NumPy"
+version = "dist:numpy"
+reviewed = ["2.4.6", "2.5.5"]
+licences = ["BSD-3-Clause", "0BSD", "MIT", "Zlib", "CC0-1.0"]
+copyright = "Copyright (c) 2005-2025, NumPy Developers. All rights reserved."
+home = "https://numpy.org"
+source = "https://github.com/numpy/numpy/tree/v{version}"
+files = ["numpy/**/*.pyd", "numpy/**/*.so", "numpy.libs/libscipy_openblas*"]
+packages = ["numpy"]
+texts = ["dist:numpy"]
+
+  [[component.parts]]
+  name = "OpenBLAS"
+  version = "probe:openblas"
+  licences = ["BSD-3-Clause"]
+  copyright = "Copyright (c) 2011-2014, The OpenBLAS Project. All rights reserved."
+  home = "https://github.com/OpenMathLib/OpenBLAS"
+
+  [[component.parts]]
+  name = "LAPACK (in OpenBLAS)"
+  licences = ["BSD-3-Clause-Open-MPI"]
+  copyright = """Copyright (c) 1992-2013 The University of Tennessee and The University of Tennessee \
+Research Foundation; 2000-2013 The University of California Berkeley; 2006-2013 The University of \
+Colorado Denver. All rights reserved."""
+  home = "https://www.netlib.org/lapack/"
+
+  [[component.parts]]
+  name = "GCC runtime library (libgfortran, in OpenBLAS)"
+  licences = ["GPL-3.0-or-later WITH GCC-exception-3.1"]
+  copyright = "Copyright (C) 2002-2017 Free Software Foundation, Inc."
+  home = "https://gcc.gnu.org"
+
+[[component]]
+name = "click"
+version = "dist:click"
+licences = ["BSD-3-Clause"]
+copyright = "Copyright 2014 Pallets"
+home = "https://click.palletsprojects.com"
+packages = ["click"]
+texts = ["dist:click"]
+
+[[component]]
+name = "Rich"
+version = "dist:rich"
+licences = ["MIT"]
+copyright = "Copyright (c) 2020 Will McGugan"
+home = "https://github.com/Textualize/rich"
+packages = ["rich"]
+texts = ["dist:rich"]
+
+[[component]]
+name = "markdown-it-py"
+version = "dist:markdown-it-py"
+licences = ["MIT"]
+copyright = "Copyright (c) 2020 ExecutableBookProject; (c) 2014 Vitaly Puzrin, Alex Kocharin"
+home = "https://github.com/executablebooks/markdown-it-py"
+packages = ["markdown_it"]
+texts = ["dist:markdown-it-py"]
+
+[[component]]
+name = "mdurl"
+version = "dist:mdurl"
+licences = ["MIT"]
+copyright = """Copyright (c) 2015 Vitaly Puzrin, Alex Kocharin; Copyright (c) 2021 Taneli Hukkinen; \
+Copyright Joyent, Inc. and other Node contributors"""
+home = "https://github.com/executablebooks/mdurl"
+packages = ["mdurl"]
+texts = ["dist:mdurl"]
+
+[[component]]
+name = "Pygments"
+version = "dist:pygments"
+licences = ["BSD-2-Clause"]
+copyright = "Copyright (c) 2006-2022 by the respective authors (see AUTHORS file). All rights reserved."
+home = "https://pygments.org"
+packages = ["pygments"]
+texts = ["dist:pygments"]
+
+[[component]]
+name = "platformdirs"
+version = "dist:platformdirs"
+licences = ["MIT"]
+copyright = "Copyright (c) 2010-202x The platformdirs developers"
+home = "https://github.com/tox-dev/platformdirs"
+packages = ["platformdirs"]
+texts = ["dist:platformdirs"]
+
+[[component]]
+name = "Send2Trash"
+version = "dist:send2trash"
+licences = ["BSD-3-Clause"]
+copyright = "Copyright (c) 2017, Virgil Dupras"
+home = "https://github.com/arsenetar/send2trash"
+packages = ["send2trash"]
+texts = ["dist:send2trash"]
+
+[[component]]
+name = "packaging"
+version = "dist:packaging"
+licences = ["Apache-2.0", "BSD-2-Clause"]
+offered = "Apache-2.0 OR BSD-2-Clause"
+copyright = "Copyright (c) Donald Stufft and individual contributors. All rights reserved."
+home = "https://packaging.pypa.io"
+packages = ["packaging"]
+texts = ["dist:packaging"]
+
+[[component]]
+name = "colorama"
+version = "dist:colorama"
+licences = ["BSD-3-Clause"]
+copyright = "Copyright (c) 2010 Jonathan Hartley. All rights reserved."
+home = "https://github.com/tartley/colorama"
+packages = ["colorama"]
+texts = ["dist:colorama"]
+
+# ---------------------------------------------------------------------------------------------
+# The start of an AppImage (packaging/notices.py --appimage)
+# ---------------------------------------------------------------------------------------------
+
+[[component]]
+name = "AppImage runtime"
+appimage = true
+licences = [
+  "MIT",
+  "LGPL-2.1-only",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "Zlib",
+]
+copyright = "Copyright (c) 2004-23 probonopd, and the authors of the libraries in it"
+home = "https://github.com/AppImage/type2-runtime"
+source = "https://github.com/AppImage/type2-runtime"
+texts = ["kept:appimage-runtime.txt", "kept:LGPL-2.1.txt"]
+lgpl = true
+replace = """It is a program of its own at the start of the .AppImage file, with libfuse compiled into \
+it. To use a changed libfuse, build the runtime from its source, unpack the AppImage with \
+--appimage-extract, and pack it again with appimagetool and its option --runtime-file."""
+
+  [[component.parts]]
+  name = "libfuse"
+  version = "3.15.0"
+  licences = ["LGPL-2.1-only"]
+  copyright = "Copyright (C) 2001-2007 Miklos Szeredi and the authors of libfuse"
+  home = "https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0"
+
+  [[component.parts]]
+  name = "squashfuse"
+  version = "0.5.2"
+  licences = ["BSD-2-Clause"]
+  copyright = "Copyright (c) 2012 Dave Vasilevsky, Phillip Lougher. All rights reserved."
+  home = "https://github.com/vasi/squashfuse"
+
+  [[component.parts]]
+  name = "musl, mimalloc, Zstandard and zlib"
+  licences = ["MIT", "BSD-3-Clause", "Zlib"]
+  copyright = """Copyright (c) 2005-2020 Rich Felker, et al.; Copyright (c) 2018-2021 Microsoft \
+Corporation, Daan Leijen; Copyright (c) Meta Platforms, Inc. and affiliates; Copyright (C) 1995-2024 \
+Jean-loup Gailly and Mark Adler"""
+  home = "https://github.com/AppImage/type2-runtime"
+
+# ---------------------------------------------------------------------------------------------
+# Libraries of the Linux system the package is built on (Ubuntu 22.04 in CI). PyInstaller copies
+# them. Version, source and the full text, with all authors, come from the installed package.
+# ---------------------------------------------------------------------------------------------
+
+[[component]]
+name = "X11 client libraries (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT", "X11"]
+copyright = "Copyright 1985-1998 The Open Group, and others named in the full text"
+home = "https://www.x.org"
+files = [
+  "libX11.so.6",
+  "libX11-xcb.so.1",
+  "libXau.so.6",
+  "libXcomposite.so.1",
+  "libXcursor.so.1",
+  "libXdamage.so.1",
+  "libXdmcp.so.6",
+  "libXext.so.6",
+  "libXfixes.so.3",
+  "libXi.so.6",
+  "libXinerama.so.1",
+  "libXrandr.so.2",
+  "libXrender.so.1",
+  "libXtst.so.6",
+]
+
+[[component]]
+name = "XCB libraries (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT", "X11"]
+copyright = "Copyright (C) 2001-2006 Bart Massey, Jamey Sharp, and Josh Triplett, and others"
+home = "https://xcb.freedesktop.org"
+files = ["libxcb.so.1", "libxcb-*.so.*"]
+
+[[component]]
+name = "libxkbcommon (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT", "X11"]
+copyright = "Copyright (C) 2009-2023 Daniel Stone, Ran Benita, Red Hat, Intel and others"
+home = "https://xkbcommon.org"
+files = ["libxkbcommon.so.0", "libxkbcommon-x11.so.0"]
+
+[[component]]
+name = "Wayland client libraries (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT"]
+copyright = "Copyright (c) 2008-2012 Kristian Hogsberg, Intel Corporation, Collabora, Ltd."
+home = "https://wayland.freedesktop.org"
+files = ["libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1"]
+
+[[component]]
+name = "Mesa GBM (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT"]
+copyright = "Copyright (C) 1999-2007 Brian Paul, Intel Corporation and others"
+home = "https://www.mesa3d.org"
+files = ["libgbm.so.1"]
+
+[[component]]
+name = "libepoxy (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT"]
+copyright = "Copyright 2013-2014 Intel Corporation"
+home = "https://github.com/anholt/libepoxy"
+files = ["libepoxy.so.0"]
+
+[[component]]
+name = "Fontconfig (Ubuntu)"
+version = "ubuntu"
+licences = ["HPND-sell-variant"]
+copyright = "Copyright (c) 2001,2003 Keith Packard"
+home = "https://www.fontconfig.org"
+files = ["libfontconfig.so.1"]
+
+[[component]]
+name = "FreeType (Ubuntu)"
+version = "ubuntu"
+licences = ["FTL"]
+offered = "FTL OR GPL-2.0-only"
+copyright = """Portions of this software are copyright (c) 1996-2023 The FreeType Project \
+(https://freetype.org). All rights reserved."""
+home = "https://freetype.org"
+files = ["libfreetype.so.6"]
+
+[[component]]
+name = "HarfBuzz (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT"]
+copyright = "Copyright (c) 2010-2022 Google, Inc., and others"
+home = "https://harfbuzz.github.io"
+files = ["libharfbuzz.so.0"]
+
+[[component]]
+name = "Graphite2 (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+offered = "LGPL-2.1-or-later OR MPL-1.1 OR GPL-2.0-or-later"
+copyright = "Copyright (C) 2010-2011, SIL International"
+home = "https://graphite.sil.org"
+files = ["libgraphite2.so.3"]
+lgpl = true
+
+[[component]]
+name = "FriBidi (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+copyright = "Copyright 2001-2005 Behdad Esfahbod, Dov Grobgeld and others"
+home = "https://github.com/fribidi/fribidi"
+files = ["libfribidi.so.0"]
+lgpl = true
+
+[[component]]
+name = "libthai and libdatrie (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+copyright = "Copyright 2001-2021 Theppitak Karoonboonyanan"
+home = "https://linux.thai.net/projects/libthai"
+files = ["libthai.so.0", "libdatrie.so.1"]
+lgpl = true
+
+[[component]]
+name = "Pixman (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT"]
+copyright = "Copyright 1987-2010 The Open Group, Keith Packard, Red Hat and others"
+home = "http://www.pixman.org"
+files = ["libpixman-1.so.0"]
+
+[[component]]
+name = "Cairo (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-only"]
+offered = "LGPL-2.1-only OR MPL-1.1"
+copyright = "Copyright 2002-2012 University of Southern California, Red Hat, Inc. and others"
+home = "https://cairographics.org"
+files = ["libcairo.so.2", "libcairo-gobject.so.2"]
+lgpl = true
+
+[[component]]
+name = "Pango (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+copyright = "Copyright 1999-2019 Red Hat and others"
+home = "https://pango.gnome.org"
+files = ["libpango-1.0.so.0", "libpangocairo-1.0.so.0", "libpangoft2-1.0.so.0"]
+lgpl = true
+
+[[component]]
+name = "GTK 3 (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later", "MIT"]
+copyright = "Copyright (C) 1997-2010 The GTK Team and others"
+home = "https://www.gtk.org"
+files = ["libgtk-3.so.0", "libgdk-3.so.0"]
+lgpl = true
+
+[[component]]
+name = "GdkPixbuf (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later", "CC0-1.0"]
+copyright = "Copyright (C) 1999-2016 Red Hat, Inc and others"
+home = "https://gitlab.gnome.org/GNOME/gdk-pixbuf"
+files = ["libgdk_pixbuf-2.0.so.0"]
+lgpl = true
+
+[[component]]
+name = "ATK and AT-SPI (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+copyright = "Copyright 2001-2003 Sun Microsystems Inc. and others"
+home = "https://gitlab.gnome.org/GNOME/at-spi2-core"
+files = ["libatk-1.0.so.0", "libatk-bridge-2.0.so.0", "libatspi.so.0"]
+lgpl = true
+
+[[component]]
+name = "GLib (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+copyright = """Copyright 1995-2024 Red Hat, Inc., Peter Mattis, Spencer Kimball and Josh MacDonald, \
+and others"""
+home = "https://gitlab.gnome.org/GNOME/glib"
+files = [
+  "libglib-2.0.so.0",
+  "libgio-2.0.so.0",
+  "libgmodule-2.0.so.0",
+  "libgobject-2.0.so.0",
+  "libgthread-2.0.so.0",
+]
+lgpl = true
+
+[[component]]
+name = "PCRE and PCRE2 (Ubuntu)"
+version = "ubuntu"
+licences = ["BSD-3-Clause"]
+copyright = "Copyright (c) 1997-2022 University of Cambridge; Zoltan Herczeg"
+home = "https://www.pcre.org"
+files = ["libpcre2-8.so.0", "libpcre2-16.so.0", "libpcre.so.3"]
+
+[[component]]
+name = "D-Bus (Ubuntu)"
+version = "ubuntu"
+licences = ["AFL-2.1"]
+offered = "AFL-2.1 OR GPL-2.0-or-later"
+copyright = "Copyright 2002-2023 Red Hat, Inc. and others"
+home = "https://dbus.freedesktop.org"
+files = ["libdbus-1.so.3"]
+
+[[component]]
+name = "libsystemd (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+copyright = "Copyright 2008-2015 Kay Sievers, Lennart Poettering and others"
+home = "https://systemd.io"
+files = ["libsystemd.so.0"]
+lgpl = true
+
+[[component]]
+name = "libcap (Ubuntu)"
+version = "ubuntu"
+licences = ["BSD-3-Clause"]
+offered = "BSD-3-Clause OR GPL-2.0-only"
+copyright = "Copyright 1997-2021 Andrew G. Morgan"
+home = "https://sites.google.com/site/fullycapable/"
+files = ["libcap.so.2"]
+
+[[component]]
+name = "libselinux (Ubuntu)"
+version = "ubuntu"
+licences = ["LicenseRef-Public-Domain"]
+copyright = "public domain, National Security Agency"
+home = "https://github.com/SELinuxProject/selinux"
+files = ["libselinux.so.1"]
+
+[[component]]
+name = "util-linux: libmount and libblkid (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+copyright = "Copyright 2008-2012 Karel Zak; 2001 Andreas Dilger"
+home = "https://github.com/util-linux/util-linux"
+files = ["libmount.so.1", "libblkid.so.1"]
+lgpl = true
+
+[[component]]
+name = "util-linux: libuuid (Ubuntu)"
+version = "ubuntu"
+licences = ["BSD-3-Clause"]
+copyright = "Copyright 1996-2007 Theodore Ts'o; 1999 Andreas Dilger"
+home = "https://github.com/util-linux/util-linux"
+files = ["libuuid.so.1"]
+
+[[component]]
+name = "Libgcrypt (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+copyright = "Copyright (C) 1989-2018 Free Software Foundation, Inc.; 2012-2023 g10 Code GmbH"
+home = "https://www.gnupg.org/software/libgcrypt/"
+files = ["libgcrypt.so.20"]
+lgpl = true
+
+[[component]]
+name = "Libgpg-error (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.1-or-later"]
+copyright = "Copyright 2001-2023 g10 Code GmbH"
+home = "https://www.gnupg.org/software/libgpg-error/"
+files = ["libgpg-error.so.0"]
+lgpl = true
+
+[[component]]
+name = "MIT Kerberos (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT"]
+copyright = "Copyright (C) 1985-2022 by the Massachusetts Institute of Technology"
+home = "https://web.mit.edu/kerberos/"
+files = ["libgssapi_krb5.so.2", "libkrb5.so.3", "libk5crypto.so.3", "libkrb5support.so.0"]
+
+[[component]]
+name = "e2fsprogs: libcom_err (Ubuntu)"
+version = "ubuntu"
+licences = ["HPND"]
+copyright = "Copyright 1987, 1988 by MIT Student Information Processing Board."
+home = "https://e2fsprogs.sourceforge.net"
+files = ["libcom_err.so.2"]
+texts = ["kept:com_err.txt"]
+note = "Ubuntu's own file names the licences of the whole of e2fsprogs; the library has this one."
+
+[[component]]
+name = "keyutils (Ubuntu)"
+version = "ubuntu"
+licences = ["LGPL-2.0-or-later"]
+copyright = "Copyright 2005-2018 Red Hat"
+home = "https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git"
+files = ["libkeyutils.so.1"]
+lgpl = true
+
+[[component]]
+name = "libbsd and libmd (Ubuntu)"
+version = "ubuntu"
+licences = ["BSD-3-Clause", "BSD-2-Clause", "ISC", "MIT"]
+copyright = "Copyright (c) 2004-2024 Guillem Jover, and others"
+home = "https://www.hadrons.org/software/"
+files = ["libbsd.so.0", "libmd.so.0"]
+
+[[component]]
+name = "Brotli (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT"]
+copyright = "Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors"
+home = "https://github.com/google/brotli"
+files = ["libbrotlicommon.so.1", "libbrotlidec.so.1"]
+
+[[component]]
+name = "LZ4 (Ubuntu)"
+version = "ubuntu"
+licences = ["BSD-2-Clause"]
+copyright = "Copyright 2011-2020, Yann Collet"
+home = "https://lz4.org"
+files = ["liblz4.so.1"]
+
+[[component]]
+name = "Zstandard (Ubuntu)"
+version = "ubuntu"
+licences = ["BSD-3-Clause"]
+copyright = "Copyright (c) Meta Platforms, Inc. and affiliates"
+home = "https://github.com/facebook/zstd"
+files = ["libzstd.so.1"]
+
+[[component]]
+name = "XZ Utils (liblzma) (Ubuntu)"
+version = "ubuntu"
+licences = ["LicenseRef-Public-Domain"]
+copyright = "public domain, Lasse Collin and others"
+home = "https://tukaani.org/xz/"
+files = ["liblzma.so.5"]
+
+[[component]]
+name = "zlib (Ubuntu)"
+version = "ubuntu"
+licences = ["Zlib"]
+copyright = "Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler"
+home = "https://zlib.net"
+files = ["libz.so.1"]
+
+[[component]]
+name = "bzip2 (Ubuntu)"
+version = "ubuntu"
+licences = ["bzip2-1.0.6"]
+copyright = "Copyright (C) 1996-2019 Julian R Seward"
+home = "https://sourceware.org/bzip2/"
+files = ["libbz2.so.1*"]
+
+[[component]]
+name = "libpng (Ubuntu)"
+version = "ubuntu"
+licences = ["libpng-2.0"]
+copyright = "Copyright 1995-2024 The PNG Reference Library Authors"
+home = "http://www.libpng.org/pub/png/libpng.html"
+files = ["libpng16.so.16"]
+
+[[component]]
+name = "libjpeg-turbo (Ubuntu)"
+version = "ubuntu"
+licences = ["IJG", "BSD-3-Clause", "Zlib"]
+copyright = """Copyright (C) 1991-2023 The libjpeg-turbo Project and many others. This software is \
+based in part on the work of the Independent JPEG Group."""
+home = "https://libjpeg-turbo.org"
+files = ["libjpeg.so.8"]
+
+[[component]]
+name = "expat (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT"]
+copyright = """Copyright (C) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper; Expat \
+maintainers"""
+home = "https://libexpat.github.io"
+files = ["libexpat.so.1"]
+
+[[component]]
+name = "libffi (Ubuntu)"
+version = "ubuntu"
+licences = ["MIT"]
+copyright = "Copyright (c) 1996-2024 Anthony Green, Red Hat, Inc and others"
+home = "https://sourceware.org/libffi/"
+files = ["libffi.so.8"]
+
+[[component]]
+name = "libmpdec (Ubuntu)"
+version = "ubuntu"
+licences = ["BSD-2-Clause"]
+copyright = "Copyright (c) 2008-2020 Stefan Krah"
+home = "https://www.bytereef.org/mpdecimal/"
+files = ["libmpdec.so.*"]
+
+[[component]]
+name = "OpenSSL (Ubuntu)"
+version = "ubuntu"
+licences = ["Apache-2.0"]
+copyright = "Copyright (c) 1998-2025 The OpenSSL Project Authors"
+home = "https://www.openssl.org"
+files = ["libcrypto.so.3", "libssl.so.3"]
+
+[[component]]
+name = "SQLite (Ubuntu)"
+version = "ubuntu"
+licences = ["LicenseRef-Public-Domain"]
+copyright = "public domain, D. Richard Hipp and others"
+home = "https://www.sqlite.org"
+files = ["libsqlite3.so.0"]
+
+[[component]]
+name = "GCC runtime libraries (Ubuntu)"
+version = "ubuntu"
+licences = ["GPL-3.0-or-later WITH GCC-exception-3.1"]
+copyright = "Copyright (C) Free Software Foundation, Inc."
+home = "https://gcc.gnu.org"
+files = ["libgcc_s.so.1", "libstdc++.so.6", "libgomp.so.1"]
+texts = ["kept:GPL-3.0.txt", "kept:GCC-exception-3.1.txt"]
