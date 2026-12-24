@@ -48,7 +48,11 @@ KINDS = {
     "appimage": (rf"MediaSift-{_ANY_VERSION}-x86_64\.AppImage", 25, 130),
     "wheel": (rf"mediasift-{_ANY_VERSION}-py3-none-any\.whl", 0.3, 2),
     "sdist": (rf"mediasift-{_ANY_VERSION}\.tar\.gz", 0.3, 5),
+    # The start program of the AppImage has libfuse in it, under the LGPL 2.1 and changed: that
+    # licence asks for the source in the same place. release.yml packs it.
+    "source of the AppImage's start program": (r"appimage-runtime-source\.tar\.gz", 1, 15),
 }
+RUNTIME_SOURCE = ("patches/libfuse/*.diff", "fuse-*.tar.*", "LICENSE")
 STARTS = {"installer": (0, b"MZ"), "appimage": (8, b"AI\x02")}
 BUNDLE_SIZE = (60, 260)  # MB, unpacked
 
@@ -161,10 +165,10 @@ def check_version(root: Path, version: str, tag: str | None, report: Report) -> 
 
 
 def kind_of(name: str) -> tuple[str, str]:
-    """What a file of a release is, and the version in its name; empty when it is unknown."""
+    """What a file of a release is, and the version in its name; empty when it has none."""
     for kind, (pattern, _, _) in KINDS.items():
         if found := re.fullmatch(pattern, name):
-            return kind, found["version"]
+            return kind, found.groupdict().get("version", "")
     return "", ""
 
 
@@ -179,7 +183,7 @@ def check_files(files: list[Path], version: str, tag: str | None, report: Report
         if not kind:
             report.add(file.name, "is not the name of a file of a release")
             continue
-        if named != version:
+        if named and named != version:
             report.add(file.name, f"has version {named} in its name, not {version}")
         if kind in seen:
             report.add(file.name, f"is a second {kind}, beside {seen[kind]}")
@@ -279,6 +283,14 @@ def check_sdist(file: Path, root: Path, version: str, report: Report) -> None:
     needed = ["PKG-INFO", "pyproject.toml", "README.md", "LICENSE"]
     _need(file.name, found, [top + name for name in needed], report)
     _check_metadata(file.name, found.get(f"{top}PKG-INFO", b""), version, report)
+
+
+def check_runtime_source(file: Path, _root: Path, _version: str, report: Report) -> None:
+    """Its own source with the changes it makes to libfuse, and libfuse as it was before them."""
+    names = [member.name for member in members(file)]
+    for pattern in RUNTIME_SOURCE:
+        if not any(fnmatchcase(name, f"*/{pattern}") for name in names):
+            report.add(file.name, f"has no {pattern}")
 
 
 def _compare(where: str, prefix: str, found: dict[str, bytes], root: Path, report: Report) -> None:
@@ -486,7 +498,11 @@ def check_release(
     version = source_version(root)
     check_version(root, version, tag, report)
     check_files(files, version, tag, report)
-    looks = {"wheel": check_wheel, "sdist": check_sdist}
+    looks = {
+        "wheel": check_wheel,
+        "sdist": check_sdist,
+        "source of the AppImage's start program": check_runtime_source,
+    }
     for file in files:
         look = looks.get(kind_of(file.name)[0])
         if look is not None and file.is_file():

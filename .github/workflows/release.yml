@@ -54,9 +54,29 @@ jobs:
         with: { python-version: "3.13" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: artifacts }
-      - name: Check what is in them, and write SHA256SUMS
+      # The start program of the AppImage holds libfuse with a change, under the LGPL 2.1, which asks
+      # for the source in the same place as the program. The runtime's version is the one that
+      # packaging/linux uses.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AppImage/type2-runtime
+          ref: dd6cebedcbddde9c82f89b011e8e1d40b6e43868 # 20251108
+          path: appimage-runtime-source
+          persist-credentials: false
+      - name: Pack the source of the AppImage's start program
+        env:
+          FUSE: https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz
+          SUM: 70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0
         run: |
           mkdir release
+          curl --fail --silent --show-error --location --retry 3 \
+            --output appimage-runtime-source/fuse-3.15.0.tar.xz "$FUSE"
+          echo "$SUM  appimage-runtime-source/fuse-3.15.0.tar.xz" | sha256sum --check
+          tar --exclude=.git --owner=0 --group=0 -czf \
+            release/appimage-runtime-source.tar.gz appimage-runtime-source
+          rm -r appimage-runtime-source
+      - name: Check what is in them, and write SHA256SUMS
+        run: |
           for name in installer-windows appimage-linux python-package; do
             if [ -d "artifacts/$name" ]; then
               find "artifacts/$name" -type f -exec cp --no-clobber --target-directory release {} +

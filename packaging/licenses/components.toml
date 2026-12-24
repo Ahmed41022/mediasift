@@ -36,6 +36,7 @@ allowed = [
   "BSD-3-Clause-Open-MPI",
   "bzip2-1.0.6",
   "CC0-1.0",
+  "CDDL-1.0",
   "FTL",
   "GPL-2.0-or-later WITH Bootloader-exception",
   "GPL-3.0-or-later WITH GCC-exception-3.1",
@@ -630,7 +631,7 @@ texts = ["dist:rawpy"]
 [[component]]
 name = "LibRaw (reads RAW pictures of cameras)"
 version = "probe:libraw"
-licences = ["LGPL-2.1-only", "BSD-3-Clause", "MIT"]
+licences = ["CDDL-1.0", "BSD-3-Clause", "MIT"]
 offered = "LGPL-2.1-only OR CDDL-1.0 (its parts of others: BSD-3-Clause and MIT)"
 copyright = """Copyright (C) 2008-2025 LibRaw LLC; contains code of dcraw, copyright 1997-2018 by Dave \
 Coffin; DCB and FBDD, Copyright (C) 2010 Jacek Gozdz; X3F, Copyright (c) 2010 Roland Karlsson; DNG \
@@ -638,9 +639,8 @@ SDK, Copyright (c) 2005 Adobe Systems Incorporated"""
 home = "https://www.libraw.org"
 source = "https://github.com/LibRaw/LibRaw/releases/tag/{version}"
 files = ["rawpy/raw_r.dll", "rawpy/libraw_r.so*"]
-texts = ["kept:LGPL-2.1.txt", "kept:libraw-parts.txt"]
-lgpl = true
-note = """The library says itself that the demosaic packs under the GPL are not in it (rawpy.flags); \
+texts = ["kept:CDDL-1.0.txt", "kept:libraw-parts.txt"]
+note = """Its source may be had from the address above, under the CDDL. The library says itself that the demosaic packs under the GPL are not in it (rawpy.flags); \
 notices.py checks that. rawpy builds it from its folder external/LibRaw, which for rawpy 0.28.0 is \
 the unchanged LibRaw 0.22.2."""
 

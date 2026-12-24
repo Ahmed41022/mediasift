@@ -16,7 +16,7 @@ conditions.
 | Python, NumPy, Pillow, rawpy, pi-heif, click, Rich and other Python packages, with most libraries inside them | MIT, BSD, PSF, Apache 2.0, zlib and similar | keep the copyright lines and texts with the package |
 | Qt, PySide6, Shiboken | LGPL 3 | see below |
 | libheif, libde265 | LGPL 3 or later | see below |
-| LibRaw | LGPL 2.1 (or CDDL 1.0) | see below |
+| LibRaw | CDDL 1.0 (or LGPL 2.1) | its text, and where its source is |
 | On Linux: GLib, libsystemd, Libgcrypt and others from Ubuntu | mostly LGPL 2.1 or later, MIT | see below |
 | PyInstaller's start program | GPL 2 with an exception for programs made with it | none; its text is included |
 | GCC runtime libraries | GPL 3 with the runtime exception | none for programs; text included |
@@ -47,7 +47,14 @@ another library is public (LGPL 3, 4 d 0; LGPL 2.1, 6 a and d), and the source m
 
 **Source on other servers.** The GPL 3, which the LGPL 3 refers to, says in section 6 d that the source
 may be on somebody else's server, as long as we say where and it stays there. So the libraries "2.1 or
-later" are passed on under version 3. The LGPL 2.1 has no such sentence: see "Open" below.
+later" are passed on under version 3.
+
+**The LGPL 2.1 has no such sentence** and asks for the source "from the same place" as the program. Two
+parts are concerned. LibRaw may also be used under the CDDL, which only asks that we say where the source
+is, so that is what we chose. libfuse is inside the start program of an AppImage, with a small change:
+each release has its source, and that of the start program, in `appimage-runtime-source.tar.gz`. A new
+version of the start program means changing `packaging/linux`, `release.yml` and
+`texts/appimage-runtime.txt` together.
 
 **PyInstaller** gives "unlimited permission" to distribute programs made with it. **The GCC exception**
 allows the runtime libraries in programs under any licence.
@@ -79,17 +86,11 @@ allows the runtime libraries in programs under any licence.
    not list (https://accessadvance.com/faq/). Whether this holds for a free program, and in which countries,
    is a question for a lawyer. The careful way out is to leave `pi_heif` out of the packages; MediaSift
    then says that HEIC cannot be read, and people can add `pi-heif` when they install it with pip.
-2. **The source of LGPL 2.1 libraries.** LibRaw is offered under exactly 2.1 (as are Cairo, if it is in the
-   Linux package, and libfuse in the start program of an AppImage). It asks for the source "from the same
-   place" as the package. Attaching `LibRaw-0.22.2.tar.gz`, and for the AppImage `fuse-3.15.0.tar.xz`, to
-   each release meets that to the letter. For LibRaw choosing the CDDL would do as well.
-3. **Microsoft's runtime.** Microsoft allows passing on these files to people with a licence of Visual Studio.
+2. **Microsoft's runtime.** Microsoft allows passing on these files to people with a licence of Visual Studio.
    Ours come from Python, Qt, NumPy and rawpy, who pass them on in their own packages. That is what
    everybody does, but Microsoft's text does not mention it. `vcomp140.dll` is of the same kind.
-4. **A few versions are unknown.** The wheels do not say which version of dav1d, libyuv, libffi or winpthreads
+3. **A few versions are unknown.** The wheels do not say which version of dav1d, libyuv, libffi or winpthreads
    they carry, nor whether JasPer is inside LibRaw on Windows. The notice names them without a version.
-5. **Qt SVG** has the text of one more licence (HPND) in its source, and its documentation has an empty list
+4. **Qt SVG** has the text of one more licence (HPND) in its source, and its documentation has an empty list
    of parts of others. It was not found out which file it is for. The licence only asks to keep a
    copyright line.
-6. **The start program of an AppImage** is described as it is built on its main branch now. Compare
-   `texts/appimage-runtime.txt` with the version that is really used.

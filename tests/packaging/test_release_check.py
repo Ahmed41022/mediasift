@@ -24,6 +24,7 @@ WHEEL = f"mediasift-{VERSION}-py3-none-any.whl"
 SDIST = f"mediasift-{VERSION}.tar.gz"
 SETUP = f"MediaSift-{VERSION}-windows-x64-setup.exe"
 APPIMAGE = f"MediaSift-{VERSION}-x86_64.AppImage"
+RUNTIME = "appimage-runtime-source.tar.gz"
 # Written in pieces: this file is in the sdist, where the check would find them.
 KEY = b"-----BEGIN PRIVATE " + b"KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n"
 TOKEN = b'TOKEN = "gh' + b"p_" + b"a1B2" * 9 + b'"\n'
@@ -113,11 +114,17 @@ def make_tar(file: Path, files: dict[str, bytes]) -> Path:
 
 
 def make_release(folder: Path) -> list[Path]:
-    """The four files people download."""
+    """The five files people download."""
     files = [make_wheel(folder, wheel_files()), make_tar(folder / SDIST, sdist_files())]
     (folder / SETUP).write_bytes(DLL)
     (folder / APPIMAGE).write_bytes(b"\x7fELF\2\1\1\0AI\2" + bytes(50))
-    return [*files, folder / SETUP, folder / APPIMAGE]
+    source = make_tar(folder / RUNTIME, runtime_files())
+    return [*files, folder / SETUP, folder / APPIMAGE, source]
+
+
+def runtime_files() -> dict[str, bytes]:
+    names = ("LICENSE", "patches/libfuse/mount.c.diff", "fuse-3.15.0.tar.xz")
+    return {f"appimage-runtime-source/{name}": b"text" for name in names}
 
 
 def bundle_files() -> dict[str, bytes]:
@@ -434,3 +441,13 @@ def test_the_real_checkout_and_the_command(tmp_path) -> None:
 def test_the_real_changelog_has_a_section_to_go_on_with() -> None:
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert re.search(r"^## (Unreleased|\d+\.\d+\.\d+ - \d{4}-\d{2}-\d{2})$", text, re.MULTILINE)
+
+
+@pytest.mark.parametrize("missing", ["patches/libfuse/mount.c.diff", "fuse-3.15.0.tar.xz"])
+def test_the_source_of_libfuse_goes_with_the_appimage(checkout, tmp_path, missing) -> None:
+    """The LGPL 2.1 asks for it: the original and our supplier's change to it."""
+    files = runtime_files()
+    del files[f"appimage-runtime-source/{missing}"]
+    source = make_tar(tmp_path / "out" / RUNTIME, files)
+    problems = release_check.check_release([source], root=checkout)
+    assert len(problems) == 1 and RUNTIME in problems[0] and "has no" in problems[0]

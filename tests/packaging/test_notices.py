@@ -176,8 +176,7 @@ def test_every_text_the_notice_names_is_there(run) -> None:
     named = [word.strip(",.") for word in notice.split() if word.startswith("licenses/")]
     assert named
     for name in named:
-        if name != "licenses/LGPL-2.1.txt":  # named in the general part, not used by this table
-            assert (bundle / name).is_file(), name
+        assert (bundle / name).is_file(), name
 
 
 def test_the_package_built_again_gets_the_same_notices(run, machine, tmp_path) -> None:

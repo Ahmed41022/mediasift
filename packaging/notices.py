@@ -664,7 +664,7 @@ _LGPL = """\
 {line}
 
 These libraries are used under the GNU Lesser General Public License (LGPL). Its texts are in
-{texts}/LGPL-3.0.txt, {texts}/GPL-3.0.txt (which the LGPL 3 builds on) and {texts}/LGPL-2.1.txt.
+{texts}/LGPL-3.0.txt and {texts}/GPL-3.0.txt (which the LGPL 3 builds on).
 Those marked "or later" are passed on under version 3.
 
 {names}
