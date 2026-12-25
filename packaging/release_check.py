@@ -143,6 +143,11 @@ def changelog_section(text: str, version: str) -> tuple[str, str]:
     return "", ""
 
 
+def one_line_each(text: str) -> str:
+    """Paragraphs and points on one line each: GitHub breaks the text of a release at line ends."""
+    return re.sub(r"(?<=\S)\n[ ]*(?=[^\s#-])", " ", text)
+
+
 def check_version(root: Path, version: str, tag: str | None, report: Report) -> None:
     """The tag, the source and the changelog say the same."""
     if not version:
@@ -575,7 +580,7 @@ def main() -> int:
     if args.notes:
         text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         section = changelog_section(text, source_version(ROOT) if args.tag else "Unreleased")[1]
-        args.notes.write_text(section + "\n", encoding="utf-8", newline="\n")
+        args.notes.write_text(one_line_each(section) + "\n", encoding="utf-8", newline="\n")
     print(out.read_text(encoding="utf-8"), end="")
     return 0
 

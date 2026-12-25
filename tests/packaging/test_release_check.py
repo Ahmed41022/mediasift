@@ -414,6 +414,13 @@ def test_the_notes_are_only_those_of_this_version() -> None:
     assert release_check.changelog_section(CHANGELOG, "9") == ("", "")
 
 
+def test_the_notes_have_one_line_for_each_paragraph_and_point() -> None:
+    text = "First\nversion.\n\n- **One**\n  two - three.\n- Four.\n\n## More\n\n[a\nb](c)"
+    assert release_check.one_line_each(text) == (
+        "First version.\n\n- **One** two - three.\n- Four.\n\n## More\n\n[a b](c)"
+    )
+
+
 def test_the_sums(tmp_path) -> None:
     for name in ("b.whl", "a.exe"):
         (tmp_path / name).write_bytes(name.encode())
