@@ -86,6 +86,7 @@ allows the runtime libraries in programs under any licence.
    not list (https://accessadvance.com/faq/). Whether this holds for a free program, and in which countries,
    is a question for a lawyer. The careful way out is to leave `pi_heif` out of the packages; MediaSift
    then says that HEIC cannot be read, and people can add `pi-heif` when they install it with pip.
+   The owner decided on 2026-12-27 to keep HEIC in the packages of 0.1.0.
 2. **Microsoft's runtime.** Microsoft allows passing on these files to people with a licence of Visual Studio.
    Ours come from Python, Qt, NumPy and rawpy, who pass them on in their own packages. That is what
    everybody does, but Microsoft's text does not mention it. `vcomp140.dll` is of the same kind.
